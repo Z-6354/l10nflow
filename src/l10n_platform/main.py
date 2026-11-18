@@ -164,14 +164,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if direct_ip not in trusted:
             return direct
         forwarded = request.headers.get("x-forwarded-for", "")
-        if len(forwarded) > 1024:
+        if not forwarded or len(forwarded) > 1024:
             return direct
-        chain = [part.strip() for part in forwarded.split(",") if part.strip()]
-        for candidate in reversed(chain[-20:]):
+        parts = [part.strip() for part in forwarded.split(",")]
+        if not parts or len(parts) > 20 or any(not part for part in parts):
+            return direct
+        addresses = []
+        for part in parts:
             try:
-                address = str(ipaddress.ip_address(candidate))
+                addresses.append(str(ipaddress.ip_address(part)))
             except ValueError:
-                continue
+                # The whole chain must be valid; do not pick a later entry from
+                # a partially malformed header.
+                return direct
+        for address in reversed(addresses):
             if address in trusted:
                 continue
             return address

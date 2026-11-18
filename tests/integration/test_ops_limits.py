@@ -128,3 +128,32 @@ def client_fixture(app):
     from fastapi.testclient import TestClient
 
     return TestClient(app, base_url="https://testserver")
+
+
+def test_malformed_proxy_chain_falls_back_to_direct(app):
+    from fastapi.testclient import TestClient
+
+    settings = app.state.settings
+    settings.trust_proxy_headers = True
+    settings.trusted_proxies = "127.0.0.1"
+    app.state.trusted_proxies = settings.trusted_proxy_set()
+    settings.public_rate_limit_per_minute = 1
+    with TestClient(app, base_url="https://testserver", client=("127.0.0.1", 50000)) as client:
+        first = client.get(
+            "/api/public/v1/projects/missing",
+            headers={"X-Forwarded-For": "203.0.113.9, not-an-ip"},
+        )
+        assert first.status_code == 404
+        second = client.get(
+            "/api/public/v1/projects/missing",
+            headers={"X-Forwarded-For": "203.0.113.10, not-an-ip"},
+        )
+        assert second.status_code == 429
+        long_chain = ", ".join(f"203.0.113.{index}" for index in range(1, 22))
+        assert (
+            client.get(
+                "/api/public/v1/projects/missing",
+                headers={"X-Forwarded-For": long_chain},
+            ).status_code
+            == 429
+        )

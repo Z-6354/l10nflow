@@ -712,3 +712,23 @@ def test_release_pagination_reaches_all_versions(app, m3, client):
     assert len(second.json()["data"]) == 1
     assert second.json()["data"][0]["version"] != first.json()["data"][0]["version"]
     assert client.get("/api/public/v1/projects/t3code/releases?cursor=bad").status_code == 422
+
+
+def test_release_cursor_rejects_non_ascii_and_out_of_range(app, m3, client):
+    make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled = True
+        project.page_visibility = "public"
+    url = "/api/public/v1/projects/t3code/releases"
+    identity = "00000000-0000-0000-0000-000000000000"
+    for cursor in (
+        f"١٢٣:{identity}",
+        f"99999999999999999999:{identity}",
+        f"9223372036854775808:{identity}",
+        "1:not-a-uuid",
+        "1:",
+    ):
+        response = client.get(url, params={"cursor": cursor})
+        assert response.status_code == 422, (cursor, response.text)
+        assert response.json()["code"] == "CONFIG_INVALID"
