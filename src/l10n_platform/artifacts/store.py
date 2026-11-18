@@ -160,14 +160,20 @@ class ArtifactStore:
             raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
 
     def digests(self, artifact):
-        """Return (size, sha256, sha512 base64) for feed generation without buffering."""
-        path = self.verify(artifact)
+        """Return (size, sha256, sha512) for feed generation in one streaming pass."""
+        path = self._path(artifact.sha256)
         sha256 = hashlib.sha256()
         sha512 = hashlib.sha512()
         size = 0
-        with path.open("rb") as handle:
-            while chunk := handle.read(CHUNK):
-                size += len(chunk)
-                sha256.update(chunk)
-                sha512.update(chunk)
-        return size, sha256.hexdigest(), sha512.digest()
+        try:
+            with path.open("rb") as handle:
+                while chunk := handle.read(CHUNK):
+                    size += len(chunk)
+                    sha256.update(chunk)
+                    sha512.update(chunk)
+        except OSError:
+            raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
+        hexdigest = sha256.hexdigest()
+        if size != artifact.size or hexdigest != artifact.sha256:
+            raise DomainError("ARTIFACT_MISMATCH", 409, "制品摘要不一致")
+        return size, hexdigest, sha512.digest()
