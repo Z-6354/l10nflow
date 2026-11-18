@@ -84,3 +84,5 @@ def test_invalid_git_timeout_and_lease_pair_rejected_without_secret_in_error():
         Settings(operation_lease_seconds=600, git_timeout_seconds=300).operation_lease_seconds
         == 600
     )
+    large = Settings(operation_lease_seconds=3600, git_timeout_seconds=1800)
+    assert (large.operation_lease_seconds, large.git_timeout_seconds) == (3600, 1800)
