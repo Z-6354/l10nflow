@@ -1,12 +1,25 @@
 import hashlib
+import io
 import os
 import time
+import uuid
 from pathlib import Path
 
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import Artifact
 
 MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
+CHUNK = 1024 * 1024
+
+
+def _digest_file(path: Path) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(CHUNK):
+            size += len(chunk)
+            digest.update(chunk)
+    return size, digest.hexdigest()
 
 
 class ArtifactStore:
@@ -30,32 +43,73 @@ class ArtifactStore:
     ):
         if not data or len(data) > MAX_ARTIFACT:
             raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
-        digest = hashlib.sha256(data).hexdigest()
-        target = self._path(digest)
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if target.exists():
-            if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
-                raise DomainError("ARTIFACT_MISMATCH", 409, "内容寻址缓存损坏")
-        else:
-            temporary = target.with_name(f".{digest}.{os.getpid()}.tmp")
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                with os.fdopen(descriptor, "wb") as handle:
-                    handle.write(data)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, target)
-            except BaseException:
+        return self.put_stream(
+            db,
+            project_id,
+            io.BytesIO(data),
+            kind,
+            visibility=visibility,
+            release_id=release_id,
+            stage=stage,
+            candidate_sha=candidate_sha,
+        )
+
+    def put_stream(
+        self,
+        db,
+        project_id,
+        source,
+        kind,
+        *,
+        visibility="private",
+        release_id=None,
+        stage="final",
+        candidate_sha=None,
+    ):
+        """Stream a file-like object to content-addressed storage without loading it."""
+        staging = self.root / ".staging"
+        staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = staging / f"{uuid.uuid4().hex}.tmp"
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                while chunk := source.read(CHUNK):
+                    size += len(chunk)
+                    if size > MAX_ARTIFACT:
+                        raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
+                    digest.update(chunk)
+                    handle.write(chunk)
+                if size == 0:
+                    raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
+                handle.flush()
+                os.fsync(handle.fileno())
+            hexdigest = digest.hexdigest()
+            target = self._path(hexdigest)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if target.exists():
+                try:
+                    existing = _digest_file(target)
+                except OSError:
+                    raise DomainError("ARTIFACT_MISMATCH", 409, "内容寻址缓存损坏") from None
+                if existing != (size, hexdigest):
+                    raise DomainError("ARTIFACT_MISMATCH", 409, "内容寻址缓存损坏")
                 temporary.unlink(missing_ok=True)
-                raise
+            else:
+                os.replace(temporary, target)
+            temporary = None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         row = Artifact(
             project_id=project_id,
             release_id=release_id,
             kind=kind,
             stage=stage,
-            sha256=digest,
-            size=len(data),
-            storage_ref=f"sha256/{digest}",
+            sha256=hexdigest,
+            size=size,
+            storage_ref=f"sha256/{hexdigest}",
             visibility=visibility,
             candidate_sha=candidate_sha,
             created_at=int(time.time()),
@@ -67,18 +121,39 @@ class ArtifactStore:
     def path_for(self, artifact):
         return self._path(artifact.sha256)
 
-    def read(self, artifact):
+    def verify(self, artifact) -> Path:
+        """Verify size and SHA256 by streaming the stored file."""
         path = self._path(artifact.sha256)
         try:
-            data = path.read_bytes()
+            size, digest = _digest_file(path)
         except OSError:
             raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
-        if hashlib.sha256(data).hexdigest() != artifact.sha256:
+        if size != artifact.size or digest != artifact.sha256:
             raise DomainError("ARTIFACT_MISMATCH", 409, "制品摘要不一致")
-        return data
+        return path
+
+    def read(self, artifact):
+        path = self.verify(artifact)
+        try:
+            return path.read_bytes()
+        except OSError:
+            raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
 
     def size(self, artifact):
         try:
             return self._path(artifact.sha256).stat().st_size
         except OSError:
             raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
+
+    def digests(self, artifact):
+        """Return (size, sha256, sha512 base64) for feed generation without buffering."""
+        path = self.verify(artifact)
+        sha256 = hashlib.sha256()
+        sha512 = hashlib.sha512()
+        size = 0
+        with path.open("rb") as handle:
+            while chunk := handle.read(CHUNK):
+                size += len(chunk)
+                sha256.update(chunk)
+                sha512.update(chunk)
+        return size, sha256.hexdigest(), sha512.digest()

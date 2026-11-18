@@ -1,6 +1,4 @@
 import fcntl
-import hashlib
-import io
 import os
 import shutil
 import uuid
@@ -24,9 +22,9 @@ def _safe_name(name: str) -> bool:
     )
 
 
-def extract_archive(data: bytes, destination: Path):
+def extract_archive(source_path: Path, destination: Path):
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with zipfile.ZipFile(source_path) as archive:
             infos = archive.infolist()
             if len(infos) > MAX_FILES:
                 raise DomainError("DEPLOY_INVALID", 409, "构建包文件数量超限")
@@ -77,9 +75,7 @@ class WebAtomicDeployer:
         current = target / "current"
         return os.readlink(current) if current.is_symlink() else None
 
-    def deploy(self, project_id: str, artifact, data: bytes, entry: str = "index.html"):
-        if hashlib.sha256(data).hexdigest() != artifact.sha256:
-            raise DomainError("ARTIFACT_MISMATCH", 409, "部署制品摘要不一致")
+    def deploy(self, project_id: str, artifact, source_path: Path, entry: str = "index.html"):
         if not _safe_name(entry):
             raise DomainError("CONFIG_INVALID", 422, "部署入口路径无效")
         target = (self.root / project_id).resolve()
@@ -91,7 +87,7 @@ class WebAtomicDeployer:
             temporary = versions / f".{artifact.sha256[:16]}.{uuid.uuid4().hex}.tmp"
             temporary.mkdir()
             try:
-                extract_archive(data, temporary)
+                extract_archive(source_path, temporary)
                 page = temporary / entry
                 if not page.is_file() or page.stat().st_size == 0:
                     raise DomainError("DEPLOY_INVALID", 409, "构建包缺少部署入口")

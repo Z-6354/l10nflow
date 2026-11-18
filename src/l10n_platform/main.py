@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException
 
+from l10n_platform.api.ratelimit import FixedWindowLimiter
 from l10n_platform.api.routes import (
     auth,
     builds,
@@ -18,6 +19,7 @@ from l10n_platform.api.routes import (
     deployments,
     downloads,
     github,
+    metrics,
     network,
     platform_releases,
     projects,
@@ -102,6 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         and len(settings.bootstrap_token.get_secret_value()) >= 24
         and time.monotonic() - started < settings.bootstrap_ttl_seconds
     )
+    app.state.limiter = FixedWindowLimiter()
 
     def problem(request, code, status, title, retryable=False):
         return JSONResponse(
@@ -118,20 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         )
 
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next):
-        request.state.request_id = str(uuid4())
-        # Bound JSON bodies, including requests without a Content-Length header.
-        if request.method in ("POST", "PUT", "PATCH"):
-            size = 0
-            chunks = []
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > 262144:
-                    return problem(request, "PAYLOAD_TOO_LARGE", 413, "请求内容超过大小限制")
-                chunks.append(chunk)
-            request._body = b"".join(chunks)
-        response = await call_next(request)
+    def finish(request, response):
         response.headers["X-Request-ID"] = request.state.request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
@@ -142,6 +132,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.url.path.startswith("/api/admin/"):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    def client_identity(request):
+        if settings.trust_proxy_headers:
+            forwarded = request.headers.get("x-forwarded-for", "")
+            candidate = forwarded.split(",")[0].strip()
+            if candidate and len(candidate) <= 64 and all(32 < ord(c) < 127 for c in candidate):
+                return candidate
+        return request.client.host if request.client else "unknown"
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        request.state.request_id = str(uuid4())
+        path = request.url.path
+        bucket, limit = None, 0
+        if path.startswith("/downloads/"):
+            bucket, limit = "downloads", settings.download_rate_limit_per_minute
+        elif path.startswith("/api/public/"):
+            bucket, limit = "public", settings.public_rate_limit_per_minute
+        if bucket and limit > 0:
+            allowed, retry_after = app.state.limiter.allow(bucket, client_identity(request), limit)
+            if not allowed:
+                response = problem(request, "RATE_LIMITED", 429, "请求过于频繁", True)
+                response.headers["Retry-After"] = str(retry_after)
+                return finish(request, response)
+        # Bound JSON bodies, including requests without a Content-Length header.
+        if request.method in ("POST", "PUT", "PATCH"):
+            size = 0
+            chunks = []
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > 262144:
+                    return finish(
+                        request,
+                        problem(request, "PAYLOAD_TOO_LARGE", 413, "请求内容超过大小限制"),
+                    )
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
+        response = await call_next(request)
+        return finish(request, response)
 
     @app.exception_handler(DomainError)
     async def domain_error(request, exc):
@@ -203,6 +232,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(stats.router)
     app.include_router(public.router)
     app.include_router(downloads.router)
+    app.include_router(metrics.router)
 
     @app.get("/{path:path}", include_in_schema=False)
     def frontend(path: str, request: Request):

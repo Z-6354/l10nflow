@@ -115,3 +115,19 @@ def test_platform_publish_requires_published_release_and_installer(app, m3):
     assert response.json()["code"] == "ARTIFACT_MISMATCH"
     with app.state.sessions() as db:
         assert db.scalar(select(Artifact).where(Artifact.kind == "update_feed")) is None
+
+
+def test_platform_feed_does_not_load_installer_bytes(app, m3, monkeypatch):
+    admin = m3["admin"]
+    version, artifact_id, data = installer_release(app, m3)
+    response = publish(admin, m3, version, "windows", artifact_id)
+
+    def fail(artifact):
+        raise AssertionError("platform feed must hash the file in place")
+
+    monkeypatch.setattr(app.state.artifact_store, "read", fail)
+    response = publish(admin, m3, version, "windows", artifact_id, expected=1)
+    assert response.status_code == 200, response.text
+    feed = response.json()["data"]["feed"]
+    digest = base64.b64encode(hashlib.sha512(data).digest()).decode()
+    assert f"sha512: {digest}" in feed

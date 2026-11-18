@@ -598,3 +598,71 @@ def test_download_respects_published_artifact_set(app, m3, client):
         )
         feed_id = feed.id
     assert client.get(f"/downloads/{feed_id}/bundle").status_code == 200
+
+
+class BoundedReader:
+    def __init__(self, data):
+        self.data = data
+        self.offset = 0
+        self.sizes = []
+
+    def read(self, size=-1):
+        assert size is not None and size > 0
+        self.sizes.append(size)
+        chunk = self.data[self.offset : self.offset + size]
+        self.offset += len(chunk)
+        return chunk
+
+
+def test_artifact_store_streams_bounded_reads(app, m3):
+    payload = b"x" * (3 * 1024 * 1024 + 7)
+    reader = BoundedReader(payload)
+    with write_transaction(app.state.sessions) as db:
+        row = app.state.artifact_store.put_stream(db, m3["project_id"], reader, "web_bundle")
+    assert row.size == len(payload)
+    assert max(reader.sizes) <= 1024 * 1024
+    assert app.state.artifact_store.read(row) == payload
+    assert app.state.artifact_store.verify(row) == app.state.artifact_store.path_for(row)
+
+
+def test_promote_does_not_load_artifact_bytes(app, m3, monkeypatch):
+    admin = m3["admin"]
+    project_id = m3["project_id"]
+    release = admin.post(f"{PREFIX}/projects/{project_id}/releases").json()["data"]
+    with write_transaction(app.state.sessions) as db:
+        unsigned = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"stream-me",
+            "web_bundle",
+            release_id=release["id"],
+            stage="unsigned",
+        )
+        artifact_id = unsigned.id
+
+    def fail(artifact):
+        raise AssertionError("promote must not buffer the whole artifact")
+
+    monkeypatch.setattr(app.state.artifact_store, "read", fail)
+    promoted = admin.post(
+        f"{PREFIX}/projects/{project_id}/artifacts/{artifact_id}/promote",
+        json={"visibility": "public"},
+    )
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["data"]["stage"] == "final"
+
+
+def test_public_release_lists_are_capped(app, m3, client):
+    for _ in range(3):
+        make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled = True
+        project.page_visibility = "public"
+    project_page = client.get("/api/public/v1/projects/t3code?limit=1")
+    assert project_page.status_code == 200
+    assert len(project_page.json()["data"]["current_releases"]) == 1
+    listing = client.get("/api/public/v1/projects/t3code/releases?limit=2")
+    assert listing.status_code == 200
+    assert len(listing.json()["data"]) == 2
+    assert client.get("/api/public/v1/projects/t3code/releases?limit=0").status_code == 422

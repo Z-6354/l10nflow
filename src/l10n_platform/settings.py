@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     extractor_revision: str = Field(default="t3code-1.0.0", min_length=1, max_length=64)
     extractor_timeout_seconds: int = Field(default=120, ge=10, le=600)
     run_lease_seconds: int = Field(default=900, ge=120, le=3600)
+    public_rate_limit_per_minute: int = Field(default=600, ge=0, le=100000)
+    download_rate_limit_per_minute: int = Field(default=240, ge=0, le=100000)
+    trust_proxy_headers: bool = False
+    metrics_token: SecretStr | None = None
 
     @field_validator("public_base_url")
     @classmethod

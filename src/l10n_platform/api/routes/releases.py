@@ -66,7 +66,13 @@ def channel_data(row):
 
 
 @router.get("/projects/{project_id}/releases", response_model=Envelope[list[ReleaseView]])
-def list_releases(project_id: str, request: Request, db: DB, actor: Actor):
+def list_releases(
+    project_id: str,
+    request: Request,
+    db: DB,
+    actor: Actor,
+    limit: int = Query(default=100, ge=1, le=500),
+):
     if db.get(Project, project_id) is None:
         raise DomainError("NOT_FOUND", 404, "项目不存在")
     return result(
@@ -77,6 +83,7 @@ def list_releases(project_id: str, request: Request, db: DB, actor: Actor):
                 select(Release)
                 .where(Release.project_id == project_id)
                 .order_by(Release.created_at.desc())
+                .limit(limit)
             )
         ],
     )
@@ -233,17 +240,18 @@ def promote_artifact(
     )
     if existing is not None:
         return result(request, artifact_data(existing))
-    data = request.app.state.artifact_store.read(artifact)
-    promoted = request.app.state.artifact_store.put(
-        db,
-        project_id,
-        data,
-        artifact.kind,
-        visibility=body.visibility,
-        release_id=artifact.release_id,
-        stage="final",
-        candidate_sha=artifact.candidate_sha,
-    )
+    source = request.app.state.artifact_store.verify(artifact)
+    with source.open("rb") as handle:
+        promoted = request.app.state.artifact_store.put_stream(
+            db,
+            project_id,
+            handle,
+            artifact.kind,
+            visibility=body.visibility,
+            release_id=artifact.release_id,
+            stage="final",
+            candidate_sha=artifact.candidate_sha,
+        )
     audit(
         db,
         actor.id,

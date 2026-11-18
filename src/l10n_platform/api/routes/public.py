@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from sqlalchemy import or_, select
 
 from l10n_platform.api.dependencies import DB
@@ -45,7 +45,12 @@ def release_data(db, release, project):
 
 
 @router.get("/projects/{slug}")
-def project(slug: str, request: Request, db: DB):
+def project(
+    slug: str,
+    request: Request,
+    db: DB,
+    limit: int = Query(default=20, ge=1, le=100),
+):
     row = public_project(db, slug)
     binding = db.scalar(
         select(RepositoryBinding).where(
@@ -60,6 +65,7 @@ def project(slug: str, request: Request, db: DB):
                 Release.state == "PUBLISHED",
             )
             .order_by(Release.created_at.desc())
+            .limit(limit)
         )
     )
     return {
@@ -76,7 +82,12 @@ def project(slug: str, request: Request, db: DB):
 
 
 @router.get("/projects/{slug}/releases")
-def releases(slug: str, request: Request, db: DB):
+def releases(
+    slug: str,
+    request: Request,
+    db: DB,
+    limit: int = Query(default=50, ge=1, le=200),
+):
     row = public_project(db, slug)
     rows = list(
         db.scalars(
@@ -86,6 +97,7 @@ def releases(slug: str, request: Request, db: DB):
                 Release.state == "PUBLISHED",
             )
             .order_by(Release.created_at.desc())
+            .limit(limit)
         )
     )
     return {

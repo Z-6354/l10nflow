@@ -1,3 +1,4 @@
+import base64
 import time
 
 from l10n_platform.adapters.updates.android_apk import build_android_feed
@@ -48,7 +49,7 @@ class PlatformReleaseService:
                 )
             release_version = release.version
             release_id = release.id
-        data = self.store.read(artifact)
+        size, sha256, sha512 = self.store.digests(artifact)
         now = int(time.time())
         version_code = None
         if platform == "windows":
@@ -56,7 +57,8 @@ class PlatformReleaseService:
             feed = build_latest_yml(
                 version=release_version,
                 url=url,
-                data=data,
+                sha512=base64.b64encode(sha512).decode(),
+                size=size,
                 filename=f"installer-{artifact.sha256[:12]}.exe",
                 release_date=now,
             )
@@ -64,7 +66,12 @@ class PlatformReleaseService:
         elif platform == "linux":
             url = self.releases.artifact_url(artifact, download_suffix(platform, artifact.kind))
             feed = build_linux_feed(
-                version=release_version, url=url, data=data, channel=channel, release_date=now
+                version=release_version,
+                url=url,
+                sha256=sha256,
+                size=size,
+                channel=channel,
+                release_date=now,
             )
             feed_name = "linux.json"
         elif platform == "android":
@@ -78,7 +85,8 @@ class PlatformReleaseService:
                 version_name=release_version,
                 version_code=version_code,
                 url=url,
-                data=data,
+                sha256=sha256,
+                size=size,
                 channel=channel,
                 release_date=now,
             )
