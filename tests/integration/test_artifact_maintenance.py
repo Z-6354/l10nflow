@@ -157,3 +157,30 @@ def test_prune_apply_waits_for_writer_and_keeps_referenced_blob(app, m3):
     assert not thread.is_alive() and not pruner.is_alive()
     assert blob.exists()
     assert result["deleted_files"] == 0
+
+
+def test_prune_refuses_symlinked_artifact_root(app, m3, tmp_path):
+    import shutil
+
+    from l10n_platform.artifacts.store import ArtifactStore
+
+    root = app.state.settings.artifact_root
+    external = tmp_path / "external-root"
+    (external / ".staging").mkdir(parents=True)
+    stale = external / ".staging" / ("b" * 32 + ".tmp")
+    stale.write_bytes(b"keep")
+    shutil.rmtree(root)
+    root.symlink_to(external, target_is_directory=True)
+    with pytest.raises(DomainError) as error:
+        ArtifactStore(root)
+    assert error.value.code == "STORAGE_INVALID"
+    with pytest.raises(DomainError):
+        audit(app.state.artifact_store, app.state.sessions)
+    with pytest.raises(DomainError):
+        prune(
+            app.state.artifact_store,
+            app.state.sessions,
+            older_than_seconds=0,
+            apply=True,
+        )
+    assert stale.exists()

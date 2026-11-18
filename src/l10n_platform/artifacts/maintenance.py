@@ -16,9 +16,31 @@ STAGING_NAME = re.compile(r"^[0-9a-f]{32}\.tmp$")
 
 
 @contextmanager
-def _dir_fd(path):
+def _root_fd(path):
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        yield None
+        return
+    except OSError:
+        raise DomainError("STORAGE_INVALID", 409, "制品根目录包含不允许的链接") from None
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+@contextmanager
+def _subdir_fd(root_descriptor, name):
+    if root_descriptor is None:
+        yield None
+        return
+    try:
+        descriptor = os.open(
+            name,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=root_descriptor,
+        )
     except FileNotFoundError:
         yield None
         return
@@ -52,10 +74,11 @@ def _scan_fd(descriptor, pattern):
 
 
 def _scan(store):
-    with _dir_fd(store.root / "sha256") as blobs_fd:
-        blobs = _scan_fd(blobs_fd, SHA_NAME)
-    with _dir_fd(store.root / ".staging") as staging_fd:
-        staging = _scan_fd(staging_fd, STAGING_NAME)
+    with _root_fd(store.root) as root_descriptor:
+        with _subdir_fd(root_descriptor, "sha256") as blobs_fd:
+            blobs = _scan_fd(blobs_fd, SHA_NAME)
+        with _subdir_fd(root_descriptor, ".staging") as staging_fd:
+            staging = _scan_fd(staging_fd, STAGING_NAME)
     return blobs, staging
 
 
@@ -116,8 +139,9 @@ def prune(store, sessions, *, older_than_seconds=86400, apply=False):
     with write_transaction(sessions) as db:
         referenced = set(db.scalars(select(Artifact.sha256)))
         with (
-            _dir_fd(store.root / "sha256") as blobs_fd,
-            _dir_fd(store.root / ".staging") as staging_fd,
+            _root_fd(store.root) as root_descriptor,
+            _subdir_fd(root_descriptor, "sha256") as blobs_fd,
+            _subdir_fd(root_descriptor, ".staging") as staging_fd,
         ):
             blobs = _scan_fd(blobs_fd, SHA_NAME)
             staging = _scan_fd(staging_fd, STAGING_NAME)

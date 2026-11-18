@@ -37,6 +37,11 @@ class ArtifactStore:
         self.root = root
         self.min_free_bytes = min_free_bytes
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            descriptor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            raise DomainError("STORAGE_INVALID", 409, "制品根目录包含不允许的链接") from None
+        os.close(descriptor)
 
     def _path(self, digest):
         return self.root / "sha256" / digest
