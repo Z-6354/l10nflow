@@ -87,3 +87,44 @@ def test_metrics_rejects_non_ascii_bearer_without_crashing(app, client):
     app.state.settings.metrics_token = SecretStr("metrics-secret")
     response = client.get("/metrics", headers={"Authorization": b"Bearer caf\xe9"})
     assert response.status_code == 401
+
+
+def test_unhandled_error_keeps_trace_and_request_log(app, admin, project, caplog, monkeypatch):
+    import logging
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("sensitive-detail")
+
+    monkeypatch.setattr(app.state.runs, "enqueue", fail)
+    caplog.set_level(logging.INFO, logger="l10nflow.request")
+    response = admin.post(
+        f"/api/admin/v1/projects/{project['project_id']}/runs",
+        json={"pool_id": "missing"},
+    )
+    assert response.status_code == 500
+    assert response.json()["code"] == "INTERNAL_ERROR"
+    assert response.headers["X-Request-ID"]
+    entries = [row for row in caplog.records if row.name == "l10nflow.request"]
+    assert len(entries) == 1
+    assert "status=500" in entries[0].getMessage()
+    assert "sensitive-detail" not in caplog.text
+
+
+def test_request_log_omits_query_and_health(app, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="l10nflow.request")
+    with client_fixture(app) as client:
+        assert client.get("/api/public/v1/projects/missing?token=secret").status_code == 404
+        assert client.get("/health/live").status_code == 200
+    entries = [row for row in caplog.records if row.name == "l10nflow.request"]
+    assert len(entries) == 1
+    message = entries[0].getMessage()
+    assert "token" not in message and "?" not in message
+    assert "/health/live" not in message
+
+
+def client_fixture(app):
+    from fastapi.testclient import TestClient
+
+    return TestClient(app, base_url="https://testserver")

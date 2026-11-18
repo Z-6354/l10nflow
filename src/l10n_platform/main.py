@@ -182,31 +182,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request.state.request_id = str(uuid4())
         request.state.started = time.perf_counter()
         path = request.url.path
-        bucket, limit = None, 0
-        if path.startswith("/downloads/"):
-            bucket, limit = "downloads", settings.download_rate_limit_per_minute
-        elif path.startswith("/api/public/"):
-            bucket, limit = "public", settings.public_rate_limit_per_minute
-        if bucket and limit > 0:
-            allowed, retry_after = app.state.limiter.allow(bucket, client_identity(request), limit)
-            if not allowed:
-                response = problem(request, "RATE_LIMITED", 429, "请求过于频繁", True)
-                response.headers["Retry-After"] = str(retry_after)
-                return finish(request, response)
-        # Bound JSON bodies, including requests without a Content-Length header.
-        if request.method in ("POST", "PUT", "PATCH"):
-            size = 0
-            chunks = []
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > 262144:
-                    return finish(
-                        request,
-                        problem(request, "PAYLOAD_TOO_LARGE", 413, "请求内容超过大小限制"),
-                    )
-                chunks.append(chunk)
-            request._body = b"".join(chunks)
-        response = await call_next(request)
+        try:
+            bucket, limit = None, 0
+            if path.startswith("/downloads/"):
+                bucket, limit = "downloads", settings.download_rate_limit_per_minute
+            elif path.startswith("/api/public/"):
+                bucket, limit = "public", settings.public_rate_limit_per_minute
+            if bucket and limit > 0:
+                allowed, retry_after = app.state.limiter.allow(
+                    bucket, client_identity(request), limit
+                )
+                if not allowed:
+                    response = problem(request, "RATE_LIMITED", 429, "请求过于频繁", True)
+                    response.headers["Retry-After"] = str(retry_after)
+                    return finish(request, response)
+            # Bound JSON bodies, including requests without a Content-Length header.
+            if request.method in ("POST", "PUT", "PATCH"):
+                size = 0
+                chunks = []
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > 262144:
+                        return finish(
+                            request,
+                            problem(
+                                request,
+                                "PAYLOAD_TOO_LARGE",
+                                413,
+                                "请求内容超过大小限制",
+                            ),
+                        )
+                    chunks.append(chunk)
+                request._body = b"".join(chunks)
+            response = await call_next(request)
+        except Exception as exc:
+            # Keep one request log entry and the trace header even for unhandled errors.
+            logger.error(
+                "Unhandled failure trace=%s class=%s",
+                request.state.request_id,
+                type(exc).__name__,
+            )
+            response = problem(request, "INTERNAL_ERROR", 500, "操作失败，请使用跟踪编号排查")
         return finish(request, response)
 
     @app.exception_handler(DomainError)
