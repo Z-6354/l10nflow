@@ -71,3 +71,15 @@ def test_cli_write_reuses_the_snapshot_selected_by_translate(monkeypatch):
     cli.main()
     assert calls["translate"] == ("p", "q", None)
     assert calls["write"] == ("p", "web", "selected-latest")
+
+
+def test_artifacts_rejects_negative_retention_hours(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["l10nflow", "artifacts", "--prune", "--older-than-hours", "-1"],
+    )
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2

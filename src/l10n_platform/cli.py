@@ -21,6 +21,13 @@ from l10n_platform.storage.db import (
 )
 
 
+def non_negative_hours(value):
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be non-negative")
+    return parsed
+
+
 def main():
     parser = argparse.ArgumentParser(prog="l10nflow")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -55,7 +62,12 @@ def main():
     artifacts = commands.add_parser("artifacts", help="Audit or prune artifact storage")
     artifacts.add_argument("--prune", action="store_true")
     artifacts.add_argument("--apply", action="store_true")
-    artifacts.add_argument("--older-than-hours", type=int, default=24)
+    artifacts.add_argument(
+        "--older-than-hours",
+        type=non_negative_hours,
+        default=24,
+        help="0 removes every unreferenced entry; still requires --apply",
+    )
     args = parser.parse_args()
     settings = Settings()
     configure_logging(settings)
@@ -123,7 +135,7 @@ def main():
                 outcome = prune(
                     store,
                     sessions,
-                    older_than_seconds=max(0, args.older_than_hours) * 3600,
+                    older_than_seconds=args.older_than_hours * 3600,
                     apply=args.apply,
                 )
             else:

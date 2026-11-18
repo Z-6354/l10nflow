@@ -14,10 +14,18 @@ MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
 CHUNK = 1024 * 1024
 
 
+def _open_blob(path: Path):
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
+    return os.fdopen(descriptor, "rb")
+
+
 def _digest_file(path: Path) -> tuple[int, str]:
     digest = hashlib.sha256()
     size = 0
-    with path.open("rb") as handle:
+    with _open_blob(path) as handle:
         while chunk := handle.read(CHUNK):
             size += len(chunk)
             digest.update(chunk)
@@ -82,7 +90,11 @@ class ArtifactStore:
                 raise DomainError(
                     "STORAGE_UNAVAILABLE", 503, "制品存储空间低于安全水位", retryable=True
                 )
+        if self.root.is_symlink():
+            raise DomainError("STORAGE_INVALID", 409, "制品目录包含不允许的链接")
         staging = self.root / ".staging"
+        if staging.is_symlink():
+            raise DomainError("STORAGE_INVALID", 409, "制品暂存目录包含不允许的链接")
         staging.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = staging / f"{uuid.uuid4().hex}.tmp"
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -102,6 +114,8 @@ class ArtifactStore:
                 os.fsync(handle.fileno())
             hexdigest = digest.hexdigest()
             target = self._path(hexdigest)
+            if target.parent.is_symlink():
+                raise DomainError("STORAGE_INVALID", 409, "制品目录包含不允许的链接")
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if target.exists():
                 try:
@@ -167,10 +181,7 @@ class ArtifactStore:
     def open_verified(self, artifact):
         """Open once, verify the full digest with bounded memory, then rewind."""
         path = self._path(artifact.sha256)
-        try:
-            handle = path.open("rb")
-        except OSError:
-            raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
+        handle = _open_blob(path)
         try:
             digest = hashlib.sha256()
             size = 0
@@ -211,7 +222,7 @@ class ArtifactStore:
         sha512 = hashlib.sha512()
         size = 0
         try:
-            with path.open("rb") as handle:
+            with _open_blob(path) as handle:
                 while chunk := handle.read(CHUNK):
                     size += len(chunk)
                     sha256.update(chunk)

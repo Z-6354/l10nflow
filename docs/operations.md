@@ -19,7 +19,8 @@ M1 的网络、GitHub App、建仓控制器与真实验收边界，见 [M1 运�
 - `GET /metrics` 输出 Prometheus 文本：运行/步骤/构建/部署状态计数、到期运行数、运行租约剩余秒数、制品数量与字节、内容寻址磁盘占用、下载事件与字节、按状态与类别的 Token 用量。设置 `L10NFLOW_METRICS_TOKEN` 后必须携带 `Authorization: Bearer`。
 - 制品写入、提升、平台 feed 生成和部署都按块流式读取与哈希，不再把整个安装包载入内存；制品仍受 2 GiB 单件上限约束。
 - `L10NFLOW_ARTIFACT_MIN_FREE_BYTES` 设置写入前的最低可用空间，低于该值返回 503 并保留可重试语义；默认 0 表示不检查。
-- `l10nflow artifacts` 输出制品行数、去重 blob、磁盘占用、孤儿 blob 与暂存文件；`l10nflow artifacts --prune` 只演练，`--prune --apply --older-than-hours 24` 才删除未被任何制品行引用且超过时限的 blob/暂存文件。清理不删除已引用内容，仍需配合外部备份与保留策略。
+- `l10nflow artifacts` 输出制品行数、去重 blob、磁盘占用、孤儿 blob 与暂存文件；`l10nflow artifacts --prune` 只演练，`--prune --apply --older-than-hours 24` 才删除未被任何制品行引用且超过时限的 blob/暂存文件。`--older-than-hours 0` 表示立即处理全部未引用项，仍必须显式 `--apply`；负数会被拒绝。清理不删除已引用内容，仍需配合外部备份与保留策略。
+- `--prune --apply` 在 SQLite 写事务内重新读取引用并删除文件，与制品写入使用同一把写锁：写入方提交前清理会等待，提交后能看到新引用。扫描与删除通过 `O_NOFOLLOW` 目录句柄完成；`sha256` 或 `.staging` 根为符号链接时拒绝执行。暂存文件只识别本系统命名的 32 位十六进制 `.tmp`，其他文件不会入选。
 - 日志默认文本输出，`L10NFLOW_LOG_JSON=true` 改为逐行 JSON；`L10NFLOW_LOG_LEVEL` 控制级别。请求日志只记录方法、路径、状态、耗时与跟踪编号，不记录请求体、Cookie、Authorization 或查询字符串。健康检查不记录。
 
 ## 本地化运行进程
