@@ -68,6 +68,40 @@ def test_bridge_extracts_hashed_t3_catalogs(tmp_path):
     assert mobile.occurrences[0].platform == "android"
 
 
+def test_bridge_blocks_missing_requested_platform(tmp_path):
+    write_catalog(
+        tmp_path,
+        "apps/desktop/src/i18n/translations/en.json",
+        {"743bb98558dcdddf": "T3 Code failed to start"},
+    )
+    result = run_bridge(tmp_path, ["windows", "android"])
+    assert result.returncode == 3
+    assert "android" in result.stderr
+
+
+def test_extractor_bridge_rejects_partial_platform_coverage(tmp_path):
+    import pytest
+
+    from l10n_platform.domain.errors import DomainError
+    from l10n_platform.translation.extractor import ExtractorBridge
+
+    bridge = tmp_path / "bridge.mjs"
+    bridge.write_text("", encoding="utf-8")
+    payload = (
+        '{"units":[{"source":"Hello","format":"icu",'
+        '"occurrences":[{"platform":"web","path":"catalog.json","runtime_key":"k"}]}]}'
+    )
+
+    def runner(command, *, input_text, timeout, cwd):
+        return payload
+
+    extractor = ExtractorBridge(bridge, runner=runner, timeout=5)
+    with pytest.raises(DomainError) as error:
+        extractor.extract(tmp_path, "sha256:" + "0" * 64, ["web", "android"])
+    assert error.value.code == "SOURCE_INVALID"
+    assert "android" in error.value.title
+
+
 def test_bridge_blocks_when_no_catalog_matches(tmp_path):
     write_catalog(
         tmp_path,

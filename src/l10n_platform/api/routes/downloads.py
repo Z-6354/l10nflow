@@ -1,5 +1,7 @@
+import contextlib
 import re
 import time
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
@@ -46,26 +48,14 @@ def parse_range(header, size):
     return start, min(end, size - 1)
 
 
-def stream(handle, start, length):
-    try:
-        handle.seek(start)
-        remaining = length
-        while remaining > 0:
-            data = handle.read(min(BLOCK, remaining))
-            if not data:
-                break
-            remaining -= len(data)
-            yield data
-    finally:
-        handle.close()
+def _start(sessions, artifact_id, range_header, if_none_match):
+    """Validate and persist a started download before any bytes are streamed.
 
-
-@router.get("/downloads/{artifact_id}/{filename}")
-@router.head("/downloads/{artifact_id}/{filename}", include_in_schema=False)
-def download(artifact_id: str, filename: str, request: Request):
-    sessions = request.app.state.sessions
-    store = request.app.state.artifact_store
-    with sessions() as db:
+    Retention skips artifacts with a fresh ``started`` event, so a concurrent
+    publish cannot delete the artifact between this read and the final event.
+    A matching ETag transfers no bytes and records no event.
+    """
+    with write_transaction(sessions) as db:
         artifact = db.get(Artifact, artifact_id)
         if artifact is None or artifact.visibility != "public" or artifact.release_id is None:
             raise DomainError("NOT_FOUND", 404, "制品不存在")
@@ -75,28 +65,89 @@ def download(artifact_id: str, filename: str, request: Request):
         locked = set((release.release_lock or {}).get("artifact_ids") or [])
         if locked and artifact.id not in locked and artifact.kind != "update_feed":
             raise DomainError("NOT_FOUND", 404, "制品不存在")
-    handle = store.open_verified(artifact)
+        etag = f'"{artifact.sha256}"'
+        snapshot = SimpleNamespace(
+            id=artifact.id,
+            sha256=artifact.sha256,
+            size=artifact.size,
+            kind=artifact.kind,
+        )
+        if if_none_match == etag:
+            return snapshot, None, etag
+        event = DownloadEvent(
+            artifact_id=artifact.id,
+            source="platform",
+            request_range=range_header,
+            bytes=0,
+            outcome="started",
+            created_at=int(time.time()),
+        )
+        db.add(event)
+        db.flush()
+        return snapshot, event.id, etag
+
+
+def _finish(sessions, event_id, outcome, byte_count):
+    with write_transaction(sessions) as db:
+        event = db.get(DownloadEvent, event_id)
+        if event is not None:
+            event.outcome = outcome
+            event.bytes = byte_count
+
+
+def _finish_quietly(sessions, event_id, outcome, byte_count):
+    with contextlib.suppress(Exception):
+        _finish(sessions, event_id, outcome, byte_count)
+
+
+def stream(handle, start, length, done):
+    sent = 0
+    complete = False
+    try:
+        handle.seek(start)
+        remaining = length
+        while remaining > 0:
+            data = handle.read(min(BLOCK, remaining))
+            if not data:
+                break
+            sent += len(data)
+            remaining -= len(data)
+            yield data
+        complete = remaining == 0
+    finally:
+        handle.close()
+        done(complete, sent)
+
+
+@router.get("/downloads/{artifact_id}/{filename}")
+@router.head("/downloads/{artifact_id}/{filename}", include_in_schema=False)
+def download(artifact_id: str, filename: str, request: Request):
+    sessions = request.app.state.sessions
+    store = request.app.state.artifact_store
+    artifact, event_id, etag = _start(
+        sessions,
+        artifact_id,
+        request.headers.get("range"),
+        request.headers.get("if-none-match"),
+    )
+    if event_id is None:
+        # A conditional hit still proves the stored bytes match the record;
+        # otherwise a corrupted blob could be masked by a 304 forever.
+        with store.open_verified(artifact):
+            pass
+        return Response(status_code=304, headers={"ETag": etag})
+    try:
+        handle = store.open_verified(artifact)
+    except BaseException:
+        _finish_quietly(sessions, event_id, "failed", 0)
+        raise
     size = artifact.size
     try:
-        etag = f'"{artifact.sha256}"'
-        if request.headers.get("if-none-match") == etag:
-            handle.close()
-            return Response(status_code=304, headers={"ETag": etag})
         try:
             span = parse_range(request.headers.get("range"), size)
         except DomainError:
             handle.close()
-            with write_transaction(sessions) as db:
-                db.add(
-                    DownloadEvent(
-                        artifact_id=artifact.id,
-                        source="platform",
-                        request_range=request.headers.get("range"),
-                        bytes=0,
-                        outcome="invalid_range",
-                        created_at=int(time.time()),
-                    )
-                )
+            _finish(sessions, event_id, "invalid_range", 0)
             return Response(
                 status_code=416,
                 headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
@@ -112,26 +163,21 @@ def download(artifact_id: str, filename: str, request: Request):
         }
         if status == 206:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        with write_transaction(sessions) as db:
-            db.add(
-                DownloadEvent(
-                    artifact_id=artifact.id,
-                    source="platform",
-                    request_range=request.headers.get("range"),
-                    bytes=0 if request.method == "HEAD" else end - start + 1,
-                    outcome=outcome,
-                    created_at=int(time.time()),
-                )
-            )
     except BaseException:
         handle.close()
+        _finish_quietly(sessions, event_id, "failed", 0)
         raise
     media_type = CONTENT_TYPES.get(artifact.kind, "application/octet-stream")
     if request.method == "HEAD":
         handle.close()
+        _finish(sessions, event_id, "head", 0)
         return Response(status_code=status, headers=headers, media_type=media_type)
+
+    def done(complete, sent):
+        _finish_quietly(sessions, event_id, outcome if complete else "aborted", sent)
+
     return StreamingResponse(
-        stream(handle, start, end - start + 1),
+        stream(handle, start, end - start + 1, done),
         status_code=status,
         headers=headers,
         media_type=media_type,

@@ -7,6 +7,7 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
     Artifact,
+    ChannelManifest,
     DownloadEvent,
     Project,
     Release,
@@ -811,6 +812,123 @@ def test_retention_never_archives_protected_release(app, m3):
         assert db.get(Artifact, artifact_id) is not None
 
 
+def test_retention_orders_by_published_at(app, m3):
+    project_id = m3["project_id"]
+    created_at = int(time.time()) - 100
+    created = []
+    for index, published_at in enumerate((created_at + 50, created_at + 10)):
+        with write_transaction(app.state.sessions) as db:
+            release = versioning.reserve(db, project_id)
+            release.state = "PUBLISHED"
+            release.source_sha = "e" * 40
+            release.created_at = created_at
+            release.published_at = published_at
+            artifact = app.state.artifact_store.put(
+                db,
+                project_id,
+                f"published-{index}".encode(),
+                "web_bundle",
+                visibility="public",
+                release_id=release.id,
+                stage="final",
+                candidate_sha="e" * 40,
+            )
+            created.append((release.id, release.version, artifact.id))
+    with write_transaction(app.state.sessions) as db:
+        assert retention.enforce(db, project_id, 1) == [created[1][1]]
+    with app.state.sessions() as db:
+        assert db.get(Release, created[0][0]).state == "PUBLISHED"
+        assert db.get(Release, created[1][0]).state == "ARCHIVED"
+
+
+def test_retention_waits_for_started_download(app, m3):
+    project_id = m3["project_id"]
+    base = int(time.time()) - 100
+    created = []
+    for index in range(2):
+        with write_transaction(app.state.sessions) as db:
+            release = versioning.reserve(db, project_id)
+            release.state = "PUBLISHED"
+            release.source_sha = "f" * 40
+            release.published_at = base + index
+            artifact = app.state.artifact_store.put(
+                db,
+                project_id,
+                f"download-{index}".encode(),
+                "web_bundle",
+                visibility="public",
+                release_id=release.id,
+                stage="final",
+                candidate_sha="f" * 40,
+            )
+            created.append((release.id, release.version, artifact.id))
+    with write_transaction(app.state.sessions) as db:
+        db.add(
+            DownloadEvent(
+                artifact_id=created[0][2],
+                source="platform",
+                bytes=0,
+                outcome="started",
+                created_at=int(time.time()),
+            )
+        )
+        assert retention.enforce(db, project_id, 1) == []
+    with app.state.sessions() as db:
+        assert db.get(Release, created[0][0]).state == "PUBLISHED"
+        assert db.get(Artifact, created[0][2]) is not None
+    with write_transaction(app.state.sessions) as db:
+        event = db.scalar(select(DownloadEvent).where(DownloadEvent.artifact_id == created[0][2]))
+        event.outcome = "full"
+        assert retention.enforce(db, project_id, 1) == [created[0][1]]
+    with app.state.sessions() as db:
+        assert db.get(Release, created[0][0]).state == "ARCHIVED"
+        assert db.get(Artifact, created[0][2]) is None
+
+
+def test_download_start_event_protects_against_retention(app, m3, client):
+    project_id = m3["project_id"]
+    base = int(time.time()) - 100
+    created = []
+    for index in range(2):
+        with write_transaction(app.state.sessions) as db:
+            release = versioning.reserve(db, project_id)
+            release.state = "PUBLISHED"
+            release.source_sha = "1" * 40
+            release.published_at = base + index
+            artifact = app.state.artifact_store.put(
+                db,
+                project_id,
+                f"race-{index}".encode(),
+                "web_bundle",
+                visibility="public",
+                release_id=release.id,
+                stage="final",
+                candidate_sha="1" * 40,
+            )
+            created.append((release.id, artifact.id))
+    store = app.state.artifact_store
+    original = store.open_verified
+    calls = []
+
+    def wrapped(artifact):
+        with write_transaction(app.state.sessions) as db:
+            calls.append(retention.enforce(db, project_id, 1))
+        return original(artifact)
+
+    store.open_verified = wrapped
+    try:
+        response = client.get(f"/downloads/{created[0][1]}/bundle")
+    finally:
+        store.open_verified = original
+    assert response.status_code == 200
+    assert calls == [[]]
+    with app.state.sessions() as db:
+        assert db.get(Release, created[0][0]).state == "PUBLISHED"
+        assert db.get(Artifact, created[0][1]) is not None
+        event = db.scalar(select(DownloadEvent).where(DownloadEvent.artifact_id == created[0][1]))
+        assert event.outcome == "full"
+
+
 def test_retention_keeps_channel_referenced_release(app, m3):
     project_id = m3["project_id"]
     base = int(time.time()) - 300
@@ -864,6 +982,16 @@ def test_retention_keeps_channel_referenced_release(app, m3):
             {"pack_schema": 1},
             1,
         )
+        # The previous manifest is still unexpired, so clients holding it can
+        # keep downloading release A.
+        assert retention.enforce(db, project_id, 1) == []
+    with app.state.sessions() as db:
+        assert db.get(Release, created[0][0]).state == "PUBLISHED"
+        assert db.get(Artifact, created[0][2]) is not None
+
+    with write_transaction(app.state.sessions) as db:
+        for manifest in db.scalars(select(ChannelManifest)):
+            manifest.expires_at = 0
         assert retention.enforce(db, project_id, 1) == [created[0][1]]
     with app.state.sessions() as db:
         assert db.get(Release, created[0][0]).state == "ARCHIVED"

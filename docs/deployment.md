@@ -24,10 +24,12 @@ sudo install -d -o l10nflow -g l10nflow -m 0750 /srv/l10nflow
 sudo install -d -o l10nflow -g l10nflow -m 0700 /var/lib/l10nflow /var/lib/l10nflow/state /var/lib/l10nflow/projects /var/lib/l10nflow/artifacts /var/lib/l10nflow/deploy
 sudo install -d -o l10nflow -g l10nflow -m 0700 /etc/l10nflow /etc/l10nflow/secrets
 
-# 从当前工作树部署（排除本地状态和依赖目录）
-sudo rsync -a --delete \
+# 从当前工作树部署（排除本地状态和依赖目录）。
+# --chown 让目标文件属于服务账号，避免源目录的 ubuntu:ubuntu 权限被保留。
+sudo rsync -a --delete --chown=l10nflow:l10nflow \
   --exclude .git --exclude state --exclude .venv --exclude web/node_modules \
   /home/ubuntu/.t3/projects/l10nflow/ /srv/l10nflow/
+sudo chown -R l10nflow:l10nflow /srv/l10nflow
 ```
 
 以服务账号安装依赖并构建：
@@ -66,6 +68,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 配置要点：
 
+- `http2 on` 需要 nginx ≥ 1.25.1（本机为 1.28.3）。若目标机是 1.24，把 `listen 443 ssl;` + `http2 on;` 改为 `listen 443 ssl http2;`。
 - `X-Forwarded-For` 由 nginx 覆盖为 `$remote_addr`，不追加客户端自带值；应用只信任 `127.0.0.1/::1`，并校验整条链。
 - `proxy_buffering off` 让大文件下载流式通过。
 - `client_max_body_size 2g` 与制品单件上限一致。
@@ -125,7 +128,7 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 
 ## 8. 发行保留
 
-`L10NFLOW_RELEASE_RETENTION_COUNT=5` 表示每个项目保留最新 5 个已发布版本。发布新版本时，超出的旧版本会转为 `ARCHIVED`，其制品行与下载事件被删除；仍被任一渠道清单引用、存在在途构建或部署回执的版本不会被回收。`0` 表示不限制。内容寻址 blob 由 `l10nflow artifacts --prune --apply` 另行回收。
+`L10NFLOW_RELEASE_RETENTION_COUNT=5` 表示每个项目保留最新 5 个已发布版本。发布新版本时，超出的旧版本会转为 `ARCHIVED`，其制品行与下载事件被删除；仍被当前或未过期渠道清单引用、存在在途构建、部署回执（含部署中）或已开始下载的版本不会被回收。`0` 表示不限制。内容寻址 blob 由 `l10nflow artifacts --prune --apply` 另行回收。
 
 ## 9. 构建 runner 现状
 

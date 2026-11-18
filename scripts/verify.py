@@ -75,6 +75,8 @@ def main():
         "web/tests",
         "docs",
         "builtin",
+        "adapters",
+        "deploy",
     ]:
         paths.extend(
             p

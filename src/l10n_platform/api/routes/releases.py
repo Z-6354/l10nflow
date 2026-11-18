@@ -1,3 +1,5 @@
+import time
+
 from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
@@ -174,6 +176,7 @@ def publish_release(
     release_lock["artifact_ids"] = sorted(artifact.id for artifact in artifacts)
     release_lock["artifacts"] = sorted(artifact.sha256 for artifact in artifacts)
     release.state = "PUBLISHED"
+    release.published_at = int(time.time())
     release.source_sha = source_sha
     release.source_tag = body.source_tag or release.source_tag
     release.release_lock = release_lock

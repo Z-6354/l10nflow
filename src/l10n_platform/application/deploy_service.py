@@ -1,4 +1,5 @@
 import time
+from types import SimpleNamespace
 
 from l10n_platform.adapters.deploy.web_atomic import WebAtomicDeployer
 from l10n_platform.domain.config import digest
@@ -13,37 +14,67 @@ class DeployService:
         self.sessions, self.settings, self.store = sessions, settings, store
         self.deployer = WebAtomicDeployer(settings.deploy_root)
 
-    def _record(self, db, project_id, release_id, artifact, state, result, entry):
-        receipt = {
+    def _receipt(self, project_id, release_id, artifact, entry):
+        return {
             "project_id": project_id,
             "release_id": release_id,
             "artifact_id": artifact.id,
             "artifact_sha256": artifact.sha256,
             "target": str(self.settings.deploy_root / project_id),
-            "previous": result.get("previous"),
-            "current": result.get("current"),
+            "previous": None,
+            "current": None,
             "entry": entry,
-            "status": state,
+            "status": "DEPLOYING",
             "at": int(time.time()),
         }
+
+    def _pending(self, db, project_id, release_id, artifact, entry):
+        """Persist the artifact reference before any external filesystem action.
+
+        Retention treats any deployment row as a live reference, so the row must
+        commit before the deployer can switch ``current`` or a concurrent
+        publish could delete the artifact mid-deploy.
+        """
+        receipt = self._receipt(project_id, release_id, artifact, entry)
         row = Deployment(
             project_id=project_id,
             release_id=release_id,
             artifact_id=artifact.id,
             target_ref=receipt["target"],
-            previous_ref=receipt["previous"],
-            current_ref=receipt["current"],
-            state=state,
+            previous_ref=None,
+            current_ref=None,
+            state="DEPLOYING",
             receipt=receipt,
             receipt_digest=digest(receipt),
             created_at=receipt["at"],
         )
         db.add(row)
         db.flush()
+        return row.id
+
+    def _finish(self, db, row, state, result, entry):
+        if row is None:
+            raise DomainError("NOT_FOUND", 404, "部署回执不存在")
+        receipt = dict(row.receipt or {})
+        receipt.update(
+            {
+                "previous": result.get("previous"),
+                "current": result.get("current"),
+                "entry": entry,
+                "status": state,
+                "at": int(time.time()),
+            }
+        )
+        row.state = state
+        row.previous_ref = receipt["previous"]
+        row.current_ref = receipt["current"]
+        row.receipt = receipt
+        row.receipt_digest = digest(receipt)
+        db.flush()
         return row
 
     def deploy(self, project_id, release_version, artifact_id, entry="index.html"):
-        with self.sessions() as db:
+        with write_transaction(self.sessions) as db:
             release = versioning.require(db, project_id, release_version)
             if release.state != "PUBLISHED":
                 raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
@@ -57,31 +88,40 @@ class DeployService:
             ):
                 raise DomainError("ARTIFACT_MISMATCH", 409, "部署制品不属于本次发行")
             release_id = release.id
+            pending_id = self._pending(db, project_id, release_id, artifact, entry)
+            snapshot = SimpleNamespace(
+                id=artifact.id,
+                sha256=artifact.sha256,
+                size=artifact.size,
+                kind=artifact.kind,
+            )
         try:
-            with self.store.open_verified(artifact) as handle:
-                result = self.deployer.deploy(project_id, artifact, handle, entry)
+            with self.store.open_verified(snapshot) as handle:
+                result = self.deployer.deploy(project_id, snapshot, handle, entry)
         except DomainError as error:
             state = getattr(error, "deploy_state", None)
             if state is None:
                 current = self.deployer.current_ref(project_id)
                 state = {"previous": current, "current": current}
             with write_transaction(self.sessions) as failure_db:
-                self._record(
-                    failure_db, project_id, release_id, artifact, "DEPLOY_FAILED", state, entry
+                self._finish(
+                    failure_db,
+                    failure_db.get(Deployment, pending_id),
+                    "DEPLOY_FAILED",
+                    state,
+                    entry,
                 )
             raise
         except Exception:
             current = self.deployer.current_ref(project_id)
             with write_transaction(self.sessions) as failure_db:
-                self._record(
+                self._finish(
                     failure_db,
-                    project_id,
-                    release_id,
-                    artifact,
+                    failure_db.get(Deployment, pending_id),
                     "DEPLOY_FAILED",
                     {"previous": current, "current": current},
                     entry,
                 )
             raise DomainError("DEPLOY_FAILED", 503, "部署执行失败") from None
         with write_transaction(self.sessions) as db:
-            return self._record(db, project_id, release_id, artifact, "DEPLOYED", result, entry)
+            return self._finish(db, db.get(Deployment, pending_id), "DEPLOYED", result, entry)

@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
-from l10n_platform.storage.models import ChannelHead
+from l10n_platform.storage.models import ChannelHead, ChannelManifest
 
 CONTENT_TYPES = {
     "web_bundle": "application/zip",
@@ -187,6 +187,19 @@ class ReleaseService:
         }
         envelope = {"schema_version": 1, "signed": signed, "signatures": [self.sign(signed)]}
         manifest_digest = digest(envelope)
+        db.add(
+            ChannelManifest(
+                project_id=project_id,
+                platform=platform,
+                arch=arch,
+                channel=channel,
+                sequence=signed["sequence"],
+                manifest_digest=manifest_digest,
+                manifest_json=envelope,
+                expires_at=signed["expires_at"],
+                created_at=now,
+            )
+        )
         if head is None:
             db.add(
                 ChannelHead(

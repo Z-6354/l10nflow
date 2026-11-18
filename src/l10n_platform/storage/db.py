@@ -37,7 +37,7 @@ def session_factory(engine):
     return sessionmaker(engine, expire_on_commit=False)
 
 
-SCHEMA_VERSION = "0014_job_run"
+SCHEMA_VERSION = "0015_retention"
 
 
 def check_schema(engine):

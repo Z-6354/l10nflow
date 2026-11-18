@@ -531,6 +531,7 @@ class Release(Base):
     state: Mapped[str] = mapped_column(default="RESERVED")
     release_lock: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[int] = mapped_column(Integer)
+    published_at: Mapped[int | None] = mapped_column(Integer)
 
 
 class Artifact(Base):
@@ -560,6 +561,30 @@ class ChannelHead(Base):
     manifest_json: Mapped[dict] = mapped_column(JSON)
     row_version: Mapped[int] = mapped_column(default=1)
     updated_at: Mapped[int] = mapped_column(Integer)
+
+
+class ChannelManifest(Base):
+    __tablename__ = "channel_manifests"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "platform",
+            "arch",
+            "channel",
+            "sequence",
+            name="uq_channel_manifests_sequence",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    platform: Mapped[str] = mapped_column(String(32))
+    arch: Mapped[str] = mapped_column(String(32))
+    channel: Mapped[str] = mapped_column(String(32))
+    sequence: Mapped[int] = mapped_column(Integer)
+    manifest_digest: Mapped[str] = mapped_column(String(71))
+    manifest_json: Mapped[dict] = mapped_column(JSON)
+    expires_at: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[int] = mapped_column(Integer)
 
 
 class DownloadEvent(Base):

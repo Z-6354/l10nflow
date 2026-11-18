@@ -81,4 +81,12 @@ class ExtractorBridge:
                 safe_path(occurrence.path)
                 if not occurrence.runtime_key.strip():
                     raise DomainError("SOURCE_INVALID", 409, "提取结果包含空运行时 key")
+        covered = {occurrence.platform for unit in result.units for occurrence in unit.occurrences}
+        missing = sorted(set(platforms) - covered)
+        if missing:
+            raise DomainError(
+                "SOURCE_INVALID",
+                409,
+                f"提取结果缺少请求平台: {', '.join(missing)}",
+            )
         return result.units

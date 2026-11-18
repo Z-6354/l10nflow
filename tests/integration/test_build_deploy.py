@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from l10n_platform.application.build_service import FixtureRunner
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release import versioning
+from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
     Artifact,
     BuildJob,
@@ -273,6 +273,56 @@ def test_usage_and_download_statistics(app, m3):
     rows = {row["outcome"]: row for row in downloads.json()["data"]}
     assert rows["full"]["bytes"] == 100 and rows["full"]["requests"] == 1
     assert rows["range"]["bytes"] == 10
+
+
+def test_retention_during_deploy_keeps_pending_artifact(app, m3):
+    project_id = m3["project_id"]
+    base = int(time.time()) - 100
+    with write_transaction(app.state.sessions) as db:
+        old = versioning.reserve(db, project_id)
+        old.state, old.published_at = "PUBLISHED", base
+        old.release_lock = {"artifact_ids": []}
+        new = versioning.reserve(db, project_id)
+        new.state, new.published_at = "PUBLISHED", base + 10
+        new.release_lock = {"artifact_ids": []}
+        old_artifact = app.state.artifact_store.put(
+            db,
+            project_id,
+            bundle("old"),
+            "web_bundle",
+            release_id=old.id,
+            stage="final",
+        )
+        app.state.artifact_store.put(
+            db,
+            project_id,
+            bundle("new"),
+            "web_bundle",
+            release_id=new.id,
+            stage="final",
+        )
+        old_id, old_version, artifact_id = old.id, old.version, old_artifact.id
+
+    service = app.state.deploy_service
+
+    def hook(artifact):
+        with app.state.sessions() as db:
+            pending = db.scalar(
+                select(Deployment).where(
+                    Deployment.release_id == old_id,
+                    Deployment.artifact_id == artifact.id,
+                )
+            )
+            assert pending is not None and pending.state == "DEPLOYING"
+        with write_transaction(app.state.sessions) as db:
+            assert retention.enforce(db, project_id, 1) == []
+
+    service.deployer.health_hook = hook
+    row = service.deploy(project_id, old_version, artifact_id)
+    assert row.state == "DEPLOYED"
+    with app.state.sessions() as db:
+        assert db.get(Deployment, row.id).state == "DEPLOYED"
+        assert db.get(Artifact, artifact_id) is not None
 
 
 def test_unpublished_release_cannot_be_deployed(app, m3):

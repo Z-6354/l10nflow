@@ -305,7 +305,13 @@ class RunService:
                     skipped.append(platform)
                     continue
                 raise
-        return {"files": files, "skipped": skipped}
+        if skipped:
+            raise DomainError(
+                "SOURCE_INVALID",
+                409,
+                f"请求平台没有可写回译文: {', '.join(sorted(skipped))}",
+            )
+        return {"files": files, "skipped": []}
 
     # -- state transitions ----------------------------------------------
 

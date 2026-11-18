@@ -95,4 +95,12 @@ if (units.length === 0) {
   process.stderr.write("extractor.v1: no T3 Code catalogs found for requested platforms\n");
   process.exit(3);
 }
+const covered = new Set(
+  units.flatMap((unit) => unit.occurrences.map((occurrence) => occurrence.platform)),
+);
+const missing = [...platforms].filter((platform) => !covered.has(platform)).sort();
+if (missing.length > 0) {
+  process.stderr.write(`extractor.v1: no catalog covers platform(s): ${missing.join(", ")}\n`);
+  process.exit(3);
+}
 process.stdout.write(JSON.stringify({ units }));
