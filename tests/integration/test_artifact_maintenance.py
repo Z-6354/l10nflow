@@ -184,3 +184,13 @@ def test_prune_refuses_symlinked_artifact_root(app, m3, tmp_path):
             apply=True,
         )
     assert stale.exists()
+
+
+def test_artifact_store_rejects_dangling_root_link(tmp_path):
+    from l10n_platform.artifacts.store import ArtifactStore
+
+    root = tmp_path / "dangling-root"
+    root.symlink_to(tmp_path / "missing-target", target_is_directory=True)
+    with pytest.raises(DomainError) as error:
+        ArtifactStore(root)
+    assert error.value.code == "STORAGE_INVALID"
