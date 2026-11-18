@@ -180,6 +180,38 @@ def test_network_probe_reports_real_checks_and_rate_limits(admin, app, m1):
     assert admin.post(f"{PREFIX}/network/profiles/{identity}/probe").status_code == 429
 
 
+def test_network_client_handles_upstream_content_encoding():
+    import gzip
+
+    def factory(**kwargs):
+        kwargs.pop("proxy")
+
+        def handle(request):
+            if request.headers.get("range"):
+                return httpx.Response(
+                    206,
+                    headers={"Content-Encoding": "gzip", "Content-Range": "bytes 0-31/100"},
+                    content=gzip.compress(b"x" * 32),
+                )
+            return httpx.Response(
+                200,
+                headers={"Content-Encoding": "gzip", "Content-Length": "999"},
+                content=gzip.compress(b'{"ok":true}'),
+            )
+
+        return httpx.Client(transport=httpx.MockTransport(handle), **kwargs)
+
+    client = NetworkClient(None, None, {}, client_factory=factory)
+    client.egresses = lambda: [Egress("http://127.0.0.1:1111", 10, "first")]
+    response = client.request("GET", "https://api.github.com/meta")
+    assert response.json() == {"ok": True}
+    assert "content-encoding" not in response.headers
+    assert response.headers["content-length"] == str(len(b'{"ok":true}'))
+    with pytest.raises(DomainError) as error:
+        client.request("GET", "https://api.github.com/meta", headers={"Range": "bytes=0-31"})
+    assert error.value.code == "UPSTREAM_ENCODING"
+
+
 def test_approved_proxy_fallback_without_environment_or_direct(monkeypatch):
     attempts = []
     monkeypatch.setenv("HTTPS_PROXY", "http://unapproved.invalid:7777")

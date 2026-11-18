@@ -57,15 +57,44 @@ class NetworkClient:
                         method, url, headers=request_headers, json=json, data=data
                     ) as response,
                 ):
+                    encoding = (response.headers.get("content-encoding") or "").strip().lower()
+                    ranged = (
+                        any(name.lower() == "range" for name in request_headers)
+                        or response.status_code == 206
+                    )
+                    if encoding not in ("", "identity") and ranged:
+                        raise DomainError(
+                            "UPSTREAM_ENCODING", 502, "上游对 Range 请求返回了压缩内容"
+                        )
                     chunks, size = [], 0
-                    for part in response.iter_bytes():
-                        size += len(part)
-                        if size > maximum_bytes:
-                            raise DomainError("RESPONSE_TOO_LARGE", 502, "上游响应超过大小限制")
-                        chunks.append(part)
+                    # iter_bytes() is a no-op decoder for identity/absent
+                    # encodings and decodes gzip/deflate when the upstream
+                    # ignored our preference; the headers are adjusted below.
+                    try:
+                        for part in response.iter_bytes():
+                            size += len(part)
+                            if size > maximum_bytes:
+                                raise DomainError("RESPONSE_TOO_LARGE", 502, "上游响应超过大小限制")
+                            chunks.append(part)
+                    except httpx.DecodingError:
+                        raise DomainError(
+                            "UPSTREAM_ENCODING", 502, "上游响应压缩格式无效"
+                        ) from None
+                    headers_out = response.headers
+                    if encoding not in ("", "identity"):
+                        # iter_bytes() already decoded the body; keep the result
+                        # consistent by dropping the consumed encoding headers.
+                        headers_out = httpx.Headers(
+                            [
+                                (name, value)
+                                for name, value in response.headers.multi_items()
+                                if name.lower()
+                                not in ("content-encoding", "content-length", "transfer-encoding")
+                            ]
+                        )
                     return httpx.Response(
                         response.status_code,
-                        headers=response.headers,
+                        headers=headers_out,
                         content=b"".join(chunks),
                         request=response.request,
                     )

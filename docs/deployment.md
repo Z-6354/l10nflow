@@ -25,7 +25,11 @@ sudo install -d -o ubuntu -g ubuntu -m 0750 /srv/l10nflow
 sudo install -d -o ubuntu -g ubuntu -m 0700 /var/lib/l10nflow /var/lib/l10nflow/state /var/lib/l10nflow/projects /var/lib/l10nflow/artifacts /var/lib/l10nflow/deploy
 sudo install -d -o ubuntu -g ubuntu -m 0700 /etc/l10nflow /etc/l10nflow/secrets
 
-# 从当前工作树部署（排除本地状态和依赖目录）。
+# 先在源工作树安装前端依赖并构建；下面的 rsync 会带上 web/dist。
+corepack pnpm --dir web install --frozen-lockfile
+corepack pnpm --dir web build
+
+# 再同步代码（排除本地状态和依赖目录）。
 # --chown 让目标文件属于服务账号，避免源目录的 ubuntu:ubuntu 权限被保留。
 sudo rsync -a --delete --chown=ubuntu:ubuntu \
   --exclude .git --exclude state --exclude .venv --exclude web/node_modules \
@@ -33,10 +37,9 @@ sudo rsync -a --delete --chown=ubuntu:ubuntu \
 sudo chown -R ubuntu:ubuntu /srv/l10nflow
 ```
 
-前端在源工作树构建后再同步（服务账号无需 pnpm store）；Python 依赖在部署目录安装：
+Python 依赖在部署目录安装（服务账号无需 pnpm store）：
 
 ```bash
-corepack pnpm --dir web build
 sudo -u ubuntu bash -lc 'cd /srv/l10nflow && /home/ubuntu/.local/bin/uv sync --frozen'
 ```
 
@@ -146,7 +149,7 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 ```bash
 curl -fsS https://l10nflow.example.com/health/ready
 curl -fsS -o /dev/null -w '%{http_code}\n' https://l10nflow.example.com/admin
-sudo journalctl -u ubuntu-api -n 50 --no-pager
+sudo journalctl -u l10nflow-api -n 50 --no-pager
 sudo systemctl status l10nflow-runner l10nflow-controller --no-pager
 ```
 
