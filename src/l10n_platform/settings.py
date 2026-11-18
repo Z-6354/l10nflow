@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     signing_key_file: Path = Path.home() / ".local/share/l10nflow/keys/release-signing.pem"
     signing_key_id: str = "release-1"
     artifact_root: Path = Path("state/artifacts")
+    artifact_min_free_bytes: int = Field(default=0, ge=0)
     deploy_root: Path = Path("state/deploy")
     public_base_url: str | None = None
     channel_ttl_seconds: int = Field(default=86400, ge=300, le=2592000)

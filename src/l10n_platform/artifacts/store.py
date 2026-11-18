@@ -1,6 +1,7 @@
 import hashlib
 import io
 import os
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -23,8 +24,10 @@ def _digest_file(path: Path) -> tuple[int, str]:
 
 
 class ArtifactStore:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, min_free_bytes: int = 0):
         self.root = root
+        self.min_free_bytes = min_free_bytes
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def _path(self, digest):
         return self.root / "sha256" / digest
@@ -67,6 +70,17 @@ class ArtifactStore:
         candidate_sha=None,
     ):
         """Stream a file-like object to content-addressed storage without loading it."""
+        if self.min_free_bytes:
+            try:
+                free = shutil.disk_usage(self.root).free
+            except OSError:
+                raise DomainError(
+                    "STORAGE_UNAVAILABLE", 503, "制品存储不可用", retryable=True
+                ) from None
+            if free < self.min_free_bytes:
+                raise DomainError(
+                    "STORAGE_UNAVAILABLE", 503, "制品存储空间低于安全水位", retryable=True
+                )
         staging = self.root / ".staging"
         staging.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = staging / f"{uuid.uuid4().hex}.tmp"

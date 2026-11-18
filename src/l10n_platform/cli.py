@@ -51,6 +51,10 @@ def main():
     schedule.add_argument("--once", action="store_true")
     run = commands.add_parser("runner", help="Process durable localization runs")
     run.add_argument("--once", action="store_true")
+    artifacts = commands.add_parser("artifacts", help="Audit or prune artifact storage")
+    artifacts.add_argument("--prune", action="store_true")
+    artifacts.add_argument("--apply", action="store_true")
+    artifacts.add_argument("--older-than-hours", type=int, default=24)
     args = parser.parse_args()
     settings = Settings()
     if args.command == "init-secrets":
@@ -101,6 +105,30 @@ def main():
         from l10n_platform.workers.runner_main import runner
 
         runner(settings, once=args.once)
+        return
+    if args.command == "artifacts":
+        if args.apply and not args.prune:
+            parser.error("--apply requires --prune")
+        from l10n_platform.artifacts.maintenance import audit, prune
+        from l10n_platform.artifacts.store import ArtifactStore
+
+        engine = make_engine(settings.database_url)
+        try:
+            check_schema(engine)
+            store = ArtifactStore(settings.artifact_root, settings.artifact_min_free_bytes)
+            sessions = session_factory(engine)
+            if args.prune:
+                outcome = prune(
+                    store,
+                    sessions,
+                    older_than_seconds=max(0, args.older_than_hours) * 3600,
+                    apply=args.apply,
+                )
+            else:
+                outcome = audit(store, sessions)
+            print(json.dumps(outcome, ensure_ascii=False))
+        finally:
+            engine.dispose()
         return
     if args.command == "controller":
         from l10n_platform.workers.controller_main import controller

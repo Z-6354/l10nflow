@@ -90,7 +90,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         extractor=app.state.extractor,
         translation_service=app.state.translation_service,
     )
-    app.state.artifact_store = ArtifactStore(settings.artifact_root)
+    app.state.artifact_store = ArtifactStore(
+        settings.artifact_root, settings.artifact_min_free_bytes
+    )
     app.state.releases = ReleaseService(app.state.sessions, settings, app.state.artifact_store)
     app.state.templates = TemplateRegistry()
     app.state.build_service = BuildService(app.state.sessions, app.state.artifact_store, settings)

@@ -1,15 +1,15 @@
 {
   "milestone": "M4-M7 local",
   "scope": "local core acceptance; no external publication",
-  "verified_at": "2026-11-18T03:18:53.091488+00:00",
-  "baseline_commit": "d558a0c3b6039ae3ffb0c30dc55b3065b0dfb1ac",
+  "verified_at": "2026-11-18T03:23:32.087859+00:00",
+  "baseline_commit": "800e99184426b324ff7653f599826fc65267e69d",
   "implementation_commit": null,
   "schema_version": "0014_job_run",
-  "working_tree_sha256": "764ae874a5cc8da3eb836b64be10ad697024c759098ef8a00c279d9ce890e075",
+  "working_tree_sha256": "0f96f23b06b1dbca695c43968eee95b7315406e4dc4550c9fbf65668a3086e9b",
   "checks": {
     "integration_tests": {
       "status": "passed",
-      "output": "........................................................................ [ 39%]\n........................................................................ [ 78%]\n.......................................                                  [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.13/site-packages/starlette/testclient.py:45\n  /home/ubuntu/.t3/projects/l10nflow/.venv/lib/python3.13/site-packages/starlette/testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.\n    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n183 passed, 1 warning in 83.12s (0:01:23)"
+      "output": "........................................................................ [ 38%]\n........................................................................ [ 77%]\n.........................................                                [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.13/site-packages/starlette/testclient.py:45\n  /home/ubuntu/.t3/projects/l10nflow/.venv/lib/python3.13/site-packages/starlette/testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.\n    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n185 passed, 1 warning in 86.68s (0:01:26)"
     },
     "python_lint": {
       "status": "passed",
@@ -17,7 +17,7 @@
     },
     "python_format": {
       "status": "passed",
-      "output": "127 files already formatted"
+      "output": "129 files already formatted"
     },
     "backend_contracts": {
       "status": "passed",
@@ -25,7 +25,7 @@
     },
     "web_production_build": {
       "status": "passed",
-      "output": "> l10nflow-web@0.1.0 build /home/ubuntu/.t3/projects/l10nflow/web\n> tsc -b && vite build\n\nvite v7.2.2 building client environment for production...\ntransforming...\n✓ 1600 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                   0.54 kB │ gzip:  0.35 kB\ndist/assets/index-B_geNIcm.css   23.86 kB │ gzip:  5.58 kB\ndist/assets/index-B-DHMaNv.js   275.06 kB │ gzip: 86.12 kB\n✓ built in 2.66s"
+      "output": "> l10nflow-web@0.1.0 build /home/ubuntu/.t3/projects/l10nflow/web\n> tsc -b && vite build\n\nvite v7.2.2 building client environment for production...\ntransforming...\n✓ 1600 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                   0.54 kB │ gzip:  0.35 kB\ndist/assets/index-B_geNIcm.css   23.86 kB │ gzip:  5.58 kB\ndist/assets/index-B-DHMaNv.js   275.06 kB │ gzip: 86.12 kB\n✓ built in 2.70s"
     },
     "web_format": {
       "status": "passed",
@@ -33,26 +33,26 @@
     },
     "web_client_tests": {
       "status": "passed",
-      "output": "> l10nflow-web@0.1.0 test /home/ubuntu/.t3/projects/l10nflow/web\n> node --experimental-strip-types --test tests/*.test.mjs\n\n✔ paginated requests retain cursors after the first 200 projects (37.155159ms)\n✔ aborted requests reject instead of delivering a late response (1.419001ms)\n✔ writes carry CSRF, revision and idempotency while 204 returns no data (1.096209ms)\n✔ formats byte sizes for release files (1.116463ms)\n✔ shortens hashes and dates deterministically (17.235945ms)\n✔ public API unwraps envelopes and reports 404 (39.931593ms)\n✔ builds ordered pool routes with single account refs (2.006141ms)\n✔ rejects empty, duplicate or incomplete routes (0.679993ms)\n✔ collects every project page beyond the first 200 (5.249435ms)\n✔ labels keep same-named accounts and models distinguishable (0.46463ms)\n✔ reports an explicit page limit instead of silently truncating (1.097533ms)\n✔ unknown usage is excluded from token totals and bars (1.079441ms)\n✔ known-only usage has no unknown note (0.27019ms)\nℹ tests 13\nℹ suites 0\nℹ pass 13\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 348.426592"
+      "output": "> l10nflow-web@0.1.0 test /home/ubuntu/.t3/projects/l10nflow/web\n> node --experimental-strip-types --test tests/*.test.mjs\n\n✔ paginated requests retain cursors after the first 200 projects (63.428323ms)\n✔ aborted requests reject instead of delivering a late response (2.013334ms)\n✔ writes carry CSRF, revision and idempotency while 204 returns no data (1.38154ms)\n✔ formats byte sizes for release files (1.626079ms)\n✔ shortens hashes and dates deterministically (29.206869ms)\n✔ public API unwraps envelopes and reports 404 (48.026517ms)\n✔ builds ordered pool routes with single account refs (1.818812ms)\n✔ rejects empty, duplicate or incomplete routes (0.643162ms)\n✔ collects every project page beyond the first 200 (2.087619ms)\n✔ labels keep same-named accounts and models distinguishable (0.489119ms)\n✔ reports an explicit page limit instead of silently truncating (1.030174ms)\n✔ unknown usage is excluded from token totals and bars (1.057739ms)\n✔ known-only usage has no unknown note (0.240244ms)\nℹ tests 13\nℹ suites 0\nℹ pass 13\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 391.895835"
     },
     "typescript_contracts": {
       "status": "passed"
     }
   },
   "files_sha256": {
-    ".env.example": "5979ad41e6af126b461bd65b8b87eaf7fa74e7b3421258aec15f419ec916fba6",
+    ".env.example": "cb7ebf0167338ac1b6f668da88a65a125edc9eb3abedf203eaf34fb21da133be",
     ".gitignore": "e6fb3d7aa03d2ac60f47101610a9023c1ee2b6456210d454db038d588cc5e4f8",
     ".python-version": "d761e85906942f4363d4298b838e4820724e5a51f54563a7d863edf5b258a3a4",
     "README.md": "703b57861325a29f62e27d7371fd698edbfec3a95f4b8f823f2b75d07744f662",
     "builtin/glossaries/zh-CN.v1.json": "5ba616c30cbd49566c261934b10e8ef7fe6fb9808d8dafc5251e9078f3a9996a",
     "builtin/templates/localization-readme/1.0.0/body.md.tpl": "1a28470fe6680a01e37d692b0096c991b2e19b1f2d5ec6fb45669bede5e484e1",
     "builtin/templates/localization-readme/1.0.0/manifest.json": "4c22630fa2c75289994186b71525e5079ec9d0958329bc718cda600a66192de8",
-    "docs/implementation-plan.md": "cfb1207c4c0eb6768929d557c7389eb38f0a8c28ee94d856850dfe1210cf2970",
+    "docs/implementation-plan.md": "1de06551ebc52355f7bb74df397b8a07f03964595c2740f3ec9b1e2ffd740cc8",
     "docs/m1-operations.md": "b4bec2334a074ae7cfa538aca19a28e762e2f27004febef43cd1cd83984ca17c",
     "docs/m2-operations.md": "958e9a7387355dcc72a465d8170a66942e186aecd4f106b6e916007915bee5a4",
     "docs/m3-operations.md": "51a4d4778d488e14dbc8085a83f6a0ad6e66316b0f8bb90284b537d7343ad67c",
     "docs/m4-m7-operations.md": "45093271570df820a850894ff9096f68ba3701fb77a9ec19526ec90ea102eee2",
-    "docs/operations.md": "508d6d4bf0d7a7a79eb7e8ee380a4919837f3eae34445dc17d786a955507b185",
+    "docs/operations.md": "228bfe9c394debda0c0a5bb12b2989e567960467d64b235f161aceec14061170",
     "docs/specifications/本地化发行与更新系统.drawio": "5b1c9eb5c786bce6cbf0614a09d3d4cf2c718d07f6b3442654747cf74e487ced",
     "docs/specifications/项目实施计划与详细设计.md": "44ed8c86bde030664e609e1a77f70116b4405680f4b656afed00033f10e3c111",
     "openapi/admin-v1.json": "6a18c725cd8ae67da7effa6a8c3616e7f3c203ea8678e51f8b69a95bd4cd60ca",
@@ -105,8 +105,9 @@
     "src/l10n_platform/application/source_workspace.py": "700e6a633d7cac15bbc2f78eec1b548e5a5e99571878eede402603018570e5d4",
     "src/l10n_platform/application/translation_service.py": "ae0aefc7ed76cc9c8b1644b9cda2eb8db2e636598b5ec51c98210fc5ddd32550",
     "src/l10n_platform/artifacts/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "src/l10n_platform/artifacts/store.py": "6cc73407075be42aa774b5b4d80bd1668cf105af89249a1715fb1c82fbb5fa3b",
-    "src/l10n_platform/cli.py": "f04290e77d988e734b2f4328d222e6f4769a4164349ab1d96352e2f908ddf81e",
+    "src/l10n_platform/artifacts/maintenance.py": "34f81459776e0160ccb8fc9911b5984c836235c0128a44746f91e3f16b445129",
+    "src/l10n_platform/artifacts/store.py": "1ba1ccb35ad2ebf9e261930df35b9951fb0af7c046b1e85f2df6c02d4627eee5",
+    "src/l10n_platform/cli.py": "9bcb1750b92c56d0bb4c95d84e46dc7517d36051996564c4c86ac23e96f9cf13",
     "src/l10n_platform/domain/catalog.py": "2b0f2bfd0ec20dc43cb011183c46c1c44f423619b239735761c09348275f5a69",
     "src/l10n_platform/domain/config.py": "656a090332db9e9347134ff1a68d2b6e2bf5e6501a0919f54fba08904bf649d5",
     "src/l10n_platform/domain/errors.py": "df81fb7d96ef2eec94bde21baa4363415bd67d89db196eed6671fc3f8a8ff1a5",
@@ -116,7 +117,7 @@
     "src/l10n_platform/domain/resources.py": "d26445ab7fd096d20f7e0d2e11a57203920d32f7177e68b91c5a512b08972ea2",
     "src/l10n_platform/domain/runs.py": "de34d623fcba4ff3f617cbe4c3e6cf20bb1921b8ce78b1d480c5856843802bc2",
     "src/l10n_platform/domain/views.py": "3181b49f14e99fcf43cf9f09b72dcfb91cdd9dbb900cd09edad7f1962c87669d",
-    "src/l10n_platform/main.py": "a67f0803e8f05b33cee3c07d2d5858f638c2f1219b1fa07d67c63112902f7f8d",
+    "src/l10n_platform/main.py": "91227c300f7c38f9bce3abe0cc92dd07c61f9760329efbca555ab781246ca96d",
     "src/l10n_platform/network/client.py": "ebbe3ed63db2ea1c67d01af8a09379c1156bdf705d01e8086678ad59e7de3a33",
     "src/l10n_platform/network/resolver.py": "a7c65c6202b9c066a442c45483321bf4497381a0d50bbb075c4dfff66425bee4",
     "src/l10n_platform/orchestration/scheduler.py": "5d8a75e4c5ba727e5ef9c5c335bde4797af71bf34ff1dd03ae40f336bc6742c2",
@@ -125,7 +126,7 @@
     "src/l10n_platform/release/versioning.py": "9b2fe22e8b39f097617e2ac530beae0b4487743fed4d6dcd50f039f172f3aa6f",
     "src/l10n_platform/security/auth.py": "4e68c4fc8e43bbea363445464cf50d0aaf1cc5de6a31ebc2cfa85a6675aa5ae9",
     "src/l10n_platform/security/secrets.py": "ad1cd0ae72e0e4ed0fb8381e4be7d817748df0d4349237acb4fa3543d49d701d",
-    "src/l10n_platform/settings.py": "7fac78dbd9105ca88d91d6dcecb393feca512d81ecc819a3cbbd954faa63b1c4",
+    "src/l10n_platform/settings.py": "ba5a1de1a982fe63992199a44990a9afab87c3912c23d62b672671f648f7c99f",
     "src/l10n_platform/storage/db.py": "38cc03b79bf37da1924530f2389de87637ba99b475e391ba57f8069a7a27f4f2",
     "src/l10n_platform/storage/migrations/env.py": "5c100acc90cba78ede584c0cab1780865e4a5fd19403811b5e832835f43467bf",
     "src/l10n_platform/storage/migrations/versions/0001_initial.py": "f1a8243c65566f6856294ddc7d98bb5e0155e005ce4cd09a84315bea9dbc6405",
@@ -165,6 +166,7 @@
     "src/l10n_platform/workers/runner_main.py": "e4750c8e57fabf6596040aff8d2814c9ea4b61180344f1b4f9eefae6c048fb3b",
     "src/l10n_platform/workers/scheduler_main.py": "45f26ad12bc0e6aaeecefddc24483048618c934818877e386e6f9c2ef57d49a0",
     "tests/conftest.py": "03089cb19b073793f85cd21e8471891f2f6a6c2ef0b87c1c221349c9b1f018f3",
+    "tests/integration/test_artifact_maintenance.py": "7576398bcb1bf61165b33e824adb8da601392ea6ae4b90440bf4dcc33d5e24e5",
     "tests/integration/test_auth.py": "819d698d6f1a8edabe2954034b5117c193f81c3a0dad01f385fbc584427b714d",
     "tests/integration/test_build_deploy.py": "0b9cd5a0fd1ec2681984866a4187bd9d4eb852d5c67a2f3115870bfe544a2906",
     "tests/integration/test_configs.py": "ce04233aaeea52fa2987ba3c668d4f35f223d0a475174b2c0f7d9fe5b07c6428",
