@@ -7,7 +7,7 @@ from pydantic import SecretStr, ValidationError
 
 from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
 from l10n_platform.application.project_service import T3_REFERENCE_GITLINKS
-from l10n_platform.application.source_workspace import materialize
+from l10n_platform.application.source_workspace import _scope_key, materialize
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.settings import Settings
 from l10n_platform.storage.models import Operation, RepositoryJob
@@ -249,3 +249,9 @@ def test_invalid_git_timeout_and_lease_pair_rejected_without_secret_in_error():
     )
     large = Settings(operation_lease_seconds=3600, git_timeout_seconds=1800)
     assert (large.operation_lease_seconds, large.git_timeout_seconds) == (3600, 1800)
+
+
+def test_scope_key_is_normalized_and_unambiguous():
+    assert _scope_key(("b", "a", "a")) == _scope_key(("a", "b"))
+    assert _scope_key(("a\nb",)) != _scope_key(("a", "b"))
+    assert _scope_key(()) == ""

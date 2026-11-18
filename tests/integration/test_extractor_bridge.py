@@ -129,3 +129,20 @@ def test_bridge_requires_web_and_desktop_for_windows(tmp_path):
     result = run_bridge(tmp_path, ["windows"])
     assert result.returncode == 3
     assert "apps/desktop/src/i18n/translations/en.json" in result.stderr
+
+
+def test_bridge_blocks_required_catalog_without_usable_entries(tmp_path):
+    write_catalog(
+        tmp_path,
+        "apps/web/src/i18n/translations/en.json",
+        {"97665653aa9129ac": "Web hello"},
+    )
+    write_catalog(
+        tmp_path,
+        "apps/desktop/src/i18n/translations/en.json",
+        {"not-a-hash": "ignored"},
+    )
+    result = run_bridge(tmp_path, ["windows"])
+    assert result.returncode == 3
+    assert "apps/desktop/src/i18n/translations/en.json" in result.stderr
+    assert "no usable entries" in result.stderr

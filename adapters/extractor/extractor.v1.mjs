@@ -49,6 +49,7 @@ const CATALOGS = [
 const HASHED_KEY = /^[0-9a-f]{8,64}$/;
 const units = [];
 const missingCatalogs = [];
+const emptyCatalogs = [];
 let skipped = 0;
 
 for (const catalog of CATALOGS) {
@@ -70,6 +71,7 @@ for (const catalog of CATALOGS) {
     process.stderr.write(`extractor.v1: catalog is not an object ${catalog.file}\n`);
     process.exit(2);
   }
+  let entries = 0;
   for (const [key, value] of Object.entries(parsed)) {
     if (!HASHED_KEY.test(key) || typeof value !== "string" || value.trim() === "") {
       skipped += 1;
@@ -79,6 +81,7 @@ for (const catalog of CATALOGS) {
       skipped += 1;
       continue;
     }
+    entries += 1;
     units.push({
       source: value,
       context: `t3code.${catalog.id}`,
@@ -90,11 +93,18 @@ for (const catalog of CATALOGS) {
       })),
     });
   }
+  if (entries === 0) emptyCatalogs.push(catalog.file);
 }
 
 if (missingCatalogs.length > 0) {
   process.stderr.write(
     `extractor.v1: required catalog missing: ${missingCatalogs.join("; ")}\n`,
+  );
+  process.exit(3);
+}
+if (emptyCatalogs.length > 0) {
+  process.stderr.write(
+    `extractor.v1: required catalog has no usable entries: ${emptyCatalogs.join(", ")}\n`,
   );
   process.exit(3);
 }

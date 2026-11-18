@@ -147,9 +147,11 @@ def _filter():
 
 
 def _scope_key(paths) -> str:
+    paths = tuple(sorted(set(paths)))
     if not paths:
         return ""
-    return hashlib.sha256("\n".join(paths).encode("utf-8")).hexdigest()[:12]
+    encoded = json.dumps(list(paths), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:12]
 
 
 def _existing_paths(mirror: Path, head: str, paths, *, timeout: int):
@@ -187,7 +189,8 @@ def _marker_ok(target: Path, marker: Path, head: str, paths=()) -> bool:
         recorded = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return recorded.get("head") == head and recorded.get("paths", []) == list(paths)
+    recorded_paths = tuple(sorted(set(recorded.get("paths", []))))
+    return recorded.get("head") == head and recorded_paths == tuple(paths)
 
 
 def _cleanup_stale(sources: Path):
@@ -206,7 +209,9 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120, p
         raise DomainError("SOURCE_INVALID", 409, "来源 HEAD 无效")
     sources.mkdir(parents=True, exist_ok=True, mode=0o700)
     _cleanup_stale(sources)
-    scope = tuple(paths)
+    scope = tuple(sorted(set(paths)))
+    if any(not isinstance(path, str) or not path for path in scope):
+        raise DomainError("SOURCE_INVALID", 409, "提取范围路径无效")
     name = head[:16] + (f"-{_scope_key(scope)}" if scope else "")
     target = sources / name
     marker = sources / f"{name}.json"
