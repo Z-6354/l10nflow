@@ -58,6 +58,9 @@ class NetworkClient:
                     ) as response,
                 ):
                     encoding = (response.headers.get("content-encoding") or "").strip().lower()
+                    # HTTPX silently skips unknown codings. Accept only a single supported coding.
+                    if encoding not in ("", "identity", "gzip", "deflate"):
+                        raise DomainError("UPSTREAM_ENCODING", 502, "上游响应使用了不支持的编码")
                     ranged = (
                         any(name.lower() == "range" for name in request_headers)
                         or response.status_code == 206

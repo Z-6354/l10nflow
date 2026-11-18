@@ -648,6 +648,7 @@ class ProjectSchedule(Base):
     state: Mapped[str] = mapped_column(default="IDLE")
     reason: Mapped[str | None]
     lease_token: Mapped[int] = mapped_column(default=0)
+    wake_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class Run(Base):

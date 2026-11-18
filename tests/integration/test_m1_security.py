@@ -180,8 +180,13 @@ def test_network_probe_reports_real_checks_and_rate_limits(admin, app, m1):
     assert admin.post(f"{PREFIX}/network/profiles/{identity}/probe").status_code == 429
 
 
-def test_network_client_handles_upstream_content_encoding():
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+def test_network_client_decodes_supported_streaming_encodings(encoding):
     import gzip
+    import zlib
+
+    encode = gzip.compress if encoding == "gzip" else zlib.compress
+    payload = b'{"ok":true}'
 
     def factory(**kwargs):
         kwargs.pop("proxy")
@@ -190,13 +195,14 @@ def test_network_client_handles_upstream_content_encoding():
             if request.headers.get("range"):
                 return httpx.Response(
                     206,
-                    headers={"Content-Encoding": "gzip", "Content-Range": "bytes 0-31/100"},
-                    content=gzip.compress(b"x" * 32),
+                    headers={"Content-Encoding": encoding, "Content-Range": "bytes 0-31/100"},
+                    stream=httpx.ByteStream(encode(b"x" * 32)),
                 )
+            compressed = encode(payload)
             return httpx.Response(
                 200,
-                headers={"Content-Encoding": "gzip", "Content-Length": "999"},
-                content=gzip.compress(b'{"ok":true}'),
+                headers={"Content-Encoding": encoding, "Content-Length": str(len(compressed))},
+                stream=httpx.ByteStream(compressed),
             )
 
         return httpx.Client(transport=httpx.MockTransport(handle), **kwargs)
@@ -204,11 +210,35 @@ def test_network_client_handles_upstream_content_encoding():
     client = NetworkClient(None, None, {}, client_factory=factory)
     client.egresses = lambda: [Egress("http://127.0.0.1:1111", 10, "first")]
     response = client.request("GET", "https://api.github.com/meta")
-    assert response.json() == {"ok": True}
+    assert response.content == payload
     assert "content-encoding" not in response.headers
-    assert response.headers["content-length"] == str(len(b'{"ok":true}'))
+    assert response.headers["content-length"] == str(len(payload))
     with pytest.raises(DomainError) as error:
         client.request("GET", "https://api.github.com/meta", headers={"Range": "bytes=0-31"})
+    assert error.value.code == "UPSTREAM_ENCODING"
+
+
+@pytest.mark.parametrize("encoding", ["unsupported", "gzip, unsupported", "gzip, deflate"])
+def test_network_client_rejects_unsupported_encodings_before_reading(encoding):
+    class UnreadableStream(httpx.ByteStream):
+        def __iter__(self):
+            raise AssertionError("unsupported encoding must be rejected before reading")
+
+    def handle(request):
+        return httpx.Response(
+            200,
+            headers={"Content-Encoding": encoding},
+            stream=UnreadableStream(b"opaque bytes"),
+        )
+
+    def factory(**kwargs):
+        kwargs.pop("proxy")
+        return httpx.Client(transport=httpx.MockTransport(handle), **kwargs)
+
+    client = NetworkClient(None, None, {}, client_factory=factory)
+    client.egresses = lambda: [Egress("http://127.0.0.1:1111", 10, "first")]
+    with pytest.raises(DomainError) as error:
+        client.request("GET", "https://api.github.com/meta")
     assert error.value.code == "UPSTREAM_ENCODING"
 
 

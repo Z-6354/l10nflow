@@ -1,6 +1,6 @@
 # 基础平台本地运维
 
-M1 的网络、GitHub App、建仓控制器与真实验收边界，见 [M1 运维说明](m1-operations.md)。当前 schema head 为 `0015_retention`；下文标明 M0 的内容描述基础能力。
+M1 的网络、GitHub App、建仓控制器与真实验收边界，见 [M1 运维说明](m1-operations.md)。当前 schema head 为 `0016_schedule_wake`；下文标明 M0 的内容描述基础能力。
 
 本阶段为独立平台工作区，不连接 SkillGit/T3 业务数据库。仓库中的 `state/`、`.env`、虚拟环境和 node_modules 均不提交。
 

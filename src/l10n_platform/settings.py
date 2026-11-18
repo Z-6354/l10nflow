@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     github_app_id: int | None = None
     github_client_id: str | None = None
     github_client_secret: SecretStr | None = None
+    github_webhook_secret: SecretStr | None = None
     github_private_key_file: Path | None = None
     github_callback_url: str | None = None
     operation_lease_seconds: int = Field(default=900, ge=120, le=3600)

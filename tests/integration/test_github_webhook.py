@@ -1,0 +1,91 @@
+import hmac
+import json
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
+from l10n_platform.orchestration.scheduler import Scheduler
+from l10n_platform.storage.models import Project, ProjectSchedule
+from l10n_platform.storage.transactions import write_transaction
+
+
+@pytest.mark.parametrize("suffix", ["", ".git"])
+@pytest.mark.parametrize("during_discovery", [False, True])
+def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
+    app, admin, project, suffix, during_discovery
+):
+    app.state.settings.github_webhook_secret = SecretStr("test-webhook-secret")
+    project_id = project["project_id"]
+    response = admin.post(
+        "/api/admin/v1/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"enabled": True}},
+    )
+    assert response.status_code == 201, response.text
+    now = int(time.time())
+    next_due = now if during_discovery else now + 900
+    with write_transaction(app.state.sessions) as db:
+        row = db.get(Project, project_id)
+        row.enabled = True
+        row.upstream_url += suffix
+        db.add(ProjectSchedule(project_id=project_id, next_discovery_at=next_due))
+
+    def deliver(repository, *, valid=True):
+        body = json.dumps({"action": "published", "repository": {"full_name": repository}}).encode()
+        digest = hmac.digest(b"test-webhook-secret", body, "sha256").hex() if valid else "0" * 64
+        return admin.post(
+            "/api/webhooks/github",
+            content=body,
+            headers={"X-GitHub-Event": "release", "X-Hub-Signature-256": f"sha256={digest}"},
+        )
+
+    assert deliver("pingdotgg/t3code", valid=False).status_code == 403
+    assert deliver("unrelated/repo").status_code == 204
+    with app.state.sessions() as db:
+        assert db.get(ProjectSchedule, project_id).next_discovery_at == next_due
+    if not during_discovery:
+        assert deliver("PingDotGG/T3Code").status_code == 204
+        with app.state.sessions() as db:
+            now = db.get(ProjectSchedule, project_id).next_discovery_at
+        assert now < next_due
+
+    calls = []
+    in_flight = []
+
+    def request(method, url):
+        calls.append((method, url))
+        if during_discovery and len(calls) == 1:
+            for _ in range(2):
+                assert deliver("PingDotGG/T3Code").status_code == 204
+                with app.state.sessions() as db:
+                    row = db.get(ProjectSchedule, project_id)
+                    in_flight.append(
+                        (row.state, row.wake_pending, row.lease_token, row.next_discovery_at)
+                    )
+        return httpx.Response(200, json={"tag_name": "v1", "draft": False, "prerelease": False})
+
+    github = SimpleNamespace(
+        network_snapshot=lambda db, identity: {},
+        client=lambda snapshot: SimpleNamespace(network=SimpleNamespace(request=request)),
+    )
+    discoverer = GithubReleaseDiscoverer(app.state.sessions, github)
+    scheduler = Scheduler(app.state.sessions, app.state.settings, discoverer)
+    assert scheduler.tick(now=now) == 1
+    expected_call = ("GET", "https://api.github.com/repos/pingdotgg/t3code/releases/latest")
+    assert calls == [expected_call]
+    with app.state.sessions() as db:
+        row = db.get(ProjectSchedule, project_id)
+        assert row.state == "FOUND"
+        assert row.wake_pending is False
+        assert row.next_discovery_at == now + (60 if during_discovery else 900)
+    if during_discovery:
+        assert in_flight == [("RUNNING", True, 1, now + 900)] * 2
+        assert scheduler.tick(now=now + 59) == 0
+        assert scheduler.tick(now=now + 60) == 1
+        assert calls == [expected_call, expected_call]
+        with app.state.sessions() as db:
+            assert db.get(ProjectSchedule, project_id).next_discovery_at == now + 60 + 900

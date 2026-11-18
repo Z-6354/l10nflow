@@ -26,7 +26,11 @@
 - 到期项目在短写事务中领取：记录 `RUNNING`、递增 `lease_token` 并推进 `next_discovery_at`；发现调用在事务外执行，完成时只有仍持有该令牌才写回，迟到结果不得覆盖后继领取。失败记录 `CONFIG_BLOCKED`/`WAITING`/`FAILED` 与原因，下一周期自动重试；崩溃的 `RUNNING` 在间隔到期后可重新领取。
 - 默认发现适配器未配置时返回 `CAPABILITY_MISSING`，调度状态为 `CONFIG_BLOCKED`，不会静默成功或无限快速重试。
 - `l10nflow scheduler --once` 只执行一次，用于受控检查。
-- 本地化运行已可持久登记并由 `l10nflow runner` 执行提取/翻译/写回；调度器尚未自动创建运行，完整“发现→翻译→构建→发布→部署”自动闭环、webhook 唤醒与全池恢复探测仍未实现。M7 验收门槛未满足。
+- 本地化运行已可持久登记并由 `l10nflow runner` 执行提取/翻译/写回；调度器尚未自动创建运行，完整“发现→翻译→构建→发布→部署”自动闭环与全池恢复探测仍未实现。启用调度后，`l10nflow scheduler` 按周期查询已配置的公开上游 GitHub 稳定发行。发行 Webhook 可提前触发查询。
+
+GitHub App 的 Webhook URL 设为 `https://l10nflow.example.com/api/webhooks/github`，订阅 Release 事件，并把同一个 Webhook secret 放入 API 的 `L10NFLOW_GITHUB_WEBHOOK_SECRET` 受控配置。接收端先校验原始请求体的 `X-Hub-Signature-256`，再按仓库全名唤醒已启用且开启调度的项目。配置的仓库地址可带 `.git` 后缀。查询期间收到的唤醒会持久合并，当前查询完成 60 秒后再查一次。`scheduler` 根据项目配置走受控出口访问 GitHub 查询稳定发行。定时发现仍会处理没有收到 Webhook 的更新。
+
+GitHub App 只会收到获授权仓库的事件。若第三方上游没有安装该 App 或配置 Webhook，仍可通过定时查询公开上游的发行。App 的 OAuth callback 与首次安装授权继续用于建仓权限预检。M7 验收门槛未满足。
 
 ## 备份恢复
 

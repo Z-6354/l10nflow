@@ -20,6 +20,7 @@ from l10n_platform.api.routes import (
     deployments,
     downloads,
     github,
+    github_webhook,
     metrics,
     network,
     platform_releases,
@@ -281,6 +282,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(configs.router)
     app.include_router(network.router)
     app.include_router(github.router)
+    app.include_router(github_webhook.router)
     app.include_router(resources.router)
     app.include_router(templates.router)
     app.include_router(releases.router)
