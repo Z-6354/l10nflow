@@ -39,11 +39,11 @@ def _environment():
     }
 
 
-def _archive(mirror: Path, head: str, target: Path, *, timeout: int):
+def _archive(mirror: Path, head: str, target: Path, *, timeout: int, paths=()):
     """Stream git archive to disk with a hard write cap; never buffer it in memory."""
     try:
         process = subprocess.Popen(
-            ["git", "--git-dir", str(mirror), "archive", "--format=tar", head],
+            ["git", "--git-dir", str(mirror), "archive", "--format=tar", head, "--", *paths],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=_environment(),
@@ -145,14 +145,14 @@ def _filter():
     return apply
 
 
-def _marker_ok(target: Path, marker: Path, head: str) -> bool:
+def _marker_ok(target: Path, marker: Path, head: str, paths=()) -> bool:
     if not target.is_dir() or target.is_symlink() or not marker.is_file():
         return False
     try:
         recorded = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return recorded.get("head") == head
+    return recorded.get("head") == head and recorded.get("paths", []) == list(paths)
 
 
 def _cleanup_stale(sources: Path):
@@ -165,7 +165,7 @@ def _cleanup_stale(sources: Path):
             continue
 
 
-def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120) -> Path:
+def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120, paths=()) -> Path:
     """Extract the locked commit into an immutable, content-addressed directory."""
     if not SHA.fullmatch(head):
         raise DomainError("SOURCE_INVALID", 409, "来源 HEAD 无效")
@@ -173,13 +173,13 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120) -
     _cleanup_stale(sources)
     target = sources / head[:16]
     marker = sources / f"{head[:16]}.json"
-    if _marker_ok(target, marker, head):
+    if _marker_ok(target, marker, head, paths):
         return target
     archive_path = sources / f".{head[:16]}-{uuid.uuid4().hex}.tar"
     temporary = sources / f".{head[:16]}-{uuid.uuid4().hex}.tmp"
     temporary.mkdir(mode=0o700)
     try:
-        _archive(mirror, head, archive_path, timeout=timeout)
+        _archive(mirror, head, archive_path, timeout=timeout, paths=paths)
         try:
             if archive_path.stat().st_size > MAX_ARCHIVE:
                 raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码归档超过提取范围")
@@ -190,7 +190,7 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120) -
         if target.is_symlink():
             raise DomainError("SOURCE_CONFLICT", 409, "源码工作区包含不允许的链接")
         marker_tmp = sources / f".{head[:16]}-{uuid.uuid4().hex}.json.tmp"
-        marker_tmp.write_text(json.dumps({"head": head}), encoding="utf-8")
+        marker_tmp.write_text(json.dumps({"head": head, "paths": list(paths)}), encoding="utf-8")
         try:
             if target.exists():
                 # A crash between rename and marker installation leaves an unmarked copy.
@@ -207,7 +207,7 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120) -
             return target
         except OSError:
             marker_tmp.unlink(missing_ok=True)
-            if _marker_ok(target, marker, head):
+            if _marker_ok(target, marker, head, paths):
                 return target
             raise DomainError("SOURCE_CONFLICT", 409, "源码工作区已被其他进程占用") from None
     finally:

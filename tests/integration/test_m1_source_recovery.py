@@ -163,6 +163,43 @@ def test_t3_import_preserves_reference_gitlinks_without_fetching(admin, app, m1,
         assert not list((source / path).glob("*"))
 
 
+def test_materialize_scopes_archive_to_extraction_paths(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    catalog = repo / "apps/web/src/i18n/translations/en.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text('{"0c78b0e06b1fb829":"Hello"}', encoding="utf-8")
+    (repo / "outside.txt").write_text("not needed", encoding="utf-8")
+    (repo / "link").symlink_to("outside.txt")
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "catalog",
+        ],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    source = materialize(
+        repo / ".git",
+        head,
+        tmp_path / "sources",
+        paths=("apps/web/src/i18n/translations",),
+    )
+    assert (source / "apps/web/src/i18n/translations/en.json").read_bytes() == catalog.read_bytes()
+    assert not (source / "outside.txt").exists()
+    assert not (source / "link").exists()
+
+
 def test_inspect_snapshot_rejects_invalid_gitlink(tmp_path):
     source = GitHttpsSource(tmp_path, network=None)
     head = "a" * 40

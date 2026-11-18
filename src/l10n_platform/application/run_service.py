@@ -240,7 +240,11 @@ class RunService:
         mirror = source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
         sources = self.settings.workspace_root / project.id / "sources"
         root = source_workspace.materialize(
-            mirror, head, sources, timeout=self.settings.git_timeout_seconds
+            mirror,
+            head,
+            sources,
+            timeout=self.settings.git_timeout_seconds,
+            paths=self.settings.extractor_source_path_list(),
         )
         units = self.extractor.extract(
             root,

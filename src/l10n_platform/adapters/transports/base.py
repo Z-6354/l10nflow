@@ -114,6 +114,7 @@ class ChatTransport:
             purpose="models",
             allowed_hosts={self.provider.endpoint.split("/")[2]},
             maximum_bytes=1048576,
+            timeout=self.timeout,
         )
         if response.status_code >= 300:
             raise TransportError(

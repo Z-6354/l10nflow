@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     extractor_bridge: Path | None = None
     extractor_revision: str = Field(default="t3code-1.0.0", min_length=1, max_length=64)
     extractor_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    extractor_source_paths: str = ""
     run_lease_seconds: int = Field(default=900, ge=120, le=3600)
     public_rate_limit_per_minute: int = Field(default=600, ge=0, le=100000)
     download_rate_limit_per_minute: int = Field(default=240, ge=0, le=100000)
@@ -48,6 +49,17 @@ class Settings(BaseSettings):
     metrics_token: SecretStr | None = None
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")
     log_json: bool = False
+
+    def extractor_source_path_list(self) -> tuple[str, ...]:
+        values = []
+        for part in self.extractor_source_paths.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if part.startswith("/") or ".." in part.split("/") or "\\" in part or "\x00" in part:
+                raise ValueError("extractor source paths must stay inside the workspace")
+            values.append(part)
+        return tuple(values)
 
     def trusted_proxy_set(self) -> set[str]:
         values = set()

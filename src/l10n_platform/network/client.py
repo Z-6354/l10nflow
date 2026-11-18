@@ -27,6 +27,7 @@ class NetworkClient:
         data=None,
         headers=None,
         maximum_bytes=2097152,
+        timeout=None,
         purpose="github",
         allowed_hosts=None,
     ):
@@ -51,7 +52,7 @@ class NetworkClient:
                         trust_env=False,
                         follow_redirects=False,
                         verify=True,
-                        timeout=httpx.Timeout(egress.timeout, connect=10),
+                        timeout=httpx.Timeout(timeout or egress.timeout, connect=10),
                     ) as client,
                     client.stream(
                         method, url, headers=request_headers, json=json, data=data
