@@ -421,7 +421,7 @@ def test_cancel_during_extract_prevents_snapshot(app, m2, tmp_path):
         assert db.scalar(select(func.count()).select_from(CatalogSnapshot)) == 0
 
 
-def test_cancel_marks_running_translation_job(app, m2, tmp_path):
+def test_cancel_marks_only_own_translation_jobs(app, m2, tmp_path):
     from l10n_platform.storage.models import TranslationJob
 
     project_id = m2["project_id"]
@@ -431,8 +431,9 @@ def test_cancel_marks_running_translation_job(app, m2, tmp_path):
     run_id = response.json()["data"]["id"]
     now = int(__import__("time").time())
     with write_transaction(app.state.sessions) as db:
-        job = TranslationJob(
+        owned = TranslationJob(
             project_id=project_id,
+            run_id=run_id,
             unit_set_digest="sha256:" + "a" * 64,
             request_hash="sha256:" + "b" * 64,
             state="RUNNING",
@@ -440,9 +441,83 @@ def test_cancel_marks_running_translation_job(app, m2, tmp_path):
             created_at=now,
             updated_at=now,
         )
-        db.add(job)
+        standalone = TranslationJob(
+            project_id=project_id,
+            unit_set_digest="sha256:" + "c" * 64,
+            request_hash="sha256:" + "d" * 64,
+            state="RUNNING",
+            locale="zh-CN",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add_all([owned, standalone])
         db.flush()
-        job_id = job.id
+        owned_id, standalone_id = owned.id, standalone.id
     app.state.runs.cancel(run_id, "admin")
     with app.state.sessions() as db:
-        assert db.get(TranslationJob, job_id).state == "CANCELLED"
+        assert db.get(TranslationJob, owned_id).state == "CANCELLED"
+        assert db.get(TranslationJob, standalone_id).state == "RUNNING"
+
+
+def test_translate_guard_blocks_job_creation(app, m2):
+    from l10n_platform.storage.models import TranslationJob
+
+    service = app.state.translation_service
+    pid = m2["project_id"]
+    service.prepare(pid, [unit("Settings", "nav", "settings")], "extractor-guard")
+
+    def deny(db):
+        raise DomainError("RUN_CANCELLED", 409, "运行已取消")
+
+    with pytest.raises(DomainError) as error:
+        service.translate(pid, m2["pool"]["id"], guard=deny)
+    assert error.value.code == "RUN_CANCELLED"
+    with app.state.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(TranslationJob)) == 0
+
+
+def test_heartbeat_does_not_revive_expired_lease(app, m2, tmp_path):
+    import time
+
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head, repo_id=777011)
+    response = start(m2["admin"], project_id, m2["pool"]["id"])
+    run_id = response.json()["data"]["id"]
+    claimed = app.state.runs.claim(1)
+    assert claimed and claimed[0][0] == run_id
+    token = claimed[0][1]
+    app.state.settings.run_lease_seconds = 3
+    expired_at = int(time.time()) - 1
+    with write_transaction(app.state.sessions) as db:
+        db.get(Run, run_id).lease_expires_at = expired_at
+    with app.state.runs._lease(run_id, token):
+        time.sleep(1.4)
+    with app.state.sessions() as db:
+        assert db.get(Run, run_id).lease_expires_at == expired_at
+
+
+def test_archive_generation_respects_write_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(source_workspace, "MAX_ARCHIVE", 1024)
+    project_id = new_id()
+    root = tmp_path / "workspace"
+    source = tmp_path / "repo"
+    source.mkdir()
+    git("init", "-b", "main", cwd=source)
+    (source / "big.bin").write_bytes(b"x" * 10000)
+    git("add", ".", cwd=source)
+    git("commit", "-m", "big", cwd=source)
+    head = git("rev-parse", "HEAD", cwd=source)
+    mirror = root / project_id / "mirrors" / f"{new_id()}-1-0.git"
+    mirror.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "clone", "--bare", str(source), str(mirror)],
+        env=git_environment(),
+        check=True,
+        capture_output=True,
+    )
+    sources = root / project_id / "sources"
+    with pytest.raises(DomainError) as error:
+        source_workspace.materialize(mirror, head, sources)
+    assert error.value.code == "SOURCE_LIMIT_EXCEEDED"
+    assert not list(sources.glob("*.tar"))

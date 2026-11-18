@@ -451,6 +451,7 @@ class TranslationJob(Base):
     __table_args__ = (UniqueConstraint("project_id", "request_hash"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
     unit_set_digest: Mapped[str] = mapped_column(String(71))
     request_hash: Mapped[str] = mapped_column(String(71))
     state: Mapped[str] = mapped_column(default="CREATED")

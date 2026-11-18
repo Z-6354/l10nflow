@@ -506,3 +506,95 @@ def test_promote_rejects_public_downgrade(app, m3):
     )
     assert response.status_code == 409
     assert response.json()["code"] == "PRECONDITION_FAILED"
+
+
+def test_promote_dedupes_by_candidate(app, m3):
+    admin = m3["admin"]
+    project_id = m3["project_id"]
+    release = admin.post(f"{PREFIX}/projects/{project_id}/releases").json()["data"]
+    with write_transaction(app.state.sessions) as db:
+        first = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"same-bytes",
+            "web_bundle",
+            release_id=release["id"],
+            stage="unsigned",
+            candidate_sha="a" * 40,
+        )
+        second = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"same-bytes",
+            "web_bundle",
+            release_id=release["id"],
+            stage="unsigned",
+            candidate_sha="b" * 40,
+        )
+        first_id, second_id = first.id, second.id
+    promoted_first = admin.post(
+        f"{PREFIX}/projects/{project_id}/artifacts/{first_id}/promote",
+        json={"visibility": "public"},
+    )
+    promoted_second = admin.post(
+        f"{PREFIX}/projects/{project_id}/artifacts/{second_id}/promote",
+        json={"visibility": "public"},
+    )
+    assert promoted_first.status_code == promoted_second.status_code == 200
+    assert promoted_first.json()["data"]["candidate_sha"] == "a" * 40
+    assert promoted_second.json()["data"]["candidate_sha"] == "b" * 40
+    assert promoted_first.json()["data"]["id"] != promoted_second.json()["data"]["id"]
+    again = admin.post(
+        f"{PREFIX}/projects/{project_id}/artifacts/{first_id}/promote",
+        json={"visibility": "public"},
+    )
+    assert again.json()["data"]["id"] == promoted_first.json()["data"]["id"]
+
+
+def test_download_respects_published_artifact_set(app, m3, client):
+    admin = m3["admin"]
+    project_id = m3["project_id"]
+    source_sha = "1" * 40
+    bind_source(app, project_id, source_sha)
+    release = admin.post(f"{PREFIX}/projects/{project_id}/releases").json()["data"]
+    with write_transaction(app.state.sessions) as db:
+        selected = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"selected",
+            "web_bundle",
+            visibility="public",
+            release_id=release["id"],
+            stage="final",
+            candidate_sha=source_sha,
+        )
+        unselected = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"unselected",
+            "language_pack",
+            visibility="public",
+            release_id=release["id"],
+            stage="final",
+            candidate_sha=source_sha,
+        )
+        selected_id, unselected_id = selected.id, unselected.id
+    published = admin.post(
+        f"{PREFIX}/projects/{project_id}/releases/{release['version']}/publish",
+        json={"artifact_ids": [selected_id]},
+    )
+    assert published.status_code == 200, published.text
+    assert client.get(f"/downloads/{selected_id}/bundle").status_code == 200
+    assert client.get(f"/downloads/{unselected_id}/bundle").status_code == 404
+    with write_transaction(app.state.sessions) as db:
+        feed = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"feed",
+            "update_feed",
+            visibility="public",
+            release_id=release["id"],
+            stage="final",
+        )
+        feed_id = feed.id
+    assert client.get(f"/downloads/{feed_id}/bundle").status_code == 200

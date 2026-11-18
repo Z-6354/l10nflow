@@ -112,6 +112,7 @@ class TranslationService:
         glossary_revision=None,
         glossary_entries=None,
         snapshot_id=None,
+        run_id=None,
         guard=None,
     ):
         config = self._config(project_id)
@@ -169,6 +170,8 @@ class TranslationService:
         )
         now = int(time.time())
         with write_transaction(self.sessions) as db:
+            if guard is not None:
+                guard(db)
             job = db.scalar(
                 select(TranslationJob).where(
                     TranslationJob.project_id == project_id,
@@ -178,6 +181,7 @@ class TranslationService:
             if job is None:
                 job = TranslationJob(
                     project_id=project_id,
+                    run_id=run_id,
                     unit_set_digest=digest(sorted(missing)),
                     request_hash=request_hash,
                     state="RUNNING",
@@ -190,6 +194,8 @@ class TranslationService:
             else:
                 job.state, job.updated_at = "RUNNING", now
                 job.retry_epoch += 1
+                if run_id is not None:
+                    job.run_id = run_id
             job_id = job.id
         ctx = JobContext(
             project_id=project_id,

@@ -223,6 +223,9 @@ def promote_artifact(
             Artifact.kind == artifact.kind,
             Artifact.stage == "final",
             Artifact.visibility == body.visibility,
+            Artifact.candidate_sha.is_(None)
+            if artifact.candidate_sha is None
+            else Artifact.candidate_sha == artifact.candidate_sha,
             Artifact.release_id.is_(None)
             if artifact.release_id is None
             else Artifact.release_id == artifact.release_id,

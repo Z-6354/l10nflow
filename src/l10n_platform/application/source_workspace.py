@@ -5,12 +5,14 @@ The copy is addressed by commit SHA, so a rerun of the same run step reuses it.
 The caller must pass the exact locked commit; mirror HEAD is never trusted.
 """
 
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import tarfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -37,20 +39,43 @@ def _environment():
     }
 
 
-def _git(arguments, *, timeout):
+def _archive(mirror: Path, head: str, target: Path, *, timeout: int):
+    """Stream git archive to disk with a hard write cap; never buffer it in memory."""
     try:
-        result = subprocess.run(
-            ["git", *arguments],
-            capture_output=True,
-            timeout=timeout,
+        process = subprocess.Popen(
+            ["git", "--git-dir", str(mirror), "archive", "--format=tar", head],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             env=_environment(),
-            check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         raise DomainError("CAPABILITY_MISSING", 409, "本地源码镜像不可用") from None
-    if result.returncode:
-        raise DomainError("CAPABILITY_MISSING", 409, "本地源码镜像不可用")
-    return result.stdout
+    timer = threading.Timer(timeout, process.kill)
+    timer.daemon = True
+    timer.start()
+    total = 0
+    try:
+        with open(target, "wb") as handle:
+            while True:
+                chunk = process.stdout.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_ARCHIVE:
+                    process.kill()
+                    raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码归档超过提取范围")
+                handle.write(chunk)
+        if process.wait() != 0:
+            raise DomainError("CAPABILITY_MISSING", 409, "本地源码镜像不可用")
+    except DomainError:
+        process.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        raise
+    finally:
+        timer.cancel()
+        if process.stdout:
+            process.stdout.close()
 
 
 def _contains(mirror: Path, sha: str) -> bool:
@@ -154,10 +179,7 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120) -
     temporary = sources / f".{head[:16]}-{uuid.uuid4().hex}.tmp"
     temporary.mkdir(mode=0o700)
     try:
-        _git(
-            ["--git-dir", str(mirror), "archive", "--format=tar", "-o", str(archive_path), head],
-            timeout=timeout,
-        )
+        _archive(mirror, head, archive_path, timeout=timeout)
         try:
             if archive_path.stat().st_size > MAX_ARCHIVE:
                 raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码归档超过提取范围")

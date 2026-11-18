@@ -271,6 +271,7 @@ class RunService:
             spec["pool_id"],
             locale=spec.get("locale", "zh-CN"),
             snapshot_id=snapshot_id,
+            run_id=run_id,
             guard=self._guard(run_id, token),
         )
         state = result.get("state")
@@ -352,7 +353,12 @@ class RunService:
                     now = int(time.time())
                     with write_transaction(self.sessions) as db:
                         run = db.get(Run, run_id, populate_existing=True)
-                        if run is None or run.lease_token != token:
+                        if (
+                            run is None
+                            or run.lease_token != token
+                            or run.state != "RUNNING"
+                            or run.lease_expires_at <= now
+                        ):
                             return
                         run.lease_expires_at = now + self.settings.run_lease_seconds
                         run.updated_at = now
@@ -471,7 +477,7 @@ class RunService:
                     step.updated_at = now
             for job in db.scalars(
                 select(TranslationJob).where(
-                    TranslationJob.project_id == run.project_id,
+                    TranslationJob.run_id == run.id,
                     TranslationJob.state == "RUNNING",
                 )
             ):

@@ -95,6 +95,9 @@ def download(artifact_id: str, filename: str, request: Request):
         release = db.get(Release, artifact.release_id)
         if release is None or release.state != "PUBLISHED":
             raise DomainError("NOT_FOUND", 404, "制品不存在")
+        locked = set((release.release_lock or {}).get("artifact_ids") or [])
+        if locked and artifact.id not in locked and artifact.kind != "update_feed":
+            raise DomainError("NOT_FOUND", 404, "制品不存在")
     handle, size = open_verified(store, artifact)
     try:
         etag = f'"{artifact.sha256}"'
