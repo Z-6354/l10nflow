@@ -1,0 +1,39 @@
+[project]
+name = "l10nflow"
+version = "0.1.0"
+description = "Versioned localization and release control plane"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "fastapi>=0.121,<0.122",
+  "uvicorn>=0.38,<0.39",
+  "sqlalchemy>=2.0.44,<2.1",
+  "alembic>=1.17,<1.18",
+  "pydantic-settings>=2.12,<2.13",
+  "argon2-cffi>=25.1,<26",
+  "httpx[socks]>=0.28,<0.29",
+  "cryptography>=46,<47",
+  "pyjwt>=2.10,<3",
+]
+
+[dependency-groups]
+dev = ["pytest>=9,<10", "httpx>=0.28,<0.29", "ruff>=0.14,<0.15"]
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project.scripts]
+l10nflow = "l10n_platform.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/l10n_platform"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

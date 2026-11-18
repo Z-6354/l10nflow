@@ -1,0 +1,109 @@
+{
+  "milestone": "M0",
+  "scope": "local core acceptance; no external publication",
+  "verified_at": "2026-11-17T08:12:48.206175+00:00",
+  "baseline_commit": "0f2a04bd29843ffcd89ac59850fa03ece99574a7",
+  "implementation_commit": null,
+  "schema_version": "0001_initial",
+  "working_tree_sha256": "d45d3e939a64336472735dab0484c0d184ce6fca78e75c768d5692cbfbb4fc4a",
+  "checks": {
+    "integration_tests": {
+      "status": "passed",
+      "output": ".............................                                            [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.13/site-packages/starlette/testclient.py:45\n  /home/ubuntu/.t3/projects/l10nflow/.venv/lib/python3.13/site-packages/starlette/testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.\n    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n29 passed, 1 warning in 8.12s"
+    },
+    "python_lint": {
+      "status": "passed",
+      "output": "All checks passed!"
+    },
+    "python_format": {
+      "status": "passed",
+      "output": "27 files already formatted"
+    },
+    "backend_contracts": {
+      "status": "passed",
+      "output": "Checked 6 contracts"
+    },
+    "web_production_build": {
+      "status": "passed",
+      "output": "> l10nflow-web@0.1.0 build /home/ubuntu/.t3/projects/l10nflow/web\n> tsc -b && vite build\n\nvite v7.2.2 building client environment for production...\ntransforming...\n✓ 1585 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                   0.54 kB │ gzip:  0.35 kB\ndist/assets/index-zQYJsh60.css   14.18 kB │ gzip:  3.79 kB\ndist/assets/index-9cvuOJUy.js   217.93 kB │ gzip: 69.92 kB\n✓ built in 2.25s"
+    },
+    "web_format": {
+      "status": "passed",
+      "output": "> l10nflow-web@0.1.0 format:check /home/ubuntu/.t3/projects/l10nflow/web\n> prettier --check src index.html vite.config.ts tsconfig.json package.json\n\nChecking formatting...\nAll matched files use Prettier code style!"
+    },
+    "typescript_contracts": {
+      "status": "passed"
+    }
+  },
+  "files_sha256": {
+    ".env.example": "b673e1e109797a1227a2762f26fa30ad1b113bd9d24d6414d4fc230420163fcb",
+    ".gitignore": "e6fb3d7aa03d2ac60f47101610a9023c1ee2b6456210d454db038d588cc5e4f8",
+    ".python-version": "d761e85906942f4363d4298b838e4820724e5a51f54563a7d863edf5b258a3a4",
+    "README.md": "b5ca627381c89bd2e2e998b315361b18c29dda48c81f41963d24cb6c741c8c50",
+    "docs/implementation-plan.md": "3827d3a7556f1bdaa89510bfe48a16f2fa6ba2c85dd291cdcf72ab312a56737e",
+    "docs/operations.md": "436bb9fc3f9291081ff6c0ec60e74f3257e6a4260051424dae3729f85e70ba67",
+    "docs/specifications/本地化发行与更新系统.drawio": "5b1c9eb5c786bce6cbf0614a09d3d4cf2c718d07f6b3442654747cf74e487ced",
+    "docs/specifications/项目实施计划与详细设计.md": "44ed8c86bde030664e609e1a77f70116b4405680f4b656afed00033f10e3c111",
+    "openapi/admin-v1.json": "377bcc13cf410a6151fda292ed309ba87a9450eaf990572f466c43ca8f847f8a",
+    "pyproject.toml": "6ff0908cb66d29e3a8bb8a6d5c3b6b37a391bddf1fc2f517d368e19d8344fa93",
+    "schemas/config.v1.json": "6ee4cd9f5c83ca2708639057ecdbb1d2a05e286a642a1f8adb79f644c92ca519",
+    "schemas/network.v1.json": "9f2adeaf44dd03ffc19e03edecc0af3fa09993a55dd58c2ac9675a3e50d97d53",
+    "schemas/schedule.v1.json": "16d5a12a4251441fec13a45866b4b197d05e9b7217c841f5edcd8f2d5569cf3e",
+    "schemas/template.v1.json": "561d1a4fff340c03e2b408bbd1c19ccb423f136951be25d98981d2aa76035470",
+    "schemas/translation.v1.json": "3aead341326fb5affa1254b57cfb8ced6cd9d55276fcb8aaddf70e4cf7788075",
+    "scripts/export_contracts.py": "4b02c12f9c2954993ed1c6af64f54928c67535ec41de76f7de965336ac658481",
+    "scripts/verify.py": "a2f7edc9a4a1846790dc803849fda864a69ea7892c0c5f46647a35e518bf15c3",
+    "src/l10n_platform/__init__.py": "ad064330cdc7c6f3a1beb3ce434d7296e75235fa46037959af5b9391ce59fbe3",
+    "src/l10n_platform/api/dependencies.py": "4f3c4d4826f22da85c1b23852adf6a65a7ab66b2bcfdc7ca595eb8eff8349cd7",
+    "src/l10n_platform/api/responses.py": "a36038484e4d23698ee44f11a6277c54d20799a0a777932beb4a436dcaf1c5e3",
+    "src/l10n_platform/api/routes/auth.py": "952a751525b37926ab00e40a31f5ade9705d800c326de88ccfc374f6a4950165",
+    "src/l10n_platform/api/routes/configs.py": "7717a659f2098460b92656043c4483b4e5cc9626726040095980a74a31bdd81d",
+    "src/l10n_platform/api/routes/projects.py": "606f11d1d59122752b8675696f4db2fcfe1d4439f12f5dd364cf31cf33f53249",
+    "src/l10n_platform/application/config_service.py": "ad36e774cab7caf54a60b1fd375235e0937f8d8e5d0f406084ff0cd075b95e20",
+    "src/l10n_platform/application/idempotency.py": "586221feb770f8c870753de167c4681a0aba513c00cc31f36391bf77991549cb",
+    "src/l10n_platform/cli.py": "096733d4fdd3a9024517ce3dc5232b97fba75ddde9bb98b74abead4ac1ead0cc",
+    "src/l10n_platform/domain/config.py": "656a090332db9e9347134ff1a68d2b6e2bf5e6501a0919f54fba08904bf649d5",
+    "src/l10n_platform/domain/errors.py": "b822de38ef57e263f27c183f4e9a3ff194ae0c0fd1ee03c6116e490d85f666a2",
+    "src/l10n_platform/domain/projects.py": "007d1e805b7b6e95b4a554579a08b13fb1f41c31dc0b60b28dde4e56bf8f88c6",
+    "src/l10n_platform/domain/views.py": "3a2f5e1a104e1617a745a4433d0a6817339e6e1c4879e07acee08f336755bc8a",
+    "src/l10n_platform/main.py": "0a0797fcd6e3bd22ec81590565b0dd52f6c0077bb26706e52c7be4c6aba54a77",
+    "src/l10n_platform/security/auth.py": "4e68c4fc8e43bbea363445464cf50d0aaf1cc5de6a31ebc2cfa85a6675aa5ae9",
+    "src/l10n_platform/settings.py": "28da7a2bd3d20aa21bf7298fb140825188bbe0bb251edb6cd52b932e6daced91",
+    "src/l10n_platform/storage/db.py": "a1bdedc16aa9245edaa8051d09fc5712f916dea0fa0e32f31fa65986d546cafb",
+    "src/l10n_platform/storage/migrations/env.py": "5c100acc90cba78ede584c0cab1780865e4a5fd19403811b5e832835f43467bf",
+    "src/l10n_platform/storage/migrations/versions/0001_initial.py": "f1a8243c65566f6856294ddc7d98bb5e0155e005ce4cd09a84315bea9dbc6405",
+    "src/l10n_platform/storage/models.py": "d55e6cad4db0287ffa035c3a2eddd3d6f90dca961ea2d273a82f2f69f10c80a2",
+    "tests/conftest.py": "cc4e049ff38f7d5fe3972e29337575fd5852016330f1ce16730e0dcfe5d93a16",
+    "tests/integration/test_auth.py": "819d698d6f1a8edabe2954034b5117c193f81c3a0dad01f385fbc584427b714d",
+    "tests/integration/test_configs.py": "ce04233aaeea52fa2987ba3c668d4f35f223d0a475174b2c0f7d9fe5b07c6428",
+    "tests/integration/test_projects_and_storage.py": "77e7f4a8916d3838d36d8e65c9540563b295478a17e5241c8894a477cc306e22",
+    "tests/integration/test_response_boundaries.py": "02bd0639b8afd802dcd0eb9504c8cc466c90dd9a6b1bb4d2310b5aa1277ce733",
+    "uv.lock": "afdf315900b8a7415083f9363cf50b484bd2b88a3ea44384d6d78ed3816f89fe",
+    "web/.prettierignore": "59fcf49fc7988a2b6f49f32f90608eaca6fe30d1f796a622f2e465f40c289886",
+    "web/index.html": "bad8af0f8f724a2f9d9b5841c48212050941c430bb351334237ea891d258c7a0",
+    "web/package.json": "13161743b85b71f8a088ecc18ad470c79009b0628b0a9a20f572b3de3363324f",
+    "web/pnpm-lock.yaml": "7331b3d243704add75b5182738a15588d7f8d7bdba89c011c8839855a63bbf68",
+    "web/src/api/client.ts": "19daeffa652e1e457cfb183da8b72271b1af980632ab64a4c99a09c61e289acf",
+    "web/src/api/generated.ts": "cb4051b0f1126641fdd7217a3662c2c2daf22e9b58b29a621428d3f0fa0ce400",
+    "web/src/components/Message.tsx": "4a9c73f21c39c085796fb0933fe2c3d7e340ed356d84d5b8d937e3496fc76b7f",
+    "web/src/main.tsx": "e0bdbb702335c1b6091d43beb3a8a63cc13dd402788495dc55a0bc6399ec93cd",
+    "web/src/pages/admin/Configs.tsx": "73cd095f7c1398259673712b890be268616db8b2ecd66682d8f179c07c3ba8bf",
+    "web/src/pages/admin/ProjectDetail.tsx": "c03b96ba2600b2a47d0be80a9a4eecfb34e43d621e6fe767f9809b49e29487b2",
+    "web/src/pages/admin/Projects.tsx": "3a02fb4354730316211fcd05a1fd90e05fc2149272bfcf9b5247a43e468e71dc",
+    "web/src/pages/admin/Setup.tsx": "14c1c519d80894007edef5c7247d8983e2ef58b4cf0b1adb36eabf3ca1e770ff",
+    "web/src/platforms.ts": "05842d1c68de2a354f04ff2adf7ddead487687983ffb7f0791fd5b0589f34bd8",
+    "web/src/style.css": "56fe12a86a5239e1e6569dc6bca9473ee44b8cc39a3cf21e0ddcb3dffc36b308",
+    "web/tsconfig.json": "fc466a2188d14488fdfda05f6f66e70607b95dc0c6b5a72e13e1bdddad2d2f47",
+    "web/vite.config.ts": "d7b8b56db18aeb0b76a5eeffd2c45e213f8e9dc61c272ffe3cc62c1aac8aebf9"
+  },
+  "not_verified": [
+    "browser interactions",
+    "cn2 network",
+    "GitHub permissions/repositories",
+    "real model calls",
+    "build runners",
+    "release signing",
+    "production deployment",
+    "Windows/Android/Linux installation"
+  ]
+}

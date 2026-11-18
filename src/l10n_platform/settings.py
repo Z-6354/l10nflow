@@ -1,0 +1,60 @@
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="L10NFLOW_", env_file=".env", extra="ignore", hide_input_in_errors=True
+    )
+
+    database_url: str = "sqlite:///state/platform.sqlite"
+    bootstrap_token: SecretStr | None = None
+    bootstrap_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    session_ttl_seconds: int = Field(default=28800, ge=300, le=86400)
+    secure_cookies: bool = True
+    web_dist: Path = Path("web/dist")
+    master_key_file: Path = Path.home() / ".local/share/l10nflow/keys/master.key"
+    workspace_root: Path = Path("state/projects")
+    github_proxy_required: bool = True
+    github_app_id: int | None = None
+    github_client_id: str | None = None
+    github_client_secret: SecretStr | None = None
+    github_private_key_file: Path | None = None
+    github_callback_url: str | None = None
+    operation_lease_seconds: int = Field(default=900, ge=120, le=3600)
+    git_timeout_seconds: int = Field(default=300, ge=10, le=600)
+    signing_key_file: Path = Path.home() / ".local/share/l10nflow/keys/release-signing.pem"
+    signing_key_id: str = "release-1"
+    artifact_root: Path = Path("state/artifacts")
+    deploy_root: Path = Path("state/deploy")
+    public_base_url: str | None = None
+    channel_ttl_seconds: int = Field(default=86400, ge=300, le=2592000)
+
+    @field_validator("public_base_url")
+    @classmethod
+    def validate_public_base_url(cls, value):
+        if value is None:
+            return None
+        value = value.rstrip("/")
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or parsed.port not in (None, 443)
+            or any(ord(c) < 32 or c.isspace() for c in value)
+        ):
+            raise ValueError("public base URL must be absolute HTTPS without credentials")
+        return value
+
+    @model_validator(mode="after")
+    def validate_operation_timeouts(self):
+        if self.operation_lease_seconds < self.git_timeout_seconds * 2:
+            raise ValueError("operation lease must be at least twice the Git command timeout")
+        return self

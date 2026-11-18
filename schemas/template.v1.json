@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "const": "localization-readme",
+      "default": "localization-readme",
+      "title": "Id",
+      "type": "string"
+    },
+    "version": {
+      "const": "1.0.0",
+      "default": "1.0.0",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "title": "TemplateConfig",
+  "type": "object"
+}

@@ -1,0 +1,97 @@
+from typing import Literal
+
+from pydantic import Field
+
+from l10n_platform.domain.config import Contract
+
+
+class TemplatePreviewInput(Contract):
+    project_id: str = Field(min_length=1, max_length=36)
+    release_version: str = Field(default="预览版本", max_length=32)
+    source_version: str = Field(default="待锁定", max_length=128)
+
+
+class TemplatePreviewView(Contract):
+    text: str
+    digest: str
+    path: str
+    template: dict
+
+
+class ReleaseView(Contract):
+    id: str
+    version: str
+    state: str
+    source_sha: str | None
+    created_at: int
+
+
+class ChannelPublishInput(Contract):
+    release_version: str = Field(min_length=1, max_length=32)
+    artifact_ids: list[str] = Field(min_length=1, max_length=100)
+    compatibility: dict = Field(default_factory=dict)
+    expected_sequence: int = Field(ge=0)
+
+
+class BuildInput(Contract):
+    release_version: str = Field(min_length=1, max_length=32)
+    platform: Literal["web", "windows", "android", "linux"]
+    arch: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    candidate_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    toolchain_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    kind: str = Field(default="web_bundle", max_length=40)
+
+
+class BuildView(Contract):
+    id: str
+    project_id: str
+    release_id: str | None
+    platform: str
+    arch: str
+    state: str
+    attempts: int
+    result: dict | None
+
+
+class DeploymentInput(Contract):
+    release_version: str = Field(min_length=1, max_length=32)
+    artifact_id: str = Field(min_length=1, max_length=36)
+    entry: str = Field(default="index.html", max_length=256)
+
+
+class DeploymentView(Contract):
+    id: str
+    project_id: str
+    release_id: str
+    artifact_id: str
+    state: str
+    previous_ref: str | None
+    current_ref: str | None
+    receipt_digest: str
+    created_at: int
+
+
+class UsageStatView(Contract):
+    model_id: str | None
+    usage_status: str
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+
+
+class DownloadStatView(Contract):
+    artifact_id: str
+    outcome: str
+    requests: int
+    bytes: int
+
+
+class PlatformReleaseInput(Contract):
+    release_version: str = Field(min_length=1, max_length=32)
+    platform: Literal["windows", "linux", "android"]
+    arch: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    channel: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$")
+    artifact_id: str = Field(min_length=1, max_length=36)
+    compatibility: dict = Field(default_factory=dict)
+    expected_sequence: int = Field(ge=0)

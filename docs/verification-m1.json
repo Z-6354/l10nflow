@@ -1,0 +1,153 @@
+{
+  "milestone": "M1",
+  "scope": "local core acceptance; no external publication",
+  "verified_at": "2026-11-17T09:30:20.645303+00:00",
+  "baseline_commit": "0f2a04bd29843ffcd89ac59850fa03ece99574a7",
+  "implementation_commit": null,
+  "schema_version": "0003_resource_leases",
+  "working_tree_sha256": "e278f48d7cb0fa95644249426fb6cb993374c42bc5660f2361c75de0d76afba1",
+  "checks": {
+    "integration_tests": {
+      "status": "passed",
+      "output": "....................................................................     [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.13/site-packages/starlette/testclient.py:45\n  /home/ubuntu/.t3/projects/l10nflow/.venv/lib/python3.13/site-packages/starlette/testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.\n    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n68 passed, 1 warning in 21.33s"
+    },
+    "python_lint": {
+      "status": "passed",
+      "output": "All checks passed!"
+    },
+    "python_format": {
+      "status": "passed",
+      "output": "49 files already formatted"
+    },
+    "backend_contracts": {
+      "status": "passed",
+      "output": "Checked 6 contracts"
+    },
+    "web_production_build": {
+      "status": "passed",
+      "output": "> l10nflow-web@0.1.0 build /home/ubuntu/.t3/projects/l10nflow/web\n> tsc -b && vite build\n\nvite v7.2.2 building client environment for production...\ntransforming...\n✓ 1588 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                   0.54 kB │ gzip:  0.35 kB\ndist/assets/index-CRziXGNt.css   15.76 kB │ gzip:  4.11 kB\ndist/assets/index-Dx1UXBUL.js   236.45 kB │ gzip: 75.86 kB\n✓ built in 2.83s"
+    },
+    "web_format": {
+      "status": "passed",
+      "output": "> l10nflow-web@0.1.0 format:check /home/ubuntu/.t3/projects/l10nflow/web\n> prettier --check src tests index.html vite.config.ts tsconfig.json package.json\n\nChecking formatting...\nAll matched files use Prettier code style!"
+    },
+    "web_client_tests": {
+      "status": "passed",
+      "output": "> l10nflow-web@0.1.0 test /home/ubuntu/.t3/projects/l10nflow/web\n> node --experimental-strip-types --test tests/*.test.mjs\n\n✔ paginated requests retain cursors after the first 200 projects (35.125031ms)\n✔ aborted requests reject instead of delivering a late response (1.327681ms)\n✔ writes carry CSRF, revision and idempotency while 204 returns no data (0.871042ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 178.609363"
+    },
+    "typescript_contracts": {
+      "status": "passed"
+    }
+  },
+  "files_sha256": {
+    ".env.example": "74134d8f4930097771203a323decc0f624c8b2942a4db1a765e6db17de322af8",
+    ".gitignore": "e6fb3d7aa03d2ac60f47101610a9023c1ee2b6456210d454db038d588cc5e4f8",
+    ".python-version": "d761e85906942f4363d4298b838e4820724e5a51f54563a7d863edf5b258a3a4",
+    "README.md": "98f484de7d0005c4f6f58d3eed8022762a7d2af2a76b6247050b03483f3a07a1",
+    "docs/implementation-plan.md": "11436c811a43a4dc0e2b207a017301fd6fa19629c7a33d99d9926af912dcb2bd",
+    "docs/m1-operations.md": "b4bec2334a074ae7cfa538aca19a28e762e2f27004febef43cd1cd83984ca17c",
+    "docs/operations.md": "e0f5ff81a0a2efb6d90ebff0423ed273defb9b4cc60dbb335702868e32070ca5",
+    "docs/specifications/本地化发行与更新系统.drawio": "5b1c9eb5c786bce6cbf0614a09d3d4cf2c718d07f6b3442654747cf74e487ced",
+    "docs/specifications/项目实施计划与详细设计.md": "44ed8c86bde030664e609e1a77f70116b4405680f4b656afed00033f10e3c111",
+    "openapi/admin-v1.json": "3b738637c997f460cf8223e995535739a59a6668b78f419aa37e11609f177199",
+    "pyproject.toml": "71e815baa3feb209d02cbafa4c25a074951997c892d32b7c2fc8080304d38d57",
+    "schemas/config.v1.json": "6ee4cd9f5c83ca2708639057ecdbb1d2a05e286a642a1f8adb79f644c92ca519",
+    "schemas/network.v1.json": "9f2adeaf44dd03ffc19e03edecc0af3fa09993a55dd58c2ac9675a3e50d97d53",
+    "schemas/schedule.v1.json": "16d5a12a4251441fec13a45866b4b197d05e9b7217c841f5edcd8f2d5569cf3e",
+    "schemas/template.v1.json": "561d1a4fff340c03e2b408bbd1c19ccb423f136951be25d98981d2aa76035470",
+    "schemas/translation.v1.json": "3aead341326fb5affa1254b57cfb8ced6cd9d55276fcb8aaddf70e4cf7788075",
+    "scripts/export_contracts.py": "4b02c12f9c2954993ed1c6af64f54928c67535ec41de76f7de965336ac658481",
+    "scripts/verify.py": "eb770c0dc1ec632597f1f100fde95a107c40283592e96291b40b3a7eaef86fc5",
+    "src/l10n_platform/__init__.py": "ad064330cdc7c6f3a1beb3ce434d7296e75235fa46037959af5b9391ce59fbe3",
+    "src/l10n_platform/adapters/github/client.py": "f1b3bb8f75e3a4f3c9457062a133a217c73e0a01da6a45b759980d396f38a506",
+    "src/l10n_platform/adapters/sources/git_https.py": "37749733473a9618e1242ed5a22a8da945aa0d4fbe0b513eb6a69aa3a897492c",
+    "src/l10n_platform/api/dependencies.py": "4f3c4d4826f22da85c1b23852adf6a65a7ab66b2bcfdc7ca595eb8eff8349cd7",
+    "src/l10n_platform/api/responses.py": "a36038484e4d23698ee44f11a6277c54d20799a0a777932beb4a436dcaf1c5e3",
+    "src/l10n_platform/api/routes/auth.py": "952a751525b37926ab00e40a31f5ade9705d800c326de88ccfc374f6a4950165",
+    "src/l10n_platform/api/routes/configs.py": "7717a659f2098460b92656043c4483b4e5cc9626726040095980a74a31bdd81d",
+    "src/l10n_platform/api/routes/github.py": "ed44218bcec8c5050102fe07488b5e084a4af0bc865f4fc1086671816354a70e",
+    "src/l10n_platform/api/routes/network.py": "c82ec0704b04bc7fbc55bec6aefaad0c15c1e9e8a39771b3e2b01e9d9dc207f6",
+    "src/l10n_platform/api/routes/projects.py": "3cd96dbdc8bbce4ab8863e4ff850dbb383ec30b3e335ad321d7f8a194b4c4c72",
+    "src/l10n_platform/application/config_service.py": "73c747edad1ceb85151c8a1effc71e44e4bf27007a1130efd6f7e4009503e354",
+    "src/l10n_platform/application/github_service.py": "a713edd716058761d89dd4532ccf7aa83b78d6877e9b1b0941c0c6c0ebd21594",
+    "src/l10n_platform/application/idempotency.py": "586221feb770f8c870753de167c4681a0aba513c00cc31f36391bf77991549cb",
+    "src/l10n_platform/application/project_service.py": "d4a87ff4d5013d5e9a35d542fc830763fd03839ab1309963684cff49064e585c",
+    "src/l10n_platform/cli.py": "9e61f63a188877492077e0129e0c8ec686b5571308399bd42e830ef86b6ecac4",
+    "src/l10n_platform/domain/config.py": "656a090332db9e9347134ff1a68d2b6e2bf5e6501a0919f54fba08904bf649d5",
+    "src/l10n_platform/domain/errors.py": "df81fb7d96ef2eec94bde21baa4363415bd67d89db196eed6671fc3f8a8ff1a5",
+    "src/l10n_platform/domain/network.py": "e85ed37493680db8cd1315344402d6d9e20e4bad5b45e95f058a163ede809862",
+    "src/l10n_platform/domain/projects.py": "007d1e805b7b6e95b4a554579a08b13fb1f41c31dc0b60b28dde4e56bf8f88c6",
+    "src/l10n_platform/domain/views.py": "3181b49f14e99fcf43cf9f09b72dcfb91cdd9dbb900cd09edad7f1962c87669d",
+    "src/l10n_platform/main.py": "cd04eb6deaf354ce3c6c40281668410fb360607be53f8bf5470d655e94297d7e",
+    "src/l10n_platform/network/client.py": "01e3d44efd87f0a9c368ab278b039ca5d80cd5ccdcfb71a5ea5bc986162fa463",
+    "src/l10n_platform/network/resolver.py": "d8a5d5f2d433619d5c1ba459eb0d45fa36b8cbb62b1e2e9d626c8f543db776d7",
+    "src/l10n_platform/security/auth.py": "4e68c4fc8e43bbea363445464cf50d0aaf1cc5de6a31ebc2cfa85a6675aa5ae9",
+    "src/l10n_platform/security/secrets.py": "ad1cd0ae72e0e4ed0fb8381e4be7d817748df0d4349237acb4fa3543d49d701d",
+    "src/l10n_platform/settings.py": "2758aed13130cd9b419bfd76548f1f9a4e163ffb38ee128d704e1f56aadfd571",
+    "src/l10n_platform/storage/db.py": "4fca5ba63ce66eb97aee639318e171fabac77563ab3fdfa14bc7df30db212619",
+    "src/l10n_platform/storage/migrations/env.py": "5c100acc90cba78ede584c0cab1780865e4a5fd19403811b5e832835f43467bf",
+    "src/l10n_platform/storage/migrations/versions/0001_initial.py": "f1a8243c65566f6856294ddc7d98bb5e0155e005ce4cd09a84315bea9dbc6405",
+    "src/l10n_platform/storage/migrations/versions/0002_m1.py": "32996a79d9d98fe5ca258bf3d2462b6d245c075839f6fd0a8c816fd989305d8b",
+    "src/l10n_platform/storage/migrations/versions/0003_resource_leases.py": "d051a9b46482ff193e665559b169ca2d916d019b72da08bfc2c3db96539cc457",
+    "src/l10n_platform/storage/models.py": "3c17ec350dc61ec7458ef5fd4f1183e1a7d8e36c3abe653f257771ffbd62852e",
+    "src/l10n_platform/storage/transactions.py": "278ff1256b739b04c437af623c76ec8c86edd127afdcd56313015a27053eeb13",
+    "src/l10n_platform/workers/controller_main.py": "322ad01d092b1dca42c729e21488f4bf424678cd419ed0fa375baf5ea84f74d9",
+    "tests/conftest.py": "7a6d603c2e223283f3a9809362cedb5d97a7d4943518233a5f6cae1798545e1f",
+    "tests/integration/test_auth.py": "819d698d6f1a8edabe2954034b5117c193f81c3a0dad01f385fbc584427b714d",
+    "tests/integration/test_configs.py": "ce04233aaeea52fa2987ba3c668d4f35f223d0a475174b2c0f7d9fe5b07c6428",
+    "tests/integration/test_m1_boundaries.py": "0b89f3cc507e755bc92f7ebf9962508af02525072e9e333f0954798333bbad36",
+    "tests/integration/test_m1_fencing.py": "d6171fce77aac78cd465bbac45791124c71a3de91c40b22cea433276503bc13c",
+    "tests/integration/test_m1_recovery.py": "67369fc2c37f5aae83bbf721ce238bcad247c86248feb39168d3ebe45e06b801",
+    "tests/integration/test_m1_refresh.py": "1a986843b56d650bbcfe5b66863d4ee952177fde1e9ac4b6f26db344bb417166",
+    "tests/integration/test_m1_security.py": "6219b8c691aebb7bdddf27409613c7c4d89e88b3abc1099dbe54acade424c627",
+    "tests/integration/test_m1_source_recovery.py": "380f6e223f3644d17d48adfa3825b1921b9ec21aecb12c57b224e127676c52c9",
+    "tests/integration/test_projects_and_storage.py": "878ccb2456a0825cf3c530db263e958e477b9388a0eed5ec8ae73dce0659219a",
+    "tests/integration/test_repository_saga.py": "f631119c3cc1d41075743f5e6211fbd3f3701c72cd1c8398275df59416acd46e",
+    "tests/integration/test_response_boundaries.py": "02bd0639b8afd802dcd0eb9504c8cc466c90dd9a6b1bb4d2310b5aa1277ce733",
+    "tests/m1_fixtures.py": "1b1fec0de69d7e1ce18b1b11dcbb1d58b326780724a47938c3336d1dd5c5bdde",
+    "uv.lock": "1e9a16d3bf3b22f58f37ba91f01ed10fc6f95797c74a9b274a6ff68ba95101ee",
+    "web/.prettierignore": "59fcf49fc7988a2b6f49f32f90608eaca6fe30d1f796a622f2e465f40c289886",
+    "web/index.html": "bad8af0f8f724a2f9d9b5841c48212050941c430bb351334237ea891d258c7a0",
+    "web/package.json": "ed706fec5ad620b6c330e94492778907c943350510e9b1aa7c6d554a91795c40",
+    "web/pnpm-lock.yaml": "7331b3d243704add75b5182738a15588d7f8d7bdba89c011c8839855a63bbf68",
+    "web/src/api/client.ts": "d0c6f0f75fc3b5ccaa238c773093bf02818f6c0b6fd501100e5c8b6f92d7b605",
+    "web/src/api/generated.ts": "003a652a86d20dd8fffc8388fe39842f1465b0b50743aade2e2f6a7d7481cc12",
+    "web/src/components/Message.tsx": "4a9c73f21c39c085796fb0933fe2c3d7e340ed356d84d5b8d937e3496fc76b7f",
+    "web/src/m1.css": "89e7a2d402f2fc081af72cfa59384ec5a2cad25df871b7a22fe4449ebd015375",
+    "web/src/main.tsx": "94d14c64121c33f43c907afabb9010ce91f421f5714260ac7e6af7b953c9f5cd",
+    "web/src/pages/admin/Configs.tsx": "82c0170dd6a949edc19288ad62dbd4b35607555aa41dfb4ed49f5ddd5436519a",
+    "web/src/pages/admin/GitHub.tsx": "c70de6d31bffa4cc1f815f1743202c5069afa1a8fc14d0d91ecd601e5a39d8a3",
+    "web/src/pages/admin/Network.tsx": "988b9ce1f3ae8251dfee2242e7bccb766e8fd033d4e023810e96d09927fd7182",
+    "web/src/pages/admin/ProjectDetail.tsx": "34b86b2bd2d1a839877456b7412b47973053c834acca5d634eacde1a0b86dfb2",
+    "web/src/pages/admin/Projects.tsx": "3a02fb4354730316211fcd05a1fd90e05fc2149272bfcf9b5247a43e468e71dc",
+    "web/src/pages/admin/Setup.tsx": "14c1c519d80894007edef5c7247d8983e2ef58b4cf0b1adb36eabf3ca1e770ff",
+    "web/src/platforms.ts": "05842d1c68de2a354f04ff2adf7ddead487687983ffb7f0791fd5b0589f34bd8",
+    "web/src/style.css": "56fe12a86a5239e1e6569dc6bca9473ee44b8cc39a3cf21e0ddcb3dffc36b308",
+    "web/tests/client.test.mjs": "d88597010bc2877d863678d015462edaf78edcdf9a43214d0f84266ae7e36906",
+    "web/tsconfig.json": "fc466a2188d14488fdfda05f6f66e70607b95dc0c6b5a72e13e1bdddad2d2f47",
+    "web/vite.config.ts": "d7b8b56db18aeb0b76a5eeffd2c45e213f8e9dc61c272ffe3cc62c1aac8aebf9"
+  },
+  "not_verified": [
+    "browser interactions",
+    "cn2 network",
+    "GitHub permissions/repositories",
+    "real model calls",
+    "build runners",
+    "release signing",
+    "production deployment",
+    "Windows/Android/Linux installation"
+  ],
+  "documentation_updated_at": "2026-11-17T09:35:16.055193+00:00",
+  "review": {
+    "reviewer": "Codex",
+    "status": "passed",
+    "scope": "reported M0/M1 findings and fixes; local acceptance only",
+    "thread_id": "83baeb76-0d10-4ea5-af1a-3ac620be7f59",
+    "run_ordinal": 9,
+    "reviewed_working_tree_sha256": "608b02887512a58a452c021ae7cd22f8f2ddb48d6cae8bba81f2ff6cbeed7cd0",
+    "post_review_changes": [
+      "docs/implementation-plan.md: record review closure only"
+    ],
+    "implementation_unchanged": true
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "NetworkRoute": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "proxy_required",
+          "enum": [
+            "proxy_required",
+            "direct"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "profile_refs": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Profile Refs",
+          "type": "array"
+        }
+      },
+      "title": "NetworkRoute",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "github": {
+      "$ref": "#/$defs/NetworkRoute"
+    },
+    "models": {
+      "$ref": "#/$defs/NetworkRoute"
+    },
+    "build_deps": {
+      "$ref": "#/$defs/NetworkRoute"
+    }
+  },
+  "required": [
+    "github",
+    "models",
+    "build_deps"
+  ],
+  "title": "NetworkConfig",
+  "type": "object"
+}

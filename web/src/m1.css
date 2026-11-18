@@ -1,0 +1,116 @@
+.standalone {
+  border-top: 1px solid var(--line);
+  border-radius: 7px;
+}
+.m1-section {
+  margin-top: 28px;
+}
+.spaced-form {
+  margin-top: 22px;
+}
+.spaced-note {
+  margin-top: 15px;
+}
+.connection-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 22px;
+  border-bottom: 1px solid var(--line);
+}
+.connection-row:last-child {
+  border-bottom: 0;
+}
+.connection-row h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+.connection-row p {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.connection-row small {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+  max-width: 300px;
+}
+.row-actions button {
+  font-size: 12px;
+  padding: 7px 10px;
+}
+.setup-checklist {
+  font-size: 13px;
+  padding-top: 15px;
+}
+.setup-checklist ul {
+  margin: 14px 0 20px;
+  padding-left: 22px;
+}
+.setup-checklist li {
+  padding: 4px 0;
+}
+.endpoint-text {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 12px 0;
+}
+.connection-row .capability-good {
+  color: #256c54;
+}
+.connection-row .capability-missing {
+  color: #9a3e29;
+}
+.section-toolbar.compact {
+  padding: 0 0 16px;
+}
+.section-toolbar.compact h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+@media (max-width: 1000px) {
+  .connection-row {
+    flex-direction: column;
+    gap: 16px;
+  }
+  .row-actions {
+    max-width: none;
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 760px) {
+  .sidebar nav {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .sidebar .account {
+    margin-left: auto;
+  }
+  .sidebar nav .nav {
+    justify-content: center;
+    font-size: 11px;
+    gap: 5px;
+    padding: 8px 3px;
+  }
+  .sidebar {
+    gap: 12px;
+  }
+}

@@ -1,0 +1,119 @@
+from fastapi import APIRouter, Request
+from sqlalchemy import select
+
+from l10n_platform.api.dependencies import DB
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.release.service import ReleaseService
+from l10n_platform.storage.models import Artifact, Project, Release, RepositoryBinding
+
+router = APIRouter(prefix="/api/public/v1", tags=["public"])
+
+
+def public_project(db, slug):
+    project = db.scalar(select(Project).where(Project.slug == slug))
+    if not project or project.page_visibility != "public" or not project.enabled:
+        raise DomainError("NOT_FOUND", 404, "项目不存在")
+    return project
+
+
+def release_data(db, release, project):
+    artifacts = list(
+        db.scalars(
+            select(Artifact).where(
+                Artifact.project_id == project.id,
+                Artifact.release_id == release.id,
+                Artifact.visibility == "public",
+            )
+        )
+    )
+    return {
+        "version": release.version,
+        "source_sha": release.source_sha,
+        "published_at": release.created_at,
+        "files": [
+            {
+                "id": artifact.id,
+                "kind": artifact.kind,
+                "size": artifact.size,
+                "sha256": artifact.sha256,
+                "url": f"/downloads/{artifact.id}/{artifact.kind}-{artifact.sha256[:12]}",
+            }
+            for artifact in artifacts
+        ],
+    }
+
+
+@router.get("/projects/{slug}")
+def project(slug: str, request: Request, db: DB):
+    row = public_project(db, slug)
+    binding = db.scalar(
+        select(RepositoryBinding).where(
+            RepositoryBinding.project_id == row.id, RepositoryBinding.role == "source"
+        )
+    )
+    releases = list(
+        db.scalars(
+            select(Release)
+            .where(
+                Release.project_id == row.id,
+                Release.state == "PUBLISHED",
+            )
+            .order_by(Release.created_at.desc())
+        )
+    )
+    return {
+        "data": {
+            "name": row.name,
+            "slug": row.slug,
+            "upstream_url": row.upstream_url,
+            "platforms": row.platforms,
+            "localization_repo_url": binding.url if binding else None,
+            "current_releases": [release_data(db, release, row) for release in releases],
+        },
+        "meta": {"request_id": request.state.request_id},
+    }
+
+
+@router.get("/projects/{slug}/releases")
+def releases(slug: str, request: Request, db: DB):
+    row = public_project(db, slug)
+    rows = list(
+        db.scalars(
+            select(Release)
+            .where(
+                Release.project_id == row.id,
+                Release.state == "PUBLISHED",
+            )
+            .order_by(Release.created_at.desc())
+        )
+    )
+    return {
+        "data": [release_data(db, release, row) for release in rows],
+        "meta": {"request_id": request.state.request_id},
+    }
+
+
+@router.get("/projects/{slug}/releases/{version}")
+def release(slug: str, version: str, request: Request, db: DB):
+    row = public_project(db, slug)
+    value = db.scalar(
+        select(Release).where(
+            Release.project_id == row.id,
+            Release.version == version,
+            Release.state == "PUBLISHED",
+        )
+    )
+    if value is None:
+        raise DomainError("NOT_FOUND", 404, "版本不存在")
+    return {"data": release_data(db, value, row), "meta": {"request_id": request.state.request_id}}
+
+
+@router.get("/projects/{slug}/channels/{platform}/{arch}/{channel}.json")
+def channel(slug: str, platform: str, arch: str, channel: str, request: Request, db: DB):
+    row = public_project(db, slug)
+    manifest = ReleaseService(None, request.app.state.settings, None).get_channel(
+        db, row.id, platform, arch, channel
+    )
+    if manifest is None:
+        raise DomainError("NOT_FOUND", 404, "渠道不存在")
+    return manifest

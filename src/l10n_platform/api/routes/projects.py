@@ -1,0 +1,163 @@
+import time
+
+from fastapi import APIRouter, Query, Request, Response
+from sqlalchemy import select
+
+from l10n_platform.api.dependencies import DB, Actor, Expected
+from l10n_platform.api.responses import result
+from l10n_platform.application.idempotency import remember, replay
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.domain.network import RepositorySetupInput
+from l10n_platform.domain.projects import ProjectInput, ProjectPatch
+from l10n_platform.domain.views import Envelope, OperationView, ProjectAccepted, ProjectView
+from l10n_platform.security.auth import audit
+from l10n_platform.storage.models import Operation, Project, RepositoryBinding, RepositoryJob
+
+router = APIRouter(prefix="/api/admin/v1", tags=["projects"])
+
+
+def project_data(row):
+    return {
+        "id": row.id,
+        "slug": row.slug,
+        "name": row.name,
+        "adapter_id": row.adapter_id,
+        "upstream_url": row.upstream_url,
+        "owner": row.owner,
+        "repo_name": row.repo_name,
+        "platforms": row.platforms,
+        "enabled": row.enabled,
+        "row_version": row.row_version,
+        "source_visibility": row.source_visibility,
+        "artifact_visibility": row.artifact_visibility,
+        "page_visibility": row.page_visibility,
+        "created_at": row.created_at,
+    }
+
+
+@router.post("/projects", status_code=202, response_model=Envelope[ProjectAccepted])
+def create(body: ProjectInput, request: Request, db: DB, actor: Actor):
+    key = request.headers.get("Idempotency-Key")
+    scope = f"{actor.id}:projects"
+    payload = body.model_dump()
+    cached = replay(db, scope, key, payload)
+    if cached:
+        return result(request, cached)
+    if db.scalar(select(Project.id).where(Project.slug == body.slug)):
+        raise DomainError("PROJECT_CONFLICT", 409, "项目标识已经存在")
+    project = Project(
+        **body.model_dump(exclude={"repo_name"}),
+        repo_name=body.repo_name or f"{body.slug}-localization",
+        created_at=int(time.time()),
+    )
+    db.add(project)
+    db.flush()
+    operation = Operation(project_id=project.id, created_at=int(time.time()))
+    db.add(operation)
+    db.flush()
+    data = {"project_id": project.id, "operation_id": operation.id, "state": "PENDING"}
+    remember(db, scope, key, payload, data, 202)
+    audit(db, actor.id, "PROJECT_REGISTERED", project.id, project.id)
+    return result(request, data)
+
+
+@router.get("/projects", response_model=Envelope[list[ProjectView]])
+def list_projects(
+    request: Request, db: DB, actor: Actor, limit: int = Query(50, ge=1, le=200), cursor: str = ""
+):
+    rows = list(
+        db.scalars(select(Project).where(Project.id > cursor).order_by(Project.id).limit(limit + 1))
+    )
+    return result(
+        request,
+        [project_data(p) for p in rows[:limit]],
+        next_cursor=rows[limit - 1].id if len(rows) > limit else None,
+    )
+
+
+@router.get("/projects/{project_id}", response_model=Envelope[ProjectView])
+def get_project(project_id: str, request: Request, response: Response, db: DB, actor: Actor):
+    project = db.get(Project, project_id)
+    if not project:
+        raise DomainError("NOT_FOUND", 404, "项目不存在")
+    response.headers["ETag"] = f'"{project.row_version}"'
+    data = project_data(project)
+    operation = db.scalar(select(Operation).where(Operation.project_id == project.id))
+    data["operation"] = operation_data(operation, db) if operation else None
+    return result(request, data)
+
+
+@router.patch("/projects/{project_id}", response_model=Envelope[ProjectView])
+def patch_project(
+    project_id: str, body: ProjectPatch, request: Request, db: DB, actor: Actor, expected: Expected
+):
+    project = db.get(Project, project_id)
+    if not project:
+        raise DomainError("NOT_FOUND", 404, "项目不存在")
+    if project.row_version != expected:
+        raise DomainError("PRECONDITION_FAILED", 412, "项目已更新，请重新加载")
+    if body.enabled:
+        operation = db.scalar(select(Operation).where(Operation.project_id == project_id))
+        if not operation or operation.state != "SUCCEEDED":
+            raise DomainError("CAPABILITY_MISSING", 409, "请先完成 GitHub 建仓与能力预检")
+    if body.name is not None:
+        if not body.name.strip():
+            raise DomainError("CONFIG_INVALID", 422, "项目名称不能为空")
+        project.name = body.name.strip()
+    if body.enabled is not None:
+        project.enabled = body.enabled
+    project.row_version += 1
+    audit(db, actor.id, "PROJECT_UPDATED", project_id, project_id)
+    return result(request, project_data(project))
+
+
+def operation_data(row, db):
+    job = db.get(RepositoryJob, row.id)
+    repository = db.scalar(
+        select(RepositoryBinding).where(RepositoryBinding.project_id == row.project_id)
+    )
+    return {
+        "attempts": job.attempts if job else 0,
+        "next_retry_at": job.next_retry_at if job and row.state != "SUCCEEDED" else None,
+        "repository": {
+            "github_repo_id": repository.github_repo_id,
+            "url": repository.url,
+            "source_digest": repository.source_digest,
+            "verified_refs": repository.verified_refs,
+        }
+        if repository
+        else None,
+        "id": row.id,
+        "project_id": row.project_id,
+        "state": row.state,
+        "phase": row.phase,
+        "code": row.code,
+        "created_at": row.created_at,
+    }
+
+
+@router.get("/operations/{operation_id}", response_model=Envelope[OperationView])
+def get_operation(operation_id: str, request: Request, db: DB, actor: Actor):
+    operation = db.get(Operation, operation_id)
+    if not operation:
+        raise DomainError("NOT_FOUND", 404, "操作不存在")
+    return result(request, operation_data(operation, db))
+
+
+@router.post(
+    "/projects/{project_id}/repository", status_code=202, response_model=Envelope[OperationView]
+)
+def setup_repository(
+    project_id: str, body: RepositorySetupInput, request: Request, db: DB, actor: Actor
+):
+    key = request.headers.get("Idempotency-Key")
+    scope = f"{actor.id}:repository:{project_id}"
+    payload = body.model_dump()
+    cached = replay(db, scope, key, payload)
+    if cached:
+        return result(request, cached)
+    operation = request.app.state.project_service.enqueue(db, actor, project_id, body.connection_id)
+    db.flush()
+    data = operation_data(operation, db)
+    remember(db, scope, key, payload, data, 202)
+    return result(request, data)

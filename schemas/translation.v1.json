@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "max_items": {
+      "default": 40,
+      "maximum": 200,
+      "minimum": 1,
+      "title": "Max Items",
+      "type": "integer"
+    },
+    "max_input_tokens": {
+      "default": 8192,
+      "maximum": 2000000,
+      "minimum": 128,
+      "title": "Max Input Tokens",
+      "type": "integer"
+    },
+    "max_output_tokens": {
+      "default": 8192,
+      "maximum": 2000000,
+      "minimum": 128,
+      "title": "Max Output Tokens",
+      "type": "integer"
+    },
+    "concurrency": {
+      "default": 2,
+      "maximum": 16,
+      "minimum": 1,
+      "title": "Concurrency",
+      "type": "integer"
+    },
+    "quality_attempts": {
+      "default": 3,
+      "maximum": 3,
+      "minimum": 1,
+      "title": "Quality Attempts",
+      "type": "integer"
+    },
+    "locale": {
+      "const": "zh-CN",
+      "default": "zh-CN",
+      "title": "Locale",
+      "type": "string"
+    }
+  },
+  "title": "TranslationConfig",
+  "type": "object"
+}

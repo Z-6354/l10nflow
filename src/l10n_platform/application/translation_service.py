@@ -1,0 +1,286 @@
+import json
+import time
+from pathlib import Path
+
+from sqlalchemy import select, text
+
+from l10n_platform.application.config_service import effective_config
+from l10n_platform.domain.config import digest
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.network.client import NetworkClient
+from l10n_platform.network.resolver import freeze_route, profile_revision
+from l10n_platform.storage.models import (
+    CatalogSnapshot,
+    GlossaryRevision,
+    Occurrence,
+    Project,
+    Translation,
+    TranslationHead,
+    TranslationJob,
+)
+from l10n_platform.storage.transactions import write_transaction
+from l10n_platform.translation import catalog_builder, memory, planner, selector
+from l10n_platform.translation.executor import (
+    Executor,
+    JobContext,
+    QualityBlocked,
+    ResourceExhausted,
+)
+from l10n_platform.translation.prompts import PROMPT_VERSION
+from l10n_platform.translation.validator import VALIDATION_REVISION
+from l10n_platform.translation.writer import emit_json_catalog
+
+DEFAULTS = {
+    "max_items": 40,
+    "max_input_tokens": 8192,
+    "max_output_tokens": 8192,
+    "quality_attempts": 3,
+    "concurrency": 2,
+    "locale": "zh-CN",
+}
+
+
+class TranslationService:
+    def __init__(self, sessions, vault, settings, *, network_factory=NetworkClient):
+        self.sessions, self.vault, self.settings = sessions, vault, settings
+        self.executor = Executor(sessions, vault, network_factory)
+
+    def prepare(self, project_id, units, extractor_revision, source_lock_id=None):
+        with write_transaction(self.sessions) as db:
+            if db.get(Project, project_id) is None:
+                raise DomainError("NOT_FOUND", 404, "项目不存在")
+            return catalog_builder.build(db, project_id, units, extractor_revision, source_lock_id)
+
+    def glossary(self, project_id=None):
+        if project_id:
+            with self.sessions() as db:
+                row = db.scalar(
+                    select(GlossaryRevision)
+                    .where(GlossaryRevision.project_id == project_id)
+                    .order_by(GlossaryRevision.revision.desc())
+                )
+                if row:
+                    return f"glossary:{row.id}", row.entries
+        path = Path("builtin/glossaries/zh-CN.v1.json")
+        if path.is_file():
+            entries = json.loads(path.read_text(encoding="utf-8"))
+            return "zh-CN.v1", entries
+        return "zh-CN.v1", []
+
+    def snapshot_for_provider(self, project_id, provider):
+        with self.sessions() as db:
+            if provider.network_profile_ref:
+                profile, row = profile_revision(db, provider.network_profile_ref)
+                return {
+                    "mode": "proxy_required",
+                    "profiles": [{"id": profile.id, "revision": row.revision}],
+                }
+            effective = effective_config(db, project_id)["network"]
+            if not effective["content"]:
+                raise DomainError("CONFIG_BLOCKED", 409, "请先保存模型 API 的网络出口策略")
+            return freeze_route(db, effective["content"], "models")
+
+    def _snapshot(self, db, project_id, snapshot_id=None):
+        if snapshot_id:
+            row = db.get(CatalogSnapshot, snapshot_id)
+            if row is None or row.project_id != project_id:
+                raise DomainError("NOT_FOUND", 404, "提取目录不存在")
+            return row
+        row = db.scalar(
+            select(CatalogSnapshot)
+            .where(CatalogSnapshot.project_id == project_id)
+            .order_by(text("catalog_snapshots.rowid DESC"))
+            .limit(1)
+        )
+        if row is None:
+            raise DomainError("SOURCE_INVALID", 409, "没有可用的提取目录")
+        return row
+
+    def _config(self, project_id):
+        with self.sessions() as db:
+            content = effective_config(db, project_id)["translation"]["content"]
+        return {**DEFAULTS, **(content or {})}
+
+    def translate(
+        self,
+        project_id,
+        pool_id,
+        locale="zh-CN",
+        unit_ids=None,
+        glossary_revision=None,
+        glossary_entries=None,
+        snapshot_id=None,
+    ):
+        config = self._config(project_id)
+        terms = [entry.get("term") for entry in (glossary_entries or []) if entry.get("term")]
+        if glossary_revision is None:
+            glossary_revision, builtin = self.glossary(project_id)
+            if glossary_entries is None:
+                glossary_entries = builtin
+                terms = [entry.get("term") for entry in builtin if entry.get("term")]
+        with self.sessions() as db:
+            if db.get(Project, project_id) is None:
+                raise DomainError("NOT_FOUND", 404, "项目不存在")
+            snapshot_id = self._snapshot(db, project_id, snapshot_id).id
+            in_snapshot = set(
+                db.scalars(
+                    select(Occurrence.unit_id).where(
+                        Occurrence.project_id == project_id,
+                        Occurrence.snapshot_id == snapshot_id,
+                    )
+                )
+            )
+            if unit_ids is None:
+                unit_ids = sorted(in_snapshot)
+            elif not set(unit_ids) <= in_snapshot:
+                raise DomainError("SOURCE_INVALID", 409, "待翻译文本不属于当前提取目录")
+            reused, missing = memory.resolve(
+                db, project_id, unit_ids, locale, glossary_revision, terms
+            )
+            pool, revision = selector.pool_revision(db, pool_id)
+            if pool.project_id not in (None, project_id):
+                raise DomainError("CONFIG_INVALID", 422, "资源池不属于此项目")
+            units = planner.plan(db, project_id, missing)
+            revision_number = revision.revision
+        if not missing:
+            return {
+                "state": "NO_CHANGE",
+                "reused": len(reused),
+                "translated": 0,
+                "rejected": {},
+                "job_id": None,
+                "rounds": 0,
+                "snapshot_id": snapshot_id,
+            }
+        request_hash = digest(
+            {
+                "project": project_id,
+                "locale": locale,
+                "pool": pool_id,
+                "revision": revision_number,
+                "glossary": glossary_revision,
+                "units": sorted(missing),
+                "prompt": PROMPT_VERSION,
+                "validator": VALIDATION_REVISION,
+            }
+        )
+        now = int(time.time())
+        with write_transaction(self.sessions) as db:
+            job = db.scalar(
+                select(TranslationJob).where(
+                    TranslationJob.project_id == project_id,
+                    TranslationJob.request_hash == request_hash,
+                )
+            )
+            if job is None:
+                job = TranslationJob(
+                    project_id=project_id,
+                    unit_set_digest=digest(sorted(missing)),
+                    request_hash=request_hash,
+                    state="RUNNING",
+                    locale=locale,
+                    created_at=now,
+                    updated_at=now,
+                )
+                db.add(job)
+                db.flush()
+            else:
+                job.state, job.updated_at = "RUNNING", now
+                job.retry_epoch += 1
+            job_id = job.id
+        ctx = JobContext(
+            project_id=project_id,
+            locale=locale,
+            pool_id=pool_id,
+            pool_revision=revision_number,
+            glossary_revision=glossary_revision,
+            glossary_entries=glossary_entries or [],
+            job_id=job_id,
+            max_items=config["max_items"],
+            max_input_tokens=config["max_input_tokens"],
+            max_output_tokens=config["max_output_tokens"],
+            quality_attempts=config["quality_attempts"],
+            concurrency=config["concurrency"],
+        )
+        try:
+            outcome = self.executor.run(
+                ctx, units, lambda provider: self.snapshot_for_provider(project_id, provider)
+            )
+        except ResourceExhausted as error:
+            self._finish(job_id, "WAITING_RESOURCE")
+            return {
+                "state": "WAITING_RESOURCE",
+                "reused": len(reused),
+                "translated": 0,
+                "rejected": {},
+                "job_id": job_id,
+                "rounds": 0,
+                "retry_after": error.retry_after,
+                "reason": error.reason,
+                "snapshot_id": snapshot_id,
+            }
+        except QualityBlocked as error:
+            self._finish(job_id, "QUALITY_BLOCKED")
+            return {
+                "state": "QUALITY_BLOCKED",
+                "reused": len(reused),
+                "translated": 0,
+                "rejected": error.rejected,
+                "job_id": job_id,
+                "rounds": error.rounds,
+                "snapshot_id": snapshot_id,
+            }
+        except DomainError as error:
+            self._finish(
+                job_id,
+                "CONFIG_BLOCKED"
+                if error.code in {"CONFIG_BLOCKED", "CAPABILITY_MISSING", "CONFIG_INVALID"}
+                else "FAILED",
+            )
+            raise
+        self._finish(job_id, "SUCCEEDED")
+        return {
+            "state": "SUCCEEDED",
+            "reused": len(reused),
+            "translated": len(outcome.translated),
+            "concurrent_satisfied": outcome.concurrent_satisfied,
+            "rejected": outcome.rejected,
+            "job_id": job_id,
+            "rounds": outcome.rounds,
+            "snapshot_id": snapshot_id,
+        }
+
+    def _finish(self, job_id, state):
+        with write_transaction(self.sessions) as db:
+            job = db.get(TranslationJob, job_id)
+            if job:
+                job.state, job.updated_at = state, int(time.time())
+
+    def write_files(self, project_id, platform, locale="zh-CN", snapshot_id=None):
+        with self.sessions() as db:
+            snapshot_id = self._snapshot(db, project_id, snapshot_id).id
+            rows = db.execute(
+                select(Occurrence.runtime_key, Translation.text)
+                .join(
+                    TranslationHead,
+                    (TranslationHead.project_id == Occurrence.project_id)
+                    & (TranslationHead.unit_id == Occurrence.unit_id)
+                    & (TranslationHead.locale == locale),
+                )
+                .join(
+                    Translation,
+                    (Translation.project_id == TranslationHead.project_id)
+                    & (Translation.unit_id == TranslationHead.unit_id)
+                    & (Translation.locale == TranslationHead.locale)
+                    & (Translation.id == TranslationHead.translation_id),
+                )
+                .where(
+                    Occurrence.project_id == project_id,
+                    Occurrence.snapshot_id == snapshot_id,
+                    Occurrence.platform == platform,
+                )
+            ).all()
+        if not rows:
+            raise DomainError("NOT_FOUND", 404, "没有可写回的已验收译文")
+        root = self.settings.workspace_root / project_id / "generated"
+        return emit_json_catalog(root, platform, locale, rows)

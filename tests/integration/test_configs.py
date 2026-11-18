@@ -1,0 +1,177 @@
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from l10n_platform.storage.models import ConfigHead, ConfigRevision
+
+PREFIX = "/api/admin/v1"
+
+
+def create_revision(admin, project_id, content=None, revision=0, **headers):
+    return admin.post(
+        f"{PREFIX}/projects/{project_id}/configs/translation/revisions",
+        json={"schema_version": 1, "content": content or {}},
+        headers={"If-Match": f'"{revision}"', **headers},
+    )
+
+
+def test_cas_preserves_history(admin, project):
+    pid = project["project_id"]
+    first = create_revision(admin, pid)
+    assert first.status_code == 201
+    assert first.json()["data"]["revision"] == 1
+    assert create_revision(admin, pid, {"max_items": 20}).status_code == 412
+    second = create_revision(admin, pid, {"max_items": 20}, revision=1)
+    assert second.status_code == 201
+    history = admin.get(f"{PREFIX}/configs/translation/history?project_id={pid}").json()["data"]
+    assert [r["revision"] for r in history] == [2, 1]
+    assert history[1]["content"]["max_items"] == 40
+    assert history[0]["content"]["max_items"] == 20
+    assert history[0]["digest"] != history[1]["digest"]
+    missing = admin.post(
+        f"{PREFIX}/projects/{pid}/configs/translation/revisions",
+        json={"schema_version": 1, "content": {}},
+    )
+    assert missing.status_code == 428
+
+
+def test_project_and_global_isolation(admin, project, app):
+    first = project["project_id"]
+    second = admin.post(
+        f"{PREFIX}/projects",
+        json={
+            "name": "Second",
+            "slug": "second",
+            "owner": "owner",
+            "upstream_url": "https://github.com/example/second",
+        },
+    ).json()["data"]["project_id"]
+    global_response = admin.post(
+        f"{PREFIX}/configs/translation/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"max_items": 10}},
+    )
+    assert global_response.status_code == 201
+    revision = create_revision(admin, first, {"max_items": 20}).json()["data"]
+    eff1 = admin.get(f"{PREFIX}/projects/{first}/configs/effective").json()["data"]
+    eff2 = admin.get(f"{PREFIX}/projects/{second}/configs/effective").json()["data"]
+    assert eff1["translation"]["content"]["max_items"] == 20
+    assert eff1["translation"]["source"] == "project"
+    assert eff2["translation"]["content"]["max_items"] == 10
+    assert eff2["translation"]["source"] == "global"
+    # A head for project 2 must never point to project 1's revision, even via direct SQL.
+    with app.state.sessions() as db:
+        db.add(
+            ConfigHead(
+                scope=second,
+                project_id=second,
+                kind="translation",
+                revision_id=revision["id"],
+                row_version=1,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
+    assert create_revision(admin, "missing-project").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"api_key": "secret-value"},
+        {"max_items": 0},
+        {"quality_attempts": 4},
+        {"daily_budget": 10},
+        {"max_items": "40"},
+        {"arbitrary": {"password": "private-value"}},
+    ],
+)
+def test_invalid_config_never_applies(admin, project, content):
+    response = create_revision(admin, project["project_id"], content)
+    assert response.status_code == 422
+    assert "secret-value" not in response.text and "private-value" not in response.text
+    head = admin.get(f"{PREFIX}/configs/export?kind=translation&project_id={project['project_id']}")
+    assert head.json()["data"]["revision"] == 0
+
+
+def test_config_idempotency_and_secret_free_export_import(admin, project):
+    pid = project["project_id"]
+    first = create_revision(admin, pid, **{"Idempotency-Key": "revision-key"})
+    repeated = create_revision(admin, pid, **{"Idempotency-Key": "revision-key"})
+    assert repeated.status_code == 201
+    assert repeated.json()["data"]["id"] == first.json()["data"]["id"]
+    assert (
+        create_revision(
+            admin,
+            pid,
+            {"max_items": 12},
+            **{
+                "Idempotency-Key": "revision-key",
+            },
+        ).status_code
+        == 409
+    )
+    exported = admin.get(f"{PREFIX}/configs/export?kind=translation&project_id={pid}")
+    assert exported.headers["etag"] == '"1"'
+    data = exported.json()["data"]
+    imported = admin.post(
+        f"{PREFIX}/configs/import",
+        headers={"If-Match": '"1"'},
+        json={
+            "kind": "translation",
+            "schema_version": 1,
+            "project_id": pid,
+            "content": data["content"],
+        },
+    )
+    assert imported.status_code == 201
+    assert imported.json()["data"]["digest"] == data["digest"]
+    assert imported.json()["data"]["revision"] == 2
+
+
+def test_two_concurrent_cas_writers_one_winner(admin, project, app):
+    pid = project["project_id"]
+    cookies = dict(admin.cookies)
+    headers = {"X-CSRF-Token": admin.headers["X-CSRF-Token"]}
+
+    def submit(items):
+        with TestClient(
+            app, base_url="https://testserver", cookies=cookies, headers=headers
+        ) as client:
+            return create_revision(client, pid, {"max_items": items}).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit, [10, 20])) == [201, 412]
+    with app.state.sessions() as db:
+        assert len(list(db.scalars(select(ConfigRevision)))) == 1
+
+
+def test_network_and_schedule_validation(admin):
+    assert (
+        admin.post(
+            f"{PREFIX}/configs/validate",
+            json={
+                "kind": "schedule",
+                "schema_version": 1,
+                "content": {"lease_seconds": 60, "heartbeat_seconds": 30},
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        admin.post(
+            f"{PREFIX}/configs/validate",
+            json={
+                "kind": "network",
+                "schema_version": 1,
+                "content": {
+                    key: {"mode": "proxy_required", "profile_refs": []}
+                    for key in ["github", "models", "build_deps"]
+                },
+            },
+        ).status_code
+        == 422
+    )

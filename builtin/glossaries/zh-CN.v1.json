@@ -1,0 +1,9 @@
+[
+  {"term": "Settings", "translation": "设置"},
+  {"term": "Workspace", "translation": "工作区"},
+  {"term": "Session", "translation": "会话"},
+  {"term": "Agent", "translation": "智能体"},
+  {"term": "Project", "translation": "项目"},
+  {"term": "Release", "translation": "发行版本"},
+  {"term": "Update", "translation": "更新"}
+]

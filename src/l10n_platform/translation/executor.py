@@ -1,0 +1,294 @@
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+
+from sqlalchemy.exc import IntegrityError
+
+from l10n_platform.adapters.transports.base import TransportError, build_transport
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.network.client import NetworkClient
+from l10n_platform.storage.transactions import write_transaction
+from l10n_platform.translation import health, memory, selector, usage
+from l10n_platform.translation.batcher import batches, to_items
+from l10n_platform.translation.prompts import user_prompt
+from l10n_platform.translation.validator import validate
+
+
+class ResourceExhausted(Exception):
+    def __init__(self, retry_after=None, reason="NO_AVAILABLE_RESOURCE"):
+        self.retry_after = retry_after
+        self.reason = reason
+        super().__init__(reason)
+
+
+class QualityBlocked(Exception):
+    def __init__(self, rejected, rounds):
+        self.rejected = rejected
+        self.rounds = rounds
+        super().__init__("QUALITY_BLOCKED")
+
+
+@dataclass
+class JobContext:
+    project_id: str
+    locale: str
+    pool_id: str
+    pool_revision: int
+    glossary_revision: str
+    glossary_entries: list
+    max_items: int
+    max_input_tokens: int
+    max_output_tokens: int
+    quality_attempts: int
+    concurrency: int
+    job_id: str
+
+
+@dataclass
+class Outcome:
+    translated: dict = field(default_factory=dict)
+    rejected: dict = field(default_factory=dict)
+    rounds: int = 0
+    concurrent_satisfied: int = 0
+
+
+class Executor:
+    def __init__(self, sessions, vault, network_factory=NetworkClient):
+        self.sessions, self.vault, self.network_factory = sessions, vault, network_factory
+
+    def _candidates(self, ctx):
+        with self.sessions() as db:
+            return selector.candidates(db, ctx.pool_id, ctx.pool_revision)
+
+    def _secret(self, candidate):
+        with self.sessions() as db:
+            return self.vault.resolve(
+                db,
+                candidate.credential.vault_secret_id,
+                purpose="translation",
+                target=candidate.credential.id,
+            )["api_key"]
+
+    def _failure(self, ctx, candidate, kind, retry_after=None):
+        now = int(time.time())
+        with write_transaction(self.sessions) as db:
+            usage.record_attempt(
+                db,
+                project_id=ctx.project_id,
+                job_id=ctx.job_id,
+                candidate=candidate,
+                state="FAILED",
+                error_class=kind,
+            )
+            if kind == "QUOTA":
+                health.mark(
+                    db,
+                    health.quota_key(candidate.account.quota_group),
+                    "quota",
+                    candidate.account.quota_group,
+                    "ISOLATED",
+                    kind,
+                    now + 1800,
+                )
+            elif kind == "AUTH":
+                health.mark(
+                    db,
+                    health.credential_key(candidate.credential.id),
+                    "credential",
+                    candidate.credential.id,
+                    "ISOLATED",
+                    kind,
+                    now + 86400,
+                )
+            else:
+                cooldown = retry_after or (60 if kind == "RATE_LIMIT" else 30)
+                health.mark(
+                    db,
+                    health.provider_key(candidate.provider.id),
+                    "provider",
+                    candidate.provider.id,
+                    "COOLDOWN",
+                    kind,
+                    now + cooldown,
+                )
+
+    def _call_batch(self, ctx, batch, snapshot_for_provider):
+        items = to_items(batch)
+        prompt = user_prompt([item.model_dump() for item in items], ctx.glossary_entries)
+        last_retry = None
+        for candidate in self._candidates(ctx):
+            # Quota isolation covers the shared group, so re-check before every attempt.
+            with self.sessions() as db:
+                if not health.available(db, candidate.health_keys):
+                    continue
+            try:
+                secret = self._secret(candidate)
+            except DomainError:
+                self._failure(ctx, candidate, "AUTH")
+                continue
+            network = self.network_factory(
+                self.sessions, self.vault, snapshot_for_provider(candidate.provider)
+            )
+            transport = build_transport(
+                network,
+                candidate.provider,
+                candidate.model,
+                candidate.provider.timeout_seconds,
+                max_output=min(ctx.max_output_tokens, candidate.model.max_output_tokens),
+            )
+            try:
+                payload, usage_info, external_id = transport.translate(secret, prompt)
+            except TransportError as error:
+                last_retry = error.retry_after
+                self._failure(ctx, candidate, error.kind, error.retry_after)
+                continue
+            except DomainError:
+                self._failure(ctx, candidate, "NETWORK")
+                continue
+            accepted, rejected = validate(items, payload)
+            with write_transaction(self.sessions) as db:
+                usage.record_attempt(
+                    db,
+                    project_id=ctx.project_id,
+                    job_id=ctx.job_id,
+                    candidate=candidate,
+                    state="SUCCEEDED",
+                    usage=usage_info,
+                    external_request_id=external_id,
+                )
+                usage.record_usage(
+                    db,
+                    project_id=ctx.project_id,
+                    job_id=ctx.job_id,
+                    model_id=candidate.model.id,
+                    credential_id=candidate.credential.id,
+                    usage=usage_info,
+                )
+                health.clear(db, candidate.health_keys)
+            return accepted, rejected, candidate
+        raise ResourceExhausted(last_retry)
+
+    def _heads(self, ctx, unit_ids):
+        with self.sessions() as db:
+            return {
+                unit_id: memory.head_version(db, ctx.project_id, unit_id, ctx.locale)
+                for unit_id in unit_ids
+            }
+
+    def _persist(self, ctx, accepted, candidate, expected):
+        persisted, conflicts = {}, []
+        with write_transaction(self.sessions) as db:
+            for unit_id, text in accepted.items():
+                try:
+                    with db.begin_nested():
+                        memory.append_and_promote(
+                            db,
+                            ctx.project_id,
+                            unit_id,
+                            ctx.locale,
+                            text,
+                            origin="model",
+                            glossary_revision=ctx.glossary_revision,
+                            model_ref=f"{candidate.provider.id}/{candidate.model.api_model_id}",
+                            request_id=ctx.job_id,
+                            expected_head=expected.get(unit_id, 0),
+                        )
+                    persisted[unit_id] = text
+                except DomainError as exc:
+                    if exc.code != "PRECONDITION_FAILED":
+                        raise
+                    conflicts.append(unit_id)
+                except IntegrityError:
+                    conflicts.append(unit_id)
+        return persisted, conflicts
+
+    def _satisfied(self, ctx, unit_ids):
+        terms = [entry.get("term") for entry in ctx.glossary_entries if entry.get("term")]
+        with self.sessions() as db:
+            reused, _ = memory.resolve(
+                db, ctx.project_id, unit_ids, ctx.locale, ctx.glossary_revision, terms
+            )
+        return set(reused)
+
+    def _process_batch(self, ctx, batch_units, snapshot_for_provider, expected):
+        accepted, rejected, candidate = self._call_batch(ctx, batch_units, snapshot_for_provider)
+        persisted, conflicts = {}, []
+        if accepted:
+            persisted, conflicts = self._persist(ctx, accepted, candidate, expected)
+        return persisted, rejected, conflicts
+
+    def run(self, ctx, units, snapshot_for_provider):
+        pending = {unit.id: unit for unit in units}
+        outcome = Outcome()
+        for round_index in range(1, ctx.quality_attempts + 1):
+            if not pending:
+                break
+            outcome.rounds = round_index
+            ordered = sorted(
+                pending.values(), key=lambda row: (row.semantic_context, row.source_digest, row.id)
+            )
+            available = self._candidates(ctx)
+            if not available:
+                raise ResourceExhausted(reason="NO_AVAILABLE_RESOURCE")
+            plan = batches(
+                ordered,
+                max_items=ctx.max_items,
+                max_input_tokens=ctx.max_input_tokens,
+                max_output_tokens=ctx.max_output_tokens,
+                model_context=min(item.model.context_tokens for item in available),
+                model_output=min(item.model.max_output_tokens for item in available),
+            )
+            expected = self._heads(ctx, pending)
+            work = [
+                (
+                    [pending[item.id] for item in batch],
+                    {item.id: expected[item.id] for item in batch},
+                )
+                for batch in plan
+            ]
+            workers = max(1, min(ctx.concurrency, len(work)))
+            results, error = [], None
+            if workers == 1:
+                for batch_units, batch_expected in work:
+                    results.append(
+                        self._process_batch(ctx, batch_units, snapshot_for_provider, batch_expected)
+                    )
+            else:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [
+                        pool.submit(
+                            self._process_batch,
+                            ctx,
+                            batch_units,
+                            snapshot_for_provider,
+                            batch_expected,
+                        )
+                        for batch_units, batch_expected in work
+                    ]
+                    for future in as_completed(futures):
+                        try:
+                            results.append(future.result())
+                        except Exception as exc:  # Accepted work in other batches stays persisted.
+                            error = error or exc
+                if error is not None:
+                    raise error
+            for persisted, rejected, conflicts in results:
+                outcome.translated.update(persisted)
+                for unit_id in persisted:
+                    pending.pop(unit_id, None)
+                    outcome.rejected.pop(unit_id, None)
+                if conflicts:
+                    satisfied = self._satisfied(ctx, conflicts)
+                    for unit_id in conflicts:
+                        if unit_id in satisfied:
+                            pending.pop(unit_id, None)
+                            outcome.rejected.pop(unit_id, None)
+                            outcome.concurrent_satisfied += 1
+                        else:
+                            outcome.rejected[unit_id] = ["CONCURRENT_CONFLICT"]
+                outcome.rejected.update(rejected)
+        if pending:
+            raise QualityBlocked(
+                {uid: outcome.rejected.get(uid, ["UNRESOLVED"]) for uid in pending}, outcome.rounds
+            )
+        return outcome

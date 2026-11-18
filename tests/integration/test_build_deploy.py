@@ -1,0 +1,484 @@
+import io
+import os
+import time
+import zipfile
+
+import pytest
+from sqlalchemy import select
+
+from l10n_platform.application.build_service import FixtureRunner
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.release import versioning
+from l10n_platform.storage.models import (
+    Artifact,
+    BuildJob,
+    Deployment,
+    DownloadEvent,
+    UsageEvent,
+)
+from l10n_platform.storage.transactions import write_transaction
+
+PREFIX = "/api/admin/v1"
+SHA = "b" * 40
+TOOLCHAIN = "sha256:" + "c" * 64
+
+
+def bundle(text):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("index.html", text)
+    return buffer.getvalue()
+
+
+def make_release(app, project_id, state="PUBLISHED"):
+    with write_transaction(app.state.sessions) as db:
+        release = versioning.reserve(db, project_id)
+        release.state = state
+        return release.id, release.version
+
+
+def test_build_result_is_verified_and_stored(app, m3):
+    admin = m3["admin"]
+    runner = FixtureRunner()
+    app.state.build_service.runner = runner
+    _, version = make_release(app, m3["project_id"])
+    created = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/builds",
+        json={
+            "release_version": version,
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": SHA,
+            "toolchain_digest": TOOLCHAIN,
+        },
+    )
+    assert created.status_code == 201, created.text
+    job_id = created.json()["data"]["id"]
+    data = bundle("hello")
+    import hashlib
+
+    runner.results[job_id] = {
+        "status": "success",
+        "job_id": job_id,
+        "candidate_sha": SHA,
+        "toolchain_digest": TOOLCHAIN,
+        "unsigned_artifacts": [
+            {
+                "logical_name": "bundle.zip",
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "size": len(data),
+            }
+        ],
+        "contents": {"bundle.zip": data},
+        "report_digest": "sha256:report",
+        "runner_attestation": {},
+    }
+    run = admin.post(f"{PREFIX}/builds/{job_id}/run")
+    assert run.status_code == 200, run.text
+    assert run.json()["data"]["state"] == "VERIFIED"
+    with app.state.sessions() as db:
+        assert db.get(BuildJob, job_id).state == "VERIFIED"
+        artifact = db.scalar(
+            select(Artifact).where(
+                Artifact.project_id == m3["project_id"], Artifact.stage == "unsigned"
+            )
+        )
+        assert artifact.sha256 == hashlib.sha256(data).hexdigest()
+
+
+def test_tampered_build_result_is_rejected(app, m3):
+    admin = m3["admin"]
+    runner = FixtureRunner()
+    app.state.build_service.runner = runner
+    _, version = make_release(app, m3["project_id"])
+    created = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/builds",
+        json={
+            "release_version": version,
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": SHA,
+            "toolchain_digest": TOOLCHAIN,
+        },
+    )
+    job_id = created.json()["data"]["id"]
+    data = bundle("hello")
+    runner.results[job_id] = {
+        "status": "success",
+        "job_id": job_id,
+        "candidate_sha": SHA,
+        "toolchain_digest": TOOLCHAIN,
+        "unsigned_artifacts": [
+            {"logical_name": "bundle.zip", "sha256": "0" * 64, "size": len(data)}
+        ],
+        "contents": {"bundle.zip": data},
+    }
+    run = admin.post(f"{PREFIX}/builds/{job_id}/run")
+    assert run.status_code == 409
+    with app.state.sessions() as db:
+        assert db.get(BuildJob, job_id).state == "FAILED"
+
+
+def test_missing_runner_blocks_build(app, m3):
+    admin = m3["admin"]
+    _, version = make_release(app, m3["project_id"])
+    created = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/builds",
+        json={
+            "release_version": version,
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": SHA,
+            "toolchain_digest": TOOLCHAIN,
+        },
+    )
+    job_id = created.json()["data"]["id"]
+    run = admin.post(f"{PREFIX}/builds/{job_id}/run")
+    assert run.status_code == 409 and run.json()["code"] == "CAPABILITY_MISSING"
+
+
+def test_web_deploy_switches_atomically_and_records_receipt(app, m3):
+    admin = m3["admin"]
+    release_id, version = make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        first = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("one"), "web_bundle", release_id=release_id, stage="final"
+        )
+        first_id = first.id
+    deployed = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/deployments",
+        json={
+            "release_version": version,
+            "artifact_id": first_id,
+        },
+    )
+    assert deployed.status_code == 201, deployed.text
+    assert deployed.json()["data"]["state"] == "DEPLOYED"
+    target = app.state.settings.deploy_root / m3["project_id"]
+    assert (target / "current/index.html").read_text() == "one"
+    first_current = os.readlink(target / "current")
+    with write_transaction(app.state.sessions) as db:
+        second = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("two"), "web_bundle", release_id=release_id, stage="final"
+        )
+        second_id = second.id
+    again = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/deployments",
+        json={
+            "release_version": version,
+            "artifact_id": second_id,
+        },
+    )
+    assert again.status_code == 201
+    assert (target / "current/index.html").read_text() == "two"
+    assert again.json()["data"]["previous_ref"] == first_current
+    with app.state.sessions() as db:
+        rows = list(db.scalars(select(Deployment).order_by(Deployment.created_at)))
+        assert [row.state for row in rows] == ["DEPLOYED", "DEPLOYED"]
+        assert all(row.receipt_digest.startswith("sha256:") for row in rows)
+
+
+def test_invalid_bundle_does_not_replace_current(app, m3):
+    admin = m3["admin"]
+    release_id, version = make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        good = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("good"), "web_bundle", release_id=release_id, stage="final"
+        )
+        good_id = good.id
+    assert (
+        admin.post(
+            f"{PREFIX}/projects/{m3['project_id']}/deployments",
+            json={"release_version": version, "artifact_id": good_id},
+        ).status_code
+        == 201
+    )
+    target = app.state.settings.deploy_root / m3["project_id"]
+    current = os.readlink(target / "current")
+    with write_transaction(app.state.sessions) as db:
+        bad = app.state.artifact_store.put(
+            db, m3["project_id"], b"not-a-zip", "web_bundle", release_id=release_id, stage="final"
+        )
+        bad_id = bad.id
+    response = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/deployments",
+        json={"release_version": version, "artifact_id": bad_id},
+    )
+    assert response.status_code == 409
+    assert os.readlink(target / "current") == current
+    with app.state.sessions() as db:
+        states = [row.state for row in db.scalars(select(Deployment))]
+        assert "DEPLOY_FAILED" in states
+
+
+def test_usage_and_download_statistics(app, m3):
+    admin = m3["admin"]
+    now = int(time.time())
+    with write_transaction(app.state.sessions) as db:
+        artifact = app.state.artifact_store.put(db, m3["project_id"], b"stats", "web_bundle")
+        artifact_id = artifact.id
+        db.add_all(
+            [
+                UsageEvent(
+                    request_id="r1",
+                    project_id=m3["project_id"],
+                    model_id="m1",
+                    input_tokens=10,
+                    output_tokens=5,
+                    cached_tokens=2,
+                    usage_status="REAL",
+                    created_at=now,
+                ),
+                UsageEvent(
+                    request_id="r2",
+                    project_id=m3["project_id"],
+                    model_id="m1",
+                    input_tokens=20,
+                    output_tokens=7,
+                    cached_tokens=0,
+                    usage_status="REAL",
+                    created_at=now,
+                ),
+            ]
+        )
+        db.add_all(
+            [
+                DownloadEvent(
+                    artifact_id=artifact_id,
+                    source="platform",
+                    bytes=100,
+                    outcome="full",
+                    created_at=now,
+                ),
+                DownloadEvent(
+                    artifact_id=artifact_id,
+                    source="platform",
+                    bytes=10,
+                    outcome="range",
+                    created_at=now,
+                ),
+            ]
+        )
+    usage = admin.get(f"{PREFIX}/stats/usage?project_id={m3['project_id']}")
+    assert usage.status_code == 200
+    row = usage.json()["data"][0]
+    assert (
+        row["model_id"],
+        row["calls"],
+        row["input_tokens"],
+        row["output_tokens"],
+        row["cached_tokens"],
+    ) == ("m1", 2, 30, 12, 2)
+    downloads = admin.get(f"{PREFIX}/stats/downloads?artifact_id={artifact_id}")
+    rows = {row["outcome"]: row for row in downloads.json()["data"]}
+    assert rows["full"]["bytes"] == 100 and rows["full"]["requests"] == 1
+    assert rows["range"]["bytes"] == 10
+
+
+def test_unpublished_release_cannot_be_deployed(app, m3):
+    admin = m3["admin"]
+    release_id, version = make_release(app, m3["project_id"], state="RESERVED")
+    with write_transaction(app.state.sessions) as db:
+        artifact = app.state.artifact_store.put(
+            db,
+            m3["project_id"],
+            bundle("draft"),
+            "web_bundle",
+            release_id=release_id,
+            stage="final",
+        )
+        artifact_id = artifact.id
+    response = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/deployments",
+        json={"release_version": version, "artifact_id": artifact_id},
+    )
+    assert response.status_code == 409
+    target = app.state.settings.deploy_root / m3["project_id"]
+    assert not (target / "current").exists()
+
+
+def test_failed_deployment_receipt_keeps_real_pointers(app, m3):
+    admin = m3["admin"]
+    release_id, version = make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        good = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("good"), "web_bundle", release_id=release_id, stage="final"
+        )
+        good_id = good.id
+    assert (
+        admin.post(
+            f"{PREFIX}/projects/{m3['project_id']}/deployments",
+            json={"release_version": version, "artifact_id": good_id},
+        ).status_code
+        == 201
+    )
+    target = app.state.settings.deploy_root / m3["project_id"]
+    current = os.readlink(target / "current")
+    with write_transaction(app.state.sessions) as db:
+        bad = app.state.artifact_store.put(
+            db, m3["project_id"], b"not-a-zip", "web_bundle", release_id=release_id, stage="final"
+        )
+        bad_id = bad.id
+    response = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/deployments",
+        json={"release_version": version, "artifact_id": bad_id},
+    )
+    assert response.status_code == 409
+    with app.state.sessions() as db:
+        failed = db.scalar(select(Deployment).where(Deployment.state == "DEPLOY_FAILED"))
+        assert failed.previous_ref == current
+        assert failed.current_ref == current
+        assert failed.receipt["previous"] == current and failed.receipt["current"] == current
+
+
+def test_concurrent_deployments_cannot_roll_back_a_later_success(app, m3):
+    import threading
+
+    from l10n_platform.domain.errors import DomainError
+
+    release_id, version = make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        old = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("old"), "web_bundle", release_id=release_id, stage="final"
+        )
+        first = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("A"), "web_bundle", release_id=release_id, stage="final"
+        )
+        second = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("B"), "web_bundle", release_id=release_id, stage="final"
+        )
+        old_id, first_id, second_id = old.id, first.id, second.id
+    service = app.state.deploy_service
+    service.deploy(m3["project_id"], version, old_id)
+    target = app.state.settings.deploy_root / m3["project_id"]
+    old_current = os.readlink(target / "current")
+    started, release_first = threading.Event(), threading.Event()
+
+    def hook(artifact):
+        if artifact.id == first_id:
+            started.set()
+            assert release_first.wait(timeout=5)
+            raise DomainError("DEPLOY_FAILED", 503, "injected health failure")
+
+    service.deployer.health_hook = hook
+    errors = []
+
+    def run(artifact_id):
+        try:
+            service.deploy(m3["project_id"], version, artifact_id)
+        except DomainError as error:
+            errors.append(error.code)
+
+    first_thread = threading.Thread(target=run, args=(first_id,))
+    first_thread.start()
+    assert started.wait(timeout=5)
+    second_thread = threading.Thread(target=run, args=(second_id,))
+    second_thread.start()
+    release_first.set()
+    first_thread.join(timeout=10)
+    second_thread.join(timeout=10)
+    assert not first_thread.is_alive() and not second_thread.is_alive()
+    assert errors == ["DEPLOY_FAILED"]
+    assert (target / "current/index.html").read_text() == "B"
+    with app.state.sessions() as db:
+        rows = list(db.scalars(select(Deployment).order_by(Deployment.created_at)))
+        failed = [row for row in rows if row.state == "DEPLOY_FAILED"][0]
+        assert failed.previous_ref == old_current and failed.current_ref == old_current
+        succeeded = [row for row in rows if row.state == "DEPLOYED"][-1]
+        assert succeeded.previous_ref == old_current
+
+
+def test_malformed_runner_result_fails_cleanly(app, m3):
+    admin = m3["admin"]
+    runner = FixtureRunner()
+    app.state.build_service.runner = runner
+    _, version = make_release(app, m3["project_id"])
+    job_id = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/builds",
+        json={
+            "release_version": version,
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": SHA,
+            "toolchain_digest": TOOLCHAIN,
+        },
+    ).json()["data"]["id"]
+    runner.results[job_id] = {
+        "status": "success",
+        "job_id": job_id,
+        "candidate_sha": SHA,
+        "toolchain_digest": TOOLCHAIN,
+        "unsigned_artifacts": [None],
+        "contents": {},
+    }
+    response = admin.post(f"{PREFIX}/builds/{job_id}/run")
+    assert response.status_code == 409
+    with app.state.sessions() as db:
+        assert db.get(BuildJob, job_id).state == "FAILED"
+
+
+def test_runner_exception_marks_build_failed(app, m3):
+    admin = m3["admin"]
+
+    class BrokenRunner:
+        def submit(self, job):
+            raise RuntimeError("runner exploded")
+
+        def reconcile(self, ref):
+            raise RuntimeError("unreachable")
+
+    app.state.build_service.runner = BrokenRunner()
+    _, version = make_release(app, m3["project_id"])
+    job_id = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/builds",
+        json={
+            "release_version": version,
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": SHA,
+            "toolchain_digest": TOOLCHAIN,
+        },
+    ).json()["data"]["id"]
+    response = admin.post(f"{PREFIX}/builds/{job_id}/run")
+    assert response.status_code == 409
+    with app.state.sessions() as db:
+        assert db.get(BuildJob, job_id).state == "FAILED"
+
+
+def test_health_check_io_error_rolls_back_and_keeps_real_pointers(app, m3, monkeypatch):
+    from pathlib import Path
+
+    release_id, version = make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        old = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("old"), "web_bundle", release_id=release_id, stage="final"
+        )
+        new = app.state.artifact_store.put(
+            db, m3["project_id"], bundle("new"), "web_bundle", release_id=release_id, stage="final"
+        )
+        old_id, new_id = old.id, new.id
+    service = app.state.deploy_service
+    service.deploy(m3["project_id"], version, old_id)
+    target = app.state.settings.deploy_root / m3["project_id"]
+    old_current = os.readlink(target / "current")
+    real_stat = Path.stat
+    calls = {"count": 0}
+
+    def flaky_stat(self, *args, **kwargs):
+        if str(self).endswith("current/index.html"):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError("injected stat failure")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", flaky_stat)
+    with pytest.raises(DomainError) as error:
+        service.deploy(m3["project_id"], version, new_id)
+    assert error.value.code == "DEPLOY_FAILED"
+    assert error.value.deploy_state["previous"] == old_current
+    assert error.value.deploy_state["current"] == old_current
+    assert os.readlink(target / "current") == old_current
+    assert (target / "current/index.html").read_text() == "old"
+    with app.state.sessions() as db:
+        failed = db.scalar(select(Deployment).where(Deployment.state == "DEPLOY_FAILED"))
+        assert failed.previous_ref == old_current and failed.current_ref == old_current

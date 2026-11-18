@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "template_id": "localization-readme",
+  "version": "1.0.0",
+  "engine": "restricted-markdown-v1",
+  "context_schema": "template-context.v1",
+  "entry": "body.md.tpl",
+  "output": "汉化.md",
+  "body_sha256": "sha256:1a28470fe6680a01e37d692b0096c991b2e19b1f2d5ec6fb45669bede5e484e1",
+  "required_fields": [
+    "project.name",
+    "project.id",
+    "project.slug",
+    "upstream.url",
+    "localization.repo_url",
+    "source.version_or_commit",
+    "release.version",
+    "locale.code",
+    "locale.display_name"
+  ],
+  "allowed_blocks": [
+    "if",
+    "unless",
+    "each"
+  ],
+  "supported_locales": [
+    "zh-CN"
+  ]
+}

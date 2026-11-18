@@ -1,0 +1,228 @@
+import base64
+import json
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from l10n_platform.domain.config import digest
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.release import versioning
+from l10n_platform.storage.models import ChannelHead
+
+CONTENT_TYPES = {
+    "web_bundle": "application/zip",
+    "language_pack": "application/json",
+    "installer": "application/octet-stream",
+}
+COMPATIBILITY_KEYS = {
+    "client_build_ids",
+    "backend_protocols",
+    "pack_schema",
+    "adapter_revision",
+    "runtime_fingerprint",
+}
+
+
+def public_base(settings) -> str:
+    value = (settings.public_base_url or "").rstrip("/")
+    parsed = urlsplit(value)
+    if (
+        not value
+        or parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.port not in (None, 443)
+        or any(ord(c) < 32 or c.isspace() for c in value)
+    ):
+        raise DomainError("CONFIG_BLOCKED", 409, "公开下载基地址必须为绝对 HTTPS URL")
+    return value
+
+
+def download_suffix(platform: str, kind: str) -> str:
+    if kind != "installer":
+        return ""
+    return {"windows": ".exe", "android": ".apk", "linux": ".AppImage"}.get(platform, "")
+
+
+def canonical(value) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode()
+
+
+def b64url(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
+
+
+def unb64url(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+class ReleaseService:
+    def __init__(self, sessions, settings, store):
+        self.sessions, self.settings, self.store = sessions, settings, store
+
+    def private_key(self):
+        try:
+            return serialization.load_pem_private_key(
+                self.settings.signing_key_file.read_bytes(), password=None
+            )
+        except (OSError, ValueError, TypeError):
+            raise DomainError("SIGNING_UNAVAILABLE", 503, "发行签名密钥不可用") from None
+
+    def public_key_pem(self):
+        return (
+            self.private_key()
+            .public_key()
+            .public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+        )
+
+    def sign(self, signed):
+        signature = self.private_key().sign(canonical(signed))
+        return {"key_id": self.settings.signing_key_id, "alg": "Ed25519", "sig": b64url(signature)}
+
+    @staticmethod
+    def verify(envelope, public_key_pem, now=None):
+        if envelope.get("schema_version") != 1:
+            raise DomainError("SIGNATURE_INVALID", 409, "未知渠道清单版本")
+        signed = envelope.get("signed")
+        signatures = envelope.get("signatures")
+        if not isinstance(signed, dict) or not isinstance(signatures, list) or not signatures:
+            raise DomainError("SIGNATURE_INVALID", 409, "渠道清单签名结构无效")
+        key = serialization.load_pem_public_key(public_key_pem)
+        for signature in signatures:
+            if signature.get("alg") != "Ed25519":
+                continue
+            try:
+                key.verify(unb64url(signature["sig"]), canonical(signed))
+                break
+            except (InvalidSignature, KeyError, ValueError):
+                continue
+        else:
+            raise DomainError("SIGNATURE_INVALID", 409, "渠道清单签名无效")
+        now = now or int(time.time())
+        if signed.get("expires_at", 0) <= now:
+            raise DomainError("SIGNATURE_INVALID", 409, "渠道清单已过期")
+        return signed
+
+    def artifact_url(self, artifact, suffix=""):
+        base = public_base(self.settings)
+        filename = f"{artifact.kind}-{artifact.sha256[:12]}{suffix}"
+        return f"{base}/downloads/{artifact.id}/{filename}"
+
+    def _artifact_entry(self, artifact, platform):
+        return {
+            "id": artifact.id,
+            "kind": artifact.kind,
+            "url": self.artifact_url(artifact, download_suffix(platform, artifact.kind)),
+            "size": artifact.size,
+            "sha256": artifact.sha256,
+            "content_type": CONTENT_TYPES.get(artifact.kind, "application/octet-stream"),
+        }
+
+    def publish_channel(
+        self,
+        db,
+        project_id,
+        platform,
+        arch,
+        channel,
+        release_version,
+        artifacts,
+        compatibility,
+        expected_sequence,
+        ttl=None,
+    ):
+        release = versioning.require(db, project_id, release_version)
+        if release.state != "PUBLISHED":
+            raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
+        if not isinstance(compatibility, dict) or set(compatibility) - COMPATIBILITY_KEYS:
+            raise DomainError("CONFIG_INVALID", 422, "兼容性字段无效")
+        entries = []
+        for artifact in artifacts:
+            if (
+                artifact.project_id != project_id
+                or artifact.stage != "final"
+                or artifact.visibility != "public"
+                or (artifact.release_id not in (None, release.id))
+            ):
+                raise DomainError("ARTIFACT_MISMATCH", 409, "制品不属于本次发行")
+            entries.append(self._artifact_entry(artifact, platform))
+        head = db.get(ChannelHead, (project_id, platform, arch, channel))
+        current = head.sequence if head else 0
+        if expected_sequence != current:
+            raise DomainError("PRECONDITION_FAILED", 412, "渠道已推进，请重新加载")
+        now = int(time.time())
+        signed = {
+            "project_id": project_id,
+            "platform": platform,
+            "arch": arch,
+            "channel": channel,
+            "sequence": current + 1,
+            "issued_at": now,
+            "expires_at": now + (ttl or self.settings.channel_ttl_seconds),
+            "release": {
+                "version": release.version,
+                "upstream_commit": release.source_sha,
+                "build_id": release.release_lock.get("build_id") if release.release_lock else None,
+                "source_digest": release.release_lock.get("source_digest")
+                if release.release_lock
+                else None,
+            },
+            "artifacts": entries,
+            "compatibility": compatibility,
+        }
+        envelope = {"schema_version": 1, "signed": signed, "signatures": [self.sign(signed)]}
+        manifest_digest = digest(envelope)
+        if head is None:
+            db.add(
+                ChannelHead(
+                    project_id=project_id,
+                    platform=platform,
+                    arch=arch,
+                    channel=channel,
+                    sequence=1,
+                    manifest_digest=manifest_digest,
+                    manifest_json=envelope,
+                    row_version=1,
+                    updated_at=now,
+                )
+            )
+        else:
+            head.sequence = signed["sequence"]
+            head.manifest_digest = manifest_digest
+            head.manifest_json = envelope
+            head.row_version += 1
+            head.updated_at = now
+        db.flush()
+        return envelope
+
+    def get_channel(self, db, project_id, platform, arch, channel):
+        head = db.get(ChannelHead, (project_id, platform, arch, channel))
+        return head.manifest_json if head else None
+
+
+def initialize_signing_key(path: Path):
+    import os
+
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(
+            Ed25519PrivateKey.generate().private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        handle.flush()
+        os.fsync(handle.fileno())

@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "enabled": {
+      "default": false,
+      "title": "Enabled",
+      "type": "boolean"
+    },
+    "discover_interval_seconds": {
+      "default": 900,
+      "maximum": 86400,
+      "minimum": 60,
+      "title": "Discover Interval Seconds",
+      "type": "integer"
+    },
+    "lease_seconds": {
+      "default": 120,
+      "maximum": 3600,
+      "minimum": 30,
+      "title": "Lease Seconds",
+      "type": "integer"
+    },
+    "heartbeat_seconds": {
+      "default": 30,
+      "maximum": 1200,
+      "minimum": 5,
+      "title": "Heartbeat Seconds",
+      "type": "integer"
+    }
+  },
+  "title": "ScheduleConfig",
+  "type": "object"
+}

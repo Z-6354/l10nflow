@@ -1,0 +1,259 @@
+import base64
+import os
+import re
+import subprocess
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from l10n_platform.domain.config import digest
+from l10n_platform.domain.errors import DomainError
+
+SHA = re.compile(r"^[0-9a-f]{40}$")
+REPOSITORY = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$")
+
+
+def command_runner(arguments, *, cwd=None, env=None, timeout=300):
+    try:
+        result = subprocess.run(
+            arguments,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise DomainError("NETWORK_UNAVAILABLE", 503, "Git 命令未能完成", retryable=True) from None
+    if result.returncode:
+        # Never expose stderr: Git may include proxy credentials or remote diagnostics.
+        raise DomainError(
+            "GIT_OPERATION_FAILED", 503, "Git 操作失败，请核对网络与仓库权限", retryable=True
+        )
+    if len(result.stdout) > 16777216:
+        raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "Git 引用清单超过处理范围")
+    return result.stdout
+
+
+class GitHttpsSource:
+    contract_version = "source.v1"
+
+    def __init__(
+        self, root: Path, network, *, timeout=300, runner=command_runner, guard=lambda: None
+    ):
+        self.root, self.network, self.timeout, self.runner = root, network, timeout, runner
+        self.guard = guard
+
+    def environment(self, proxy, token=None, target=None):
+        settings = {
+            "core.hooksPath": "/dev/null",
+            "protocol.allow": "never",
+            "protocol.https.allow": "always",
+            "http.followRedirects": "false",
+            "http.sslVerify": "true",
+            "http.proxy": proxy or "",
+            "credential.helper": "",
+            "core.askPass": "",
+            "init.templateDir": "",
+        }
+        if token:
+            if not target or not REPOSITORY.fullmatch(target):
+                raise DomainError("DESTINATION_DENIED", 422, "Git 凭据目标无效")
+            basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+            settings[f"http.{target}.extraHeader"] = f"AUTHORIZATION: basic {basic}"
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "LANG": "C.UTF-8",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_ALLOW_PROTOCOL": "https",
+            "GIT_LFS_SKIP_SMUDGE": "1",
+            "GIT_CONFIG_COUNT": str(len(settings)),
+        }
+        for index, (key, value) in enumerate(settings.items()):
+            env[f"GIT_CONFIG_KEY_{index}"] = key
+            env[f"GIT_CONFIG_VALUE_{index}"] = value
+        return env
+
+    def run(self, args, *, cwd=None, token=None, target=None):
+        last = None
+        for egress in self.network.egresses():
+            self.guard()
+            try:
+                return self.runner(
+                    ["git", *args],
+                    cwd=cwd,
+                    env=self.environment(egress.proxy, token, target),
+                    timeout=self.timeout,
+                )
+            except DomainError as exc:
+                last = exc
+                if exc.code not in {"GIT_OPERATION_FAILED", "NETWORK_UNAVAILABLE"}:
+                    raise
+        raise last or DomainError("NETWORK_UNAVAILABLE", 503, "无可用 Git 出口", retryable=True)
+
+    @staticmethod
+    def parse_refs(text):
+        result = {}
+        for line in text.splitlines():
+            pieces = line.split()
+            if len(pieces) != 2:
+                raise DomainError("SOURCE_INVALID", 409, "Git 引用格式无效")
+            sha, name = pieces
+            if name.endswith("^{}"):
+                continue
+            if not SHA.fullmatch(sha) or not name.startswith(("refs/heads/", "refs/tags/")):
+                raise DomainError("SOURCE_INVALID", 409, "Git 引用格式无效")
+            if any(c.isspace() or c in ":~^?*[\\" or ord(c) < 32 for c in name):
+                raise DomainError("SOURCE_INVALID", 409, "Git 引用名称无效")
+            result[name] = sha
+        return result
+
+    def inspect_snapshot(self, directory, expected=None, *, cached=False):
+        if expected:
+            snapshot = {"refs": dict(expected["refs"]), "head": expected["head"]}
+        else:
+            refs = self.parse_refs(
+                self.run(
+                    [
+                        "for-each-ref",
+                        "--format=%(objectname) %(refname)",
+                        "refs/heads",
+                        "refs/tags",
+                    ],
+                    cwd=directory,
+                )
+            )
+            snapshot = {
+                "refs": refs,
+                "head": self.run(["symbolic-ref", "HEAD"], cwd=directory).strip(),
+            }
+        if not snapshot["refs"] or snapshot["head"] not in snapshot["refs"]:
+            raise DomainError("SOURCE_INVALID", 409, "来源锁没有有效的默认分支")
+        # Validate the persisted lock as well as newly discovered remote refs.
+        self.parse_refs("\n".join(f"{sha} {name}" for name, sha in snapshot["refs"].items()))
+        for sha in set(snapshot["refs"].values()):
+            self.run(["cat-file", "-e", sha], cwd=directory)
+        if cached:
+            # Prove the cached reachable object graph is intact, not just the tip object.
+            self.run(
+                ["fsck", "--full", "--no-reflogs", *set(snapshot["refs"].values())], cwd=directory
+            )
+        default_sha = snapshot["refs"][snapshot["head"]]
+        tree = self.run(["ls-tree", "-r", default_sha], cwd=directory)
+        if any(line.startswith("160000 ") for line in tree.splitlines()):
+            raise DomainError("CAPABILITY_MISSING", 409, "该来源包含子模块，需扩展来源锁后才能就绪")
+        attributes = [
+            line.split("\t", 1)[1]
+            for line in tree.splitlines()
+            if "\t" in line and line.split("\t", 1)[1].endswith(".gitattributes")
+        ]
+        for path in attributes:
+            content = self.run(["show", f"{default_sha}:{path}"], cwd=directory)
+            if re.search(r"filter\s*=\s*lfs", content):
+                raise DomainError(
+                    "CAPABILITY_MISSING", 409, "该来源包含 LFS，需核验对象导入后才能就绪"
+                )
+        return snapshot
+
+    def prepare(
+        self,
+        project_id,
+        operation_id,
+        lease_token,
+        upstream_url,
+        expected=None,
+        *,
+        recovery_target=None,
+        recovery_token=None,
+    ):
+        if not REPOSITORY.fullmatch(upstream_url) or urlsplit(upstream_url).username:
+            raise DomainError("DESTINATION_DENIED", 422, "仅支持批准的 GitHub HTTPS 源码")
+        if recovery_target and not REPOSITORY.fullmatch(recovery_target):
+            raise DomainError("DESTINATION_DENIED", 422, "恢复目标不在批准范围内")
+        for identity in (project_id, operation_id):
+            if not re.fullmatch(r"[0-9a-f-]{36}", identity):
+                raise DomainError("SOURCE_INVALID", 409, "工作区身份无效")
+        root = self.root.resolve()
+        parent = root / project_id / "mirrors"
+        if not parent.resolve().is_relative_to(root):
+            raise DomainError("SOURCE_CONFLICT", 409, "候选工作区超出允许目录")
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if expected:
+            # Reuse verified local objects first; the upstream may have rewritten history.
+            pattern = re.compile(rf"{re.escape(operation_id)}-([0-9]+)-[0-9]+\.git")
+            for candidate in sorted(parent.glob(f"{operation_id}-*.git"), reverse=True):
+                match = pattern.fullmatch(candidate.name)
+                if (
+                    not match
+                    or int(match[1]) >= lease_token
+                    or candidate.is_symlink()
+                    or not candidate.is_dir()
+                    or not candidate.resolve().is_relative_to(root)
+                ):
+                    continue
+                try:
+                    snapshot = self.inspect_snapshot(candidate, expected, cached=True)
+                    return candidate, snapshot, digest(snapshot)
+                except DomainError as exc:
+                    if exc.code not in {"GIT_OPERATION_FAILED", "NETWORK_UNAVAILABLE"}:
+                        raise
+        # If local cache is lost, recover the locked history from the bound destination.
+        remotes = []
+        if expected and recovery_target and recovery_token:
+            remotes.append((recovery_target, recovery_token))
+        remotes.append((upstream_url, None))
+        last_error, index = None, 0
+        for remote, remote_token in remotes:
+            for egress in self.network.egresses():
+                directory = parent / f"{operation_id}-{lease_token}-{index}.git"
+                index += 1
+                if directory.exists() or directory.is_symlink():
+                    raise DomainError("SOURCE_CONFLICT", 409, "候选工作目录已存在")
+                self.guard()
+                try:
+                    self.runner(
+                        ["git", "clone", "--bare", "--no-local", "--", remote, str(directory)],
+                        env=self.environment(
+                            egress.proxy, remote_token, remote if remote_token else None
+                        ),
+                        timeout=self.timeout,
+                    )
+                    snapshot = self.inspect_snapshot(directory, expected, cached=bool(expected))
+                    return directory, snapshot, digest(snapshot)
+                except DomainError as exc:
+                    if exc.code not in {"GIT_OPERATION_FAILED", "NETWORK_UNAVAILABLE"}:
+                        raise
+                    last_error = exc
+        raise last_error or DomainError(
+            "NETWORK_UNAVAILABLE", 503, "批准的来源均未能恢复锁定对象", retryable=True
+        )
+
+    def import_and_verify(self, directory, target, token, snapshot):
+        if not REPOSITORY.fullmatch(target):
+            raise DomainError("DESTINATION_DENIED", 422, "目标 Git 仓库无效")
+        existing = self.parse_refs(
+            self.run(["ls-remote", "--heads", "--tags", target], token=token, target=target)
+        )
+        expected = snapshot["refs"]
+        if any(name not in expected or expected[name] != sha for name, sha in existing.items()):
+            raise DomainError("SOURCE_CONFLICT", 409, "目标仓库已有不同历史，禁止强推或覆盖")
+        # A restricted installation token is held only by Git; no upstream scripts are executed.
+        refspecs = [f"{sha}:{name}" for name, sha in sorted(expected.items())]
+        if len(refspecs) > 20000:
+            raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "来源引用过多")
+        for start in range(0, len(refspecs), 100):
+            self.run(
+                ["push", "--porcelain", target, *refspecs[start : start + 100]],
+                cwd=directory,
+                token=token,
+                target=target,
+            )
+        actual = self.parse_refs(
+            self.run(["ls-remote", "--heads", "--tags", target], token=token, target=target)
+        )
+        if actual != expected:
+            raise DomainError("SOURCE_CONFLICT", 409, "远端引用与锁定来源不一致")
+        return actual

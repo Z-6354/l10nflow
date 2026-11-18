@@ -1,0 +1,275 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "enum": [
+        "translation",
+        "network",
+        "schedule",
+        "template"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "content": {
+      "additionalProperties": true,
+      "title": "Content",
+      "type": "object"
+    }
+  },
+  "required": [
+    "kind",
+    "schema_version",
+    "content"
+  ],
+  "title": "ConfigInput",
+  "type": "object",
+  "$defs": {
+    "TranslationConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "max_items": {
+          "default": 40,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_input_tokens": {
+          "default": 8192,
+          "maximum": 2000000,
+          "minimum": 128,
+          "title": "Max Input Tokens",
+          "type": "integer"
+        },
+        "max_output_tokens": {
+          "default": 8192,
+          "maximum": 2000000,
+          "minimum": 128,
+          "title": "Max Output Tokens",
+          "type": "integer"
+        },
+        "concurrency": {
+          "default": 2,
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Concurrency",
+          "type": "integer"
+        },
+        "quality_attempts": {
+          "default": 3,
+          "maximum": 3,
+          "minimum": 1,
+          "title": "Quality Attempts",
+          "type": "integer"
+        },
+        "locale": {
+          "const": "zh-CN",
+          "default": "zh-CN",
+          "title": "Locale",
+          "type": "string"
+        }
+      },
+      "title": "TranslationConfig",
+      "type": "object"
+    },
+    "NetworkConfig": {
+      "$defs": {
+        "NetworkRoute": {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "default": "proxy_required",
+              "enum": [
+                "proxy_required",
+                "direct"
+              ],
+              "title": "Mode",
+              "type": "string"
+            },
+            "profile_refs": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 20,
+              "title": "Profile Refs",
+              "type": "array"
+            }
+          },
+          "title": "NetworkRoute",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "github": {
+          "$ref": "#/$defs/NetworkRoute"
+        },
+        "models": {
+          "$ref": "#/$defs/NetworkRoute"
+        },
+        "build_deps": {
+          "$ref": "#/$defs/NetworkRoute"
+        }
+      },
+      "required": [
+        "github",
+        "models",
+        "build_deps"
+      ],
+      "title": "NetworkConfig",
+      "type": "object"
+    },
+    "ScheduleConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "discover_interval_seconds": {
+          "default": 900,
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Discover Interval Seconds",
+          "type": "integer"
+        },
+        "lease_seconds": {
+          "default": 120,
+          "maximum": 3600,
+          "minimum": 30,
+          "title": "Lease Seconds",
+          "type": "integer"
+        },
+        "heartbeat_seconds": {
+          "default": 30,
+          "maximum": 1200,
+          "minimum": 5,
+          "title": "Heartbeat Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "ScheduleConfig",
+      "type": "object"
+    },
+    "TemplateConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "const": "localization-readme",
+          "default": "localization-readme",
+          "title": "Id",
+          "type": "string"
+        },
+        "version": {
+          "const": "1.0.0",
+          "default": "1.0.0",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "title": "TemplateConfig",
+      "type": "object"
+    },
+    "NetworkRoute": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "proxy_required",
+          "enum": [
+            "proxy_required",
+            "direct"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "profile_refs": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Profile Refs",
+          "type": "array"
+        }
+      },
+      "title": "NetworkRoute",
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "translation"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "content": {
+            "$ref": "#/$defs/TranslationConfig"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "network"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "content": {
+            "$ref": "#/$defs/NetworkConfig"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "schedule"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "content": {
+            "$ref": "#/$defs/ScheduleConfig"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "template"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "content": {
+            "$ref": "#/$defs/TemplateConfig"
+          }
+        }
+      }
+    }
+  ]
+}

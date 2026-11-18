@@ -1,0 +1,139 @@
+import argparse
+import getpass
+import json
+import os
+import secrets
+import sqlite3
+from pathlib import Path
+
+import uvicorn
+from pydantic import SecretStr
+
+from l10n_platform.security.secrets import SecretVault
+from l10n_platform.settings import Settings
+from l10n_platform.storage.db import (
+    SCHEMA_VERSION,
+    check_schema,
+    make_engine,
+    migrate,
+    session_factory,
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="l10nflow")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init-db", help="Apply reviewed database migrations")
+    commands.add_parser("doctor", help="Check schema and local toolchain")
+    commands.add_parser(
+        "init-secrets", help="Create an independent 0600 master key; never overwrite"
+    )
+    commands.add_parser(
+        "init-signing-key", help="Create the Ed25519 release signing key; never overwrite"
+    )
+    worker = commands.add_parser("controller", help="Process durable repository operations")
+    worker.add_argument("--once", action="store_true")
+    translate = commands.add_parser("translate", help="Translate missing catalog units")
+    translate.add_argument("--project", required=True)
+    translate.add_argument("--pool", required=True)
+    translate.add_argument("--write", choices=["web", "windows", "android", "linux"])
+    translate.add_argument("--snapshot")
+    serve = commands.add_parser("serve", help="Serve API and compiled management UI")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--bootstrap", action="store_true", help="Generate a local setup proof")
+    backup = commands.add_parser("backup", help="Create an SQLite online backup")
+    backup.add_argument("destination", type=Path)
+    restore = commands.add_parser("restore", help="Validate and restore a backup to a new path")
+    restore.add_argument("source", type=Path)
+    restore.add_argument("destination", type=Path)
+    schedule = commands.add_parser("scheduler", help="Run unattended discovery ticks")
+    schedule.add_argument("--once", action="store_true")
+    args = parser.parse_args()
+    settings = Settings()
+    if args.command == "init-secrets":
+        SecretVault.initialize(settings.master_key_file)
+        print(f"Independent master key created: {settings.master_key_file}")
+        return
+    if args.command == "init-signing-key":
+        from l10n_platform.release.service import initialize_signing_key
+
+        initialize_signing_key(settings.signing_key_file)
+        print(f"Release signing key created: {settings.signing_key_file}")
+        return
+    if args.command == "translate":
+        from l10n_platform.application.translation_service import TranslationService
+
+        engine = make_engine(settings.database_url)
+        try:
+            check_schema(engine)
+            service = TranslationService(
+                session_factory(engine), SecretVault(settings.master_key_file), settings
+            )
+            result = service.translate(args.project, args.pool, snapshot_id=args.snapshot)
+            print(json.dumps(result, ensure_ascii=False))
+            if args.write and result["state"] in ("SUCCEEDED", "NO_CHANGE"):
+                print(
+                    json.dumps(
+                        service.write_files(
+                            args.project, args.write, snapshot_id=result["snapshot_id"]
+                        ),
+                        ensure_ascii=False,
+                    )
+                )
+        finally:
+            engine.dispose()
+        return
+    if args.command == "restore":
+        from l10n_platform.storage.db import restore_backup
+
+        restore_backup(args.source, args.destination)
+        print(f"Backup restored to {args.destination}")
+        return
+    if args.command == "scheduler":
+        from l10n_platform.workers.scheduler_main import scheduler
+
+        scheduler(settings, once=args.once)
+        return
+    if args.command == "controller":
+        from l10n_platform.workers.controller_main import controller
+
+        controller(settings, once=args.once)
+        return
+    if args.command == "serve":
+        if args.bootstrap:
+            token = secrets.token_urlsafe(32)
+            settings.bootstrap_token = SecretStr(token)
+            # Display only in the local operator terminal, never in HTTP logs or URLs.
+            print(f"One-time setup proof (valid 15 minutes): {token}")
+        from l10n_platform.main import create_app
+
+        uvicorn.run(create_app(settings), host=args.host, port=args.port, access_log=False)
+        return
+    engine = make_engine(settings.database_url)
+    try:
+        if args.command == "init-db":
+            migrate(engine)
+            print(f"Database migrated: {SCHEMA_VERSION}")
+        elif args.command == "doctor":
+            check_schema(engine)
+            print(f"Schema: {SCHEMA_VERSION}; SQLite: {sqlite3.sqlite_version}")
+            web_status = "built" if (settings.web_dist / "index.html").is_file() else "missing"
+            print(f"Web assets: {web_status}")
+            print(f"Secure cookies: {settings.secure_cookies}")
+            print(f"Operator: {getpass.getuser()}; mode: single controller")
+        elif args.command == "backup":
+            check_schema(engine)
+            args.destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # Exclusive creation prevents overwriting any existing backup.
+            fd = os.open(args.destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            with engine.connect() as source, sqlite3.connect(args.destination) as target:
+                source.connection.driver_connection.backup(target)
+            print(f"Backup created: {args.destination}")
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    main()
