@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from sqlalchemy import select
 
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
@@ -129,6 +130,44 @@ class ReleaseService:
             "content_type": CONTENT_TYPES.get(artifact.kind, "application/octet-stream"),
         }
 
+    @staticmethod
+    def _persist_manifest(
+        db,
+        *,
+        project_id,
+        platform,
+        arch,
+        channel,
+        sequence,
+        manifest_digest,
+        manifest_json,
+        expires_at,
+        created_at,
+    ):
+        existing = db.scalar(
+            select(ChannelManifest.id).where(
+                ChannelManifest.project_id == project_id,
+                ChannelManifest.platform == platform,
+                ChannelManifest.arch == arch,
+                ChannelManifest.channel == channel,
+                ChannelManifest.sequence == sequence,
+            )
+        )
+        if existing is None:
+            db.add(
+                ChannelManifest(
+                    project_id=project_id,
+                    platform=platform,
+                    arch=arch,
+                    channel=channel,
+                    sequence=sequence,
+                    manifest_digest=manifest_digest,
+                    manifest_json=manifest_json,
+                    expires_at=expires_at,
+                    created_at=created_at,
+                )
+            )
+
     def publish_channel(
         self,
         db,
@@ -187,18 +226,35 @@ class ReleaseService:
         }
         envelope = {"schema_version": 1, "signed": signed, "signatures": [self.sign(signed)]}
         manifest_digest = digest(envelope)
-        db.add(
-            ChannelManifest(
+        if head is not None:
+            # A database upgraded from a schema without manifest history may
+            # still have only the current head.  Persist it before overwriting
+            # so a still-valid manifest keeps protecting its artifacts.
+            old_signed = (head.manifest_json or {}).get("signed") or {}
+            old_expires = old_signed.get("expires_at")
+            self._persist_manifest(
+                db,
                 project_id=project_id,
                 platform=platform,
                 arch=arch,
                 channel=channel,
-                sequence=signed["sequence"],
-                manifest_digest=manifest_digest,
-                manifest_json=envelope,
-                expires_at=signed["expires_at"],
-                created_at=now,
+                sequence=head.sequence,
+                manifest_digest=head.manifest_digest,
+                manifest_json=head.manifest_json or {},
+                expires_at=old_expires if isinstance(old_expires, int) else 0,
+                created_at=head.updated_at,
             )
+        self._persist_manifest(
+            db,
+            project_id=project_id,
+            platform=platform,
+            arch=arch,
+            channel=channel,
+            sequence=signed["sequence"],
+            manifest_digest=manifest_digest,
+            manifest_json=envelope,
+            expires_at=signed["expires_at"],
+            created_at=now,
         )
         if head is None:
             db.add(

@@ -128,7 +128,7 @@ M0 仅保存网络用途引用和调度策略，不代表代理已连通或定�
 - 新增可选 JSON 结构化日志与请求日志（方法/路径/状态/耗时/跟踪编号，不含请求体与凭据）；健康检查不记录；未处理异常在中间件内生成 500 问题响应，仍写一条请求日志并保留 `X-Request-ID`。
 - 复核修复：uvicorn 显式关闭代理头，应用只在受信任直连 peer 后按可信链解析 XFF（整链必须合法且不超过 20 项，否则回退直连）；验证与消费使用同一文件句柄；晋升复用已验证 blob 不再复制；版本历史增加游标分页与“加载更多”，游标限制 ASCII/64 位范围并统一 422；`/metrics` 使用 bytes 比较并拒绝非法头；限流器按窗口清理并限制身份容量。
 - 制品清理修复：`--prune --apply` 在 SQLite 写事务内重查引用并删除，覆盖文件落地到 DB 提交的窗口；先以 `O_NOFOLLOW` 打开 `artifact_root`，再相对根句柄打开子目录，拒绝根或子目录符号链接；`ArtifactStore` 构造同样拒绝链接根；暂存文件只匹配本系统命名；负数保留小时被 CLI 拒绝，0 明确为立即处理。
-- 新增 `0015_retention`：`releases.published_at` 记录实际发布时间；`channel_manifests` 保存每次签发的渠道清单与到期时间，供保留策略保护未过期客户端缓存。
+- 新增 `0015_retention`：`releases.published_at` 记录实际发布时间；`channel_manifests` 保存每次签发的渠道清单与到期时间，供保留策略保护未过期客户端缓存。迁移会把升级前的 `channel_heads` 回填为历史清单；首次推进旧渠道时 `publish_channel` 也会在覆盖前补写旧 head，避免升级窗口丢失未过期签名。
 - 发行保留：发布成功后保留每个项目最新 N 个 `PUBLISHED` 版本（`L10NFLOW_RELEASE_RETENTION_COUNT`，默认 5），按 `published_at` 排序；超出的旧版本归档并删除制品与下载事件。当前或未过期渠道清单、在途构建、部署回执（含 `DEPLOYING`）、已开始下载和本次发布受保护。下载先写 `started` 事件再读字节，事件租约 1 小时。`0` 表示不限制。
 - 部署在切换 `current` 前先持久化 `DEPLOYING` 回执，失败路径更新同一行；制品在部署期间不会被保留策略删除。
 - T3 Code 提取桥接：内置 `adapters/extractor/extractor.v1.mjs`，读取 `apps/{web,desktop,mobile}/src/i18n/translations/en.json` 的哈希键目录，不从中文化补丁反推英文；请求的每个平台都必须被至少一个 catalog 覆盖，否则桥接退出 3，Python 侧与运行写回步骤也会明确阻断。

@@ -7,6 +7,7 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
     Artifact,
+    ChannelHead,
     ChannelManifest,
     DownloadEvent,
     Project,
@@ -927,6 +928,79 @@ def test_download_start_event_protects_against_retention(app, m3, client):
         assert db.get(Artifact, created[0][1]) is not None
         event = db.scalar(select(DownloadEvent).where(DownloadEvent.artifact_id == created[0][1]))
         assert event.outcome == "full"
+
+
+def test_publish_backfills_legacy_head_before_overwrite(app, m3):
+    project_id = m3["project_id"]
+    base = int(time.time()) - 100
+    created = []
+    for index in range(2):
+        with write_transaction(app.state.sessions) as db:
+            release = versioning.reserve(db, project_id)
+            release.state = "PUBLISHED"
+            release.source_sha = "2" * 40
+            release.published_at = base + index
+            artifact = app.state.artifact_store.put(
+                db,
+                project_id,
+                f"legacy-{index}".encode(),
+                "web_bundle",
+                visibility="public",
+                release_id=release.id,
+                stage="final",
+                candidate_sha="2" * 40,
+            )
+            created.append((release.version, release.id, artifact.id))
+    now = int(time.time())
+    legacy_manifest = {
+        "schema_version": 1,
+        "signed": {
+            "sequence": 1,
+            "expires_at": now + 3600,
+            "artifacts": [{"id": created[0][2]}],
+        },
+        "signatures": [],
+    }
+    with write_transaction(app.state.sessions) as db:
+        db.add(
+            ChannelHead(
+                project_id=project_id,
+                platform="web",
+                arch="x64",
+                channel="stable",
+                sequence=1,
+                manifest_digest="sha256:" + "0" * 64,
+                manifest_json=legacy_manifest,
+                row_version=1,
+                updated_at=now,
+            )
+        )
+        artifact = db.get(Artifact, created[1][2])
+        app.state.releases.publish_channel(
+            db,
+            project_id,
+            "web",
+            "x64",
+            "stable",
+            created[1][0],
+            [artifact],
+            {"pack_schema": 1},
+            1,
+        )
+    with app.state.sessions() as db:
+        legacy = db.scalar(
+            select(ChannelManifest).where(
+                ChannelManifest.project_id == project_id,
+                ChannelManifest.sequence == 1,
+            )
+        )
+        assert legacy is not None
+        assert legacy.manifest_digest == "sha256:" + "0" * 64
+    with write_transaction(app.state.sessions) as db:
+        assert retention.enforce(db, project_id, 1) == []
+    with app.state.sessions() as db:
+        assert db.get(Release, created[0][1]).state == "PUBLISHED"
+        assert db.get(Artifact, created[0][2]) is not None
 
 
 def test_retention_keeps_channel_referenced_release(app, m3):

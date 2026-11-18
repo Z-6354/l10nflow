@@ -1,5 +1,8 @@
 """Track publish time and keep unexpired channel manifests for retention."""
 
+import json
+import uuid
+
 import sqlalchemy as sa
 from alembic import op
 
@@ -41,6 +44,52 @@ def upgrade():
         "channel_manifests",
         ["project_id", "expires_at"],
     )
+    _backfill_heads(op.get_bind())
+
+
+def _backfill_heads(connection):
+    """Copy the pre-0015 current heads into manifest history.
+
+    Their signatures may still be valid for clients that cached them, so
+    retention must know about them before the first post-upgrade publish
+    overwrites the head.
+    """
+    rows = (
+        connection.execute(
+            sa.text(
+                "SELECT project_id, platform, arch, channel, sequence, "
+                "manifest_digest, manifest_json, updated_at FROM channel_heads"
+            )
+        )
+        .mappings()
+        .all()
+    )
+    for row in rows:
+        raw = row["manifest_json"]
+        manifest = json.loads(raw) if isinstance(raw, str) else raw
+        signed = (manifest or {}).get("signed") or {}
+        expires_at = signed.get("expires_at")
+        connection.execute(
+            sa.text(
+                "INSERT INTO channel_manifests "
+                "(id, project_id, platform, arch, channel, sequence, manifest_digest, "
+                "manifest_json, expires_at, created_at) "
+                "VALUES (:id, :project_id, :platform, :arch, :channel, :sequence, "
+                ":manifest_digest, :manifest_json, :expires_at, :created_at)"
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "project_id": row["project_id"],
+                "platform": row["platform"],
+                "arch": row["arch"],
+                "channel": row["channel"],
+                "sequence": row["sequence"],
+                "manifest_digest": row["manifest_digest"],
+                "manifest_json": raw if isinstance(raw, str) else json.dumps(raw),
+                "expires_at": expires_at if isinstance(expires_at, int) else 0,
+                "created_at": row["updated_at"],
+            },
+        )
 
 
 def downgrade():
