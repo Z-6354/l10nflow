@@ -118,7 +118,7 @@ class GithubClient:
         )
         if not isinstance(result.get("token"), str) or not result["token"]:
             raise DomainError("GITHUB_RESPONSE_INVALID", 502, "GitHub 未返回安装令牌")
-        return result["token"]
+        return result
 
     def preflight(self, user_token, app_token, installation_id, owner):
         user = self.json("GET", "/user", user_token)
@@ -176,14 +176,22 @@ class GithubClient:
         )
 
     def verify_repository(self, owner, name, repo_id, installation_id, app_token):
-        token = self.create_installation_token(installation_id, app_token, repo_id)
+        issued = self.create_installation_token(installation_id, app_token, repo_id)
+        token = issued["token"]
         repository = self.get_repository(owner, name, token)
+        # GitHub can report an all-false repository permissions object for an
+        # installation token even when the token is scoped to that repository
+        # and the installation has contents:write.  The issued token's
+        # permissions are the authoritative capability signal in that case.
+        can_push = bool(repository and repository.get("permissions", {}).get("push"))
+        if not can_push and (issued.get("permissions") or {}).get("contents") == "write":
+            can_push = True
         if (
             not repository
             or repository.get("id") != repo_id
             or not repository.get("private")
             or repository.get("full_name", "").casefold() != f"{owner}/{name}".casefold()
-            or not repository.get("permissions", {}).get("push")
+            or not can_push
         ):
             raise DomainError("CAPABILITY_MISSING", 409, "新仓库 ID、私有性或安装授权尚未核验通过")
         return token
