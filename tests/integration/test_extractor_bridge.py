@@ -46,6 +46,11 @@ def test_bridge_extracts_hashed_t3_catalogs(tmp_path):
     )
     write_catalog(
         tmp_path,
+        "apps/web/src/i18n/translations/en.json",
+        {"97665653aa9129ac": "Web hello"},
+    )
+    write_catalog(
+        tmp_path,
         "apps/mobile/src/i18n/translations/en.json",
         {"97665653aa9129ad": "Checking for a newer version…"},
     )
@@ -54,7 +59,7 @@ def test_bridge_extracts_hashed_t3_catalogs(tmp_path):
     assert result.returncode == 0, result.stderr
     parsed = ExtractorResult.model_validate_json(result.stdout)
     units = parsed.units
-    assert len(units) == 3
+    assert len(units) == 4
     by_source = {unit.source: unit for unit in units}
     desktop = by_source["T3 Code failed to start"]
     assert desktop.format == "icu"
@@ -66,6 +71,8 @@ def test_bridge_extracts_hashed_t3_catalogs(tmp_path):
     assert {item.platform for item in versioned.occurrences} == {"windows"}
     mobile = by_source["Checking for a newer version…"]
     assert mobile.occurrences[0].platform == "android"
+    web = by_source["Web hello"]
+    assert {item.platform for item in web.occurrences} == {"windows"}
 
 
 def test_bridge_blocks_missing_requested_platform(tmp_path):
@@ -110,4 +117,15 @@ def test_bridge_blocks_when_no_catalog_matches(tmp_path):
     )
     result = run_bridge(tmp_path, ["android"])
     assert result.returncode == 3
-    assert "no T3 Code catalogs" in result.stderr
+    assert "required catalog missing" in result.stderr
+
+
+def test_bridge_requires_web_and_desktop_for_windows(tmp_path):
+    write_catalog(
+        tmp_path,
+        "apps/web/src/i18n/translations/en.json",
+        {"97665653aa9129ac": "Web hello"},
+    )
+    result = run_bridge(tmp_path, ["windows"])
+    assert result.returncode == 3
+    assert "apps/desktop/src/i18n/translations/en.json" in result.stderr

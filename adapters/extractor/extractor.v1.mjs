@@ -48,6 +48,7 @@ const CATALOGS = [
 
 const HASHED_KEY = /^[0-9a-f]{8,64}$/;
 const units = [];
+const missingCatalogs = [];
 let skipped = 0;
 
 for (const catalog of CATALOGS) {
@@ -58,7 +59,10 @@ for (const catalog of CATALOGS) {
   try {
     parsed = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (error) {
-    if (error && error.code === "ENOENT") continue;
+    if (error && error.code === "ENOENT") {
+      missingCatalogs.push(`${catalog.file} (${selected.join(", ")})`);
+      continue;
+    }
     process.stderr.write(`extractor.v1: unreadable catalog ${catalog.file}\n`);
     process.exit(2);
   }
@@ -88,6 +92,12 @@ for (const catalog of CATALOGS) {
   }
 }
 
+if (missingCatalogs.length > 0) {
+  process.stderr.write(
+    `extractor.v1: required catalog missing: ${missingCatalogs.join("; ")}\n`,
+  );
+  process.exit(3);
+}
 if (skipped > 0) {
   process.stderr.write(`extractor.v1: skipped ${skipped} non-catalog entries\n`);
 }

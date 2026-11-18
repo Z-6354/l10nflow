@@ -415,3 +415,29 @@ def test_cached_translation_failing_current_rules_is_retranslated(app, m2):
         head = db.get(TranslationHead, (pid, unit_id_value, "zh-CN"))
         assert head.row_version == 2
         assert db.get(Translation, head.translation_id).text == "中文：<b>Hello</b>"
+
+
+def test_chat_transport_passes_provider_timeout_to_network():
+    from types import SimpleNamespace
+
+    import httpx
+
+    from l10n_platform.adapters.transports.base import ChatTransport
+
+    captured = {}
+
+    class Network:
+        def request(self, method, url, **kwargs):
+            captured["timeout"] = kwargs.get("timeout")
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": '{"translations":[]}'}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                },
+            )
+
+    provider = SimpleNamespace(endpoint="https://magpie.example", timeout_seconds=180)
+    model = SimpleNamespace(api_model_id="gpt-min", max_output_tokens=8, capabilities={})
+    ChatTransport(Network(), provider, model, 180, max_output=8).translate("key", "prompt")
+    assert captured["timeout"] == 180

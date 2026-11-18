@@ -342,3 +342,21 @@ def test_vault_purpose_binding_tampering_permissions_and_revocation(app):
     assert not vault.ready()
     with pytest.raises(FileExistsError):
         vault.initialize(app.state.settings.master_key_file)
+
+
+def test_network_client_uses_explicit_timeout():
+    seen = {}
+
+    def factory(**kwargs):
+        seen["timeout"] = kwargs["timeout"]
+        kwargs.pop("proxy")
+        return httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+            **kwargs,
+        )
+
+    client = NetworkClient(None, None, {}, client_factory=factory)
+    client.egresses = lambda: [Egress(None, 20, None)]
+    assert client.request("GET", "https://api.github.com/meta", timeout=120).status_code == 200
+    assert seen["timeout"].read == 120
+    assert seen["timeout"].connect == 10

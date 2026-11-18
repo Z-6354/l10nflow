@@ -6,6 +6,7 @@ The caller must pass the exact locked commit; mirror HEAD is never trusted.
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -145,6 +146,40 @@ def _filter():
     return apply
 
 
+def _scope_key(paths) -> str:
+    if not paths:
+        return ""
+    return hashlib.sha256("\n".join(paths).encode("utf-8")).hexdigest()[:12]
+
+
+def _existing_paths(mirror: Path, head: str, paths, *, timeout: int):
+    existing = []
+    for path in paths:
+        try:
+            result = subprocess.run(
+                [
+                    "git",
+                    "--git-dir",
+                    str(mirror),
+                    "ls-tree",
+                    "-r",
+                    "--name-only",
+                    head,
+                    "--",
+                    path,
+                ],
+                capture_output=True,
+                timeout=timeout,
+                env=_environment(),
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise DomainError("CAPABILITY_MISSING", 409, "本地源码镜像不可用") from None
+        if result.returncode == 0 and result.stdout.strip():
+            existing.append(path)
+    return tuple(existing)
+
+
 def _marker_ok(target: Path, marker: Path, head: str, paths=()) -> bool:
     if not target.is_dir() or target.is_symlink() or not marker.is_file():
         return False
@@ -171,15 +206,20 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120, p
         raise DomainError("SOURCE_INVALID", 409, "来源 HEAD 无效")
     sources.mkdir(parents=True, exist_ok=True, mode=0o700)
     _cleanup_stale(sources)
-    target = sources / head[:16]
-    marker = sources / f"{head[:16]}.json"
-    if _marker_ok(target, marker, head, paths):
+    scope = tuple(paths)
+    name = head[:16] + (f"-{_scope_key(scope)}" if scope else "")
+    target = sources / name
+    marker = sources / f"{name}.json"
+    if _marker_ok(target, marker, head, scope):
         return target
-    archive_path = sources / f".{head[:16]}-{uuid.uuid4().hex}.tar"
-    temporary = sources / f".{head[:16]}-{uuid.uuid4().hex}.tmp"
+    archive_path = sources / f".{name}-{uuid.uuid4().hex}.tar"
+    temporary = sources / f".{name}-{uuid.uuid4().hex}.tmp"
     temporary.mkdir(mode=0o700)
     try:
-        _archive(mirror, head, archive_path, timeout=timeout, paths=paths)
+        existing = _existing_paths(mirror, head, scope, timeout=timeout) if scope else ()
+        if scope and not existing:
+            raise DomainError("SOURCE_INVALID", 409, "配置的提取路径在来源中不存在")
+        _archive(mirror, head, archive_path, timeout=timeout, paths=existing)
         try:
             if archive_path.stat().st_size > MAX_ARCHIVE:
                 raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码归档超过提取范围")
@@ -189,8 +229,8 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120, p
             raise DomainError("SOURCE_INVALID", 409, "源码归档无法解包") from None
         if target.is_symlink():
             raise DomainError("SOURCE_CONFLICT", 409, "源码工作区包含不允许的链接")
-        marker_tmp = sources / f".{head[:16]}-{uuid.uuid4().hex}.json.tmp"
-        marker_tmp.write_text(json.dumps({"head": head, "paths": list(paths)}), encoding="utf-8")
+        marker_tmp = sources / f".{name}-{uuid.uuid4().hex}.json.tmp"
+        marker_tmp.write_text(json.dumps({"head": head, "paths": list(scope)}), encoding="utf-8")
         try:
             if target.exists():
                 # A crash between rename and marker installation leaves an unmarked copy.
@@ -207,7 +247,7 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120, p
             return target
         except OSError:
             marker_tmp.unlink(missing_ok=True)
-            if _marker_ok(target, marker, head, paths):
+            if _marker_ok(target, marker, head, scope):
                 return target
             raise DomainError("SOURCE_CONFLICT", 409, "源码工作区已被其他进程占用") from None
     finally:

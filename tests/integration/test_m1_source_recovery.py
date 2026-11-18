@@ -193,11 +193,24 @@ def test_materialize_scopes_archive_to_extraction_paths(tmp_path):
         repo / ".git",
         head,
         tmp_path / "sources",
-        paths=("apps/web/src/i18n/translations",),
+        paths=("apps/web/src/i18n/translations", "apps/mobile/src/i18n/translations"),
     )
     assert (source / "apps/web/src/i18n/translations/en.json").read_bytes() == catalog.read_bytes()
+    assert not (source / "apps/mobile").exists()
     assert not (source / "outside.txt").exists()
     assert not (source / "link").exists()
+    other = materialize(
+        repo / ".git",
+        head,
+        tmp_path / "sources",
+        paths=("outside.txt",),
+    )
+    assert other != source
+    assert (other / "outside.txt").exists()
+    assert (source / "apps/web/src/i18n/translations/en.json").exists()
+    with pytest.raises(DomainError) as error:
+        materialize(repo / ".git", head, tmp_path / "sources", paths=("missing/path",))
+    assert error.value.code == "SOURCE_INVALID"
 
 
 def test_inspect_snapshot_rejects_invalid_gitlink(tmp_path):
