@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     download_rate_limit_per_minute: int = Field(default=240, ge=0, le=100000)
     trust_proxy_headers: bool = False
     metrics_token: SecretStr | None = None
+    log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")
+    log_json: bool = False
 
     @field_validator("public_base_url")
     @classmethod

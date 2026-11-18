@@ -9,6 +9,7 @@ from pathlib import Path
 import uvicorn
 from pydantic import SecretStr
 
+from l10n_platform.observability import configure_logging
 from l10n_platform.security.secrets import SecretVault
 from l10n_platform.settings import Settings
 from l10n_platform.storage.db import (
@@ -57,6 +58,7 @@ def main():
     artifacts.add_argument("--older-than-hours", type=int, default=24)
     args = parser.parse_args()
     settings = Settings()
+    configure_logging(settings)
     if args.command == "init-secrets":
         SecretVault.initialize(settings.master_key_file)
         print(f"Independent master key created: {settings.master_key_file}")

@@ -47,6 +47,7 @@ from l10n_platform.templates.registry import TemplateRegistry
 from l10n_platform.translation.extractor import ExtractorBridge, MissingExtractor
 
 logger = logging.getLogger("l10nflow")
+request_logger = logging.getLogger("l10nflow.request")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -133,6 +134,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if request.url.path.startswith("/api/admin/"):
             response.headers["Cache-Control"] = "no-store"
+        if not request.url.path.startswith("/health/"):
+            started = getattr(request.state, "started", None)
+            duration = (time.perf_counter() - started) * 1000 if started else 0
+            safe_path = "".join(
+                char if 32 <= ord(char) < 127 else "?" for char in request.url.path
+            )[:512]
+            request_logger.info(
+                "request method=%s path=%s status=%s duration_ms=%.1f trace=%s",
+                request.method,
+                safe_path,
+                response.status_code,
+                duration,
+                request.state.request_id,
+            )
         return response
 
     def client_identity(request):
@@ -146,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         request.state.request_id = str(uuid4())
+        request.state.started = time.perf_counter()
         path = request.url.path
         bucket, limit = None, 0
         if path.startswith("/downloads/"):
