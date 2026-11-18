@@ -350,8 +350,10 @@ class RunService:
         def beat():
             while not stop.wait(interval):
                 try:
-                    now = int(time.time())
                     with write_transaction(self.sessions) as db:
+                        # Read the clock after acquiring the write lock; waiting for
+                        # the lock may cross the previous expiry point.
+                        now = int(time.time())
                         run = db.get(Run, run_id, populate_existing=True)
                         if (
                             run is None

@@ -521,3 +521,58 @@ def test_archive_generation_respects_write_limit(tmp_path, monkeypatch):
         source_workspace.materialize(mirror, head, sources)
     assert error.value.code == "SOURCE_LIMIT_EXCEEDED"
     assert not list(sources.glob("*.tar"))
+
+
+def test_translation_job_identity_includes_run(app, m2, tmp_path):
+    from l10n_platform.storage.models import TranslationJob
+    from l10n_platform.translation.executor import Outcome
+
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head, repo_id=777012)
+    response = start(m2["admin"], project_id, m2["pool"]["id"])
+    run_id = response.json()["data"]["id"]
+    service = app.state.translation_service
+    service.prepare(project_id, [unit("Settings", "nav", "settings")], "extractor-owner")
+    service.executor.run = lambda ctx, units, snapshot, guard=None: Outcome()
+    cli = service.translate(project_id, m2["pool"]["id"])
+    run = service.translate(project_id, m2["pool"]["id"], run_id=run_id)
+    assert cli["job_id"] and run["job_id"]
+    assert cli["job_id"] != run["job_id"]
+    with app.state.sessions() as db:
+        assert db.get(TranslationJob, cli["job_id"]).run_id is None
+        assert db.get(TranslationJob, run["job_id"]).run_id == run_id
+
+
+def test_heartbeat_reads_clock_after_lock_wait(app, m2, tmp_path):
+    import threading
+    import time
+
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head, repo_id=777013)
+    response = start(m2["admin"], project_id, m2["pool"]["id"])
+    run_id = response.json()["data"]["id"]
+    app.state.settings.run_lease_seconds = 3
+    claimed = app.state.runs.claim(1)
+    assert claimed and claimed[0][0] == run_id
+    token = claimed[0][1]
+    expiry = int(time.time()) + 2
+    with write_transaction(app.state.sessions) as db:
+        db.get(Run, run_id).lease_expires_at = expiry
+    ready, release = threading.Event(), threading.Event()
+
+    def hold():
+        with write_transaction(app.state.sessions):
+            ready.set()
+            release.wait(6)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert ready.wait(2)
+    with app.state.runs._lease(run_id, token):
+        time.sleep(3.2)
+        release.set()
+    holder.join(timeout=3)
+    with app.state.sessions() as db:
+        assert db.get(Run, run_id).lease_expires_at == expiry

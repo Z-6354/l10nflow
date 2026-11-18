@@ -159,6 +159,7 @@ class TranslationService:
         request_hash = digest(
             {
                 "project": project_id,
+                "run": run_id,
                 "locale": locale,
                 "pool": pool_id,
                 "revision": revision_number,
