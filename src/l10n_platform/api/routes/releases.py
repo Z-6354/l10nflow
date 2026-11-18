@@ -2,6 +2,7 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor
+from l10n_platform.api.pagination import apply_release_cursor, release_page
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.release import (
@@ -72,21 +73,18 @@ def list_releases(
     db: DB,
     actor: Actor,
     limit: int = Query(default=100, ge=1, le=500),
+    cursor: str | None = Query(default=None, max_length=64),
 ):
     if db.get(Project, project_id) is None:
         raise DomainError("NOT_FOUND", 404, "项目不存在")
-    return result(
-        request,
-        [
-            release_data(row)
-            for row in db.scalars(
-                select(Release)
-                .where(Release.project_id == project_id)
-                .order_by(Release.created_at.desc())
-                .limit(limit)
-            )
-        ],
+    query = apply_release_cursor(
+        select(Release).where(Release.project_id == project_id), Release, cursor
     )
+    rows = list(
+        db.scalars(query.order_by(Release.created_at.desc(), Release.id.desc()).limit(limit + 1))
+    )
+    page, next_cursor = release_page(rows, limit)
+    return result(request, [release_data(row) for row in page], next_cursor=next_cursor)
 
 
 @router.post(
@@ -240,12 +238,12 @@ def promote_artifact(
     )
     if existing is not None:
         return result(request, artifact_data(existing))
-    source = request.app.state.artifact_store.verify(artifact)
-    with source.open("rb") as handle:
-        promoted = request.app.state.artifact_store.put_stream(
+    with request.app.state.artifact_store.open_verified(artifact):
+        promoted = request.app.state.artifact_store.record(
             db,
             project_id,
-            handle,
+            artifact.sha256,
+            artifact.size,
             artifact.kind,
             visibility=body.visibility,
             release_id=artifact.release_id,

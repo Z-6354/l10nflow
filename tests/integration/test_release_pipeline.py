@@ -644,6 +644,11 @@ def test_promote_does_not_load_artifact_bytes(app, m3, monkeypatch):
         raise AssertionError("promote must not buffer the whole artifact")
 
     monkeypatch.setattr(app.state.artifact_store, "read", fail)
+
+    def fail_stream(*args, **kwargs):
+        raise AssertionError("promote must reuse the verified blob")
+
+    monkeypatch.setattr(app.state.artifact_store, "put_stream", fail_stream)
     promoted = admin.post(
         f"{PREFIX}/projects/{project_id}/artifacts/{artifact_id}/promote",
         json={"visibility": "public"},
@@ -666,3 +671,44 @@ def test_public_release_lists_are_capped(app, m3, client):
     assert listing.status_code == 200
     assert len(listing.json()["data"]) == 2
     assert client.get("/api/public/v1/projects/t3code/releases?limit=0").status_code == 422
+
+
+def test_release_pagination_reaches_all_versions(app, m3, client):
+    from urllib.parse import quote
+
+    for _ in range(3):
+        make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled = True
+        project.page_visibility = "public"
+    page = client.get("/api/public/v1/projects/t3code?limit=1")
+    assert page.status_code == 200
+    assert page.json()["meta"]["next_cursor"]
+
+    seen, cursor = [], None
+    for _ in range(10):
+        url = "/api/public/v1/projects/t3code/releases?limit=1"
+        if cursor:
+            url += f"&cursor={quote(cursor)}"
+        response = client.get(url)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        seen.extend(row["version"] for row in payload["data"])
+        cursor = payload["meta"].get("next_cursor")
+        if not cursor:
+            break
+    assert len(seen) == 3 and len(set(seen)) == 3
+
+    first = m3["admin"].get(f"{PREFIX}/projects/{m3['project_id']}/releases?limit=1")
+    assert first.status_code == 200
+    assert len(first.json()["data"]) == 1
+    cursor = first.json()["meta"]["next_cursor"]
+    assert cursor
+    second = m3["admin"].get(
+        f"{PREFIX}/projects/{m3['project_id']}/releases?limit=1&cursor={quote(cursor)}"
+    )
+    assert second.status_code == 200
+    assert len(second.json()["data"]) == 1
+    assert second.json()["data"][0]["version"] != first.json()["data"][0]["version"]
+    assert client.get("/api/public/v1/projects/t3code/releases?cursor=bad").status_code == 422

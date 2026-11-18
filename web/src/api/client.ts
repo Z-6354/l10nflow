@@ -123,7 +123,9 @@ export async function api<T>(
 ): Promise<T> {
   return (await apiPage<T>(path, options)).data;
 }
-export async function publicApi<T>(path: string): Promise<T> {
+export async function publicApiPage<T>(
+  path: string,
+): Promise<{ data: T; meta: Meta }> {
   const response = await fetch(`/api/public/v1${path}`, {
     credentials: "same-origin",
   });
@@ -135,7 +137,10 @@ export async function publicApi<T>(path: string): Promise<T> {
       payload.title ?? "内容不可用",
     );
   }
-  return payload.data as T;
+  return payload as { data: T; meta: Meta };
+}
+export async function publicApi<T>(path: string): Promise<T> {
+  return (await publicApiPage<T>(path)).data;
 }
 
 export function errorText(error: unknown): string {

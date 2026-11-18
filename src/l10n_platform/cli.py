@@ -145,7 +145,15 @@ def main():
             print(f"One-time setup proof (valid 15 minutes): {token}")
         from l10n_platform.main import create_app
 
-        uvicorn.run(create_app(settings), host=args.host, port=args.port, access_log=False)
+        # Proxy headers are parsed by the app only when explicitly enabled and the
+        # direct peer is in L10NFLOW_TRUSTED_PROXIES; uvicorn must not rewrite client.
+        uvicorn.run(
+            create_app(settings),
+            host=args.host,
+            port=args.port,
+            access_log=False,
+            proxy_headers=False,
+        )
         return
     engine = make_engine(settings.database_url)
     try:

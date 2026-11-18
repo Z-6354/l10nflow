@@ -8,9 +8,11 @@ import time
 
 
 class FixedWindowLimiter:
-    def __init__(self):
+    def __init__(self, max_entries: int = 50000):
         self._lock = threading.Lock()
         self._state: dict[tuple[str, str], tuple[int, int]] = {}
+        self._window: int | None = None
+        self.max_entries = max_entries
 
     def allow(self, bucket: str, identity: str, limit: int, now=None) -> tuple[bool, int]:
         if limit <= 0:
@@ -19,13 +21,18 @@ class FixedWindowLimiter:
         window = now // 60
         key = (bucket, identity)
         with self._lock:
-            if len(self._state) > 10000:
-                self._state = {
-                    existing: value for existing, value in self._state.items() if value[0] == window
-                }
+            if self._window != window:
+                self._state = {}
+                self._window = window
             start, count = self._state.get(key, (window, 0))
             if start != window:
                 count = 0
             count += 1
             self._state[key] = (window, count)
+            while len(self._state) > self.max_entries:
+                oldest = next(iter(self._state))
+                self._state.pop(oldest)
+                if oldest == key:
+                    # Keep the current identity even if it was the oldest entry.
+                    self._state[key] = (window, count)
         return count <= limit, max(0, (window + 1) * 60 - now)

@@ -22,9 +22,9 @@ def _safe_name(name: str) -> bool:
     )
 
 
-def extract_archive(source_path: Path, destination: Path):
+def extract_archive(source, destination: Path):
     try:
-        with zipfile.ZipFile(source_path) as archive:
+        with zipfile.ZipFile(source) as archive:
             infos = archive.infolist()
             if len(infos) > MAX_FILES:
                 raise DomainError("DEPLOY_INVALID", 409, "构建包文件数量超限")
@@ -75,7 +75,7 @@ class WebAtomicDeployer:
         current = target / "current"
         return os.readlink(current) if current.is_symlink() else None
 
-    def deploy(self, project_id: str, artifact, source_path: Path, entry: str = "index.html"):
+    def deploy(self, project_id: str, artifact, source, entry: str = "index.html"):
         if not _safe_name(entry):
             raise DomainError("CONFIG_INVALID", 422, "部署入口路径无效")
         target = (self.root / project_id).resolve()
@@ -87,7 +87,7 @@ class WebAtomicDeployer:
             temporary = versions / f".{artifact.sha256[:16]}.{uuid.uuid4().hex}.tmp"
             temporary.mkdir()
             try:
-                extract_archive(source_path, temporary)
+                extract_archive(source, temporary)
                 page = temporary / entry
                 if not page.is_file() or page.stat().st_size == 0:
                     raise DomainError("DEPLOY_INVALID", 409, "构建包缺少部署入口")

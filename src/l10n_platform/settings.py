@@ -1,3 +1,4 @@
+import ipaddress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -39,10 +40,24 @@ class Settings(BaseSettings):
     run_lease_seconds: int = Field(default=900, ge=120, le=3600)
     public_rate_limit_per_minute: int = Field(default=600, ge=0, le=100000)
     download_rate_limit_per_minute: int = Field(default=240, ge=0, le=100000)
+    rate_limit_max_identities: int = Field(default=50000, ge=100, le=1000000)
     trust_proxy_headers: bool = False
+    trusted_proxies: str = "127.0.0.1,::1"
     metrics_token: SecretStr | None = None
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")
     log_json: bool = False
+
+    def trusted_proxy_set(self) -> set[str]:
+        values = set()
+        for part in self.trusted_proxies.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                values.add(str(ipaddress.ip_address(part)))
+            except ValueError:
+                continue
+        return values
 
     @field_validator("public_base_url")
     @classmethod

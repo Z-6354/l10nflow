@@ -2,6 +2,8 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import or_, select
 
 from l10n_platform.api.dependencies import DB
+from l10n_platform.api.pagination import apply_release_cursor, release_page
+from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release.service import ReleaseService
 from l10n_platform.storage.models import Artifact, Project, Release, RepositoryBinding
@@ -50,6 +52,7 @@ def project(
     request: Request,
     db: DB,
     limit: int = Query(default=20, ge=1, le=100),
+    cursor: str | None = Query(default=None, max_length=64),
 ):
     row = public_project(db, slug)
     binding = db.scalar(
@@ -57,19 +60,21 @@ def project(
             RepositoryBinding.project_id == row.id, RepositoryBinding.role == "source"
         )
     )
-    releases = list(
-        db.scalars(
-            select(Release)
-            .where(
-                Release.project_id == row.id,
-                Release.state == "PUBLISHED",
-            )
-            .order_by(Release.created_at.desc())
-            .limit(limit)
-        )
+    query = apply_release_cursor(
+        select(Release).where(
+            Release.project_id == row.id,
+            Release.state == "PUBLISHED",
+        ),
+        Release,
+        cursor,
     )
-    return {
-        "data": {
+    rows = list(
+        db.scalars(query.order_by(Release.created_at.desc(), Release.id.desc()).limit(limit + 1))
+    )
+    releases, next_cursor = release_page(rows, limit)
+    return result(
+        request,
+        {
             "name": row.name,
             "slug": row.slug,
             "upstream_url": row.upstream_url,
@@ -77,8 +82,8 @@ def project(
             "localization_repo_url": binding.url if binding else None,
             "current_releases": [release_data(db, release, row) for release in releases],
         },
-        "meta": {"request_id": request.state.request_id},
-    }
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/projects/{slug}/releases")
@@ -87,23 +92,26 @@ def releases(
     request: Request,
     db: DB,
     limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = Query(default=None, max_length=64),
 ):
     row = public_project(db, slug)
-    rows = list(
-        db.scalars(
-            select(Release)
-            .where(
-                Release.project_id == row.id,
-                Release.state == "PUBLISHED",
-            )
-            .order_by(Release.created_at.desc())
-            .limit(limit)
-        )
+    query = apply_release_cursor(
+        select(Release).where(
+            Release.project_id == row.id,
+            Release.state == "PUBLISHED",
+        ),
+        Release,
+        cursor,
     )
-    return {
-        "data": [release_data(db, release, row) for release in rows],
-        "meta": {"request_id": request.state.request_id},
-    }
+    rows = list(
+        db.scalars(query.order_by(Release.created_at.desc(), Release.id.desc()).limit(limit + 1))
+    )
+    page, next_cursor = release_page(rows, limit)
+    return result(
+        request,
+        [release_data(db, release, row) for release in page],
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/projects/{slug}/releases/{version}")

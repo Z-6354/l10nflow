@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -107,7 +108,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         and len(settings.bootstrap_token.get_secret_value()) >= 24
         and time.monotonic() - started < settings.bootstrap_ttl_seconds
     )
-    app.state.limiter = FixedWindowLimiter()
+    app.state.limiter = FixedWindowLimiter(settings.rate_limit_max_identities)
+    app.state.trusted_proxies = settings.trusted_proxy_set()
 
     def problem(request, code, status, title, retryable=False):
         return JSONResponse(
@@ -151,12 +153,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     def client_identity(request):
-        if settings.trust_proxy_headers:
-            forwarded = request.headers.get("x-forwarded-for", "")
-            candidate = forwarded.split(",")[0].strip()
-            if candidate and len(candidate) <= 64 and all(32 < ord(c) < 127 for c in candidate):
-                return candidate
-        return request.client.host if request.client else "unknown"
+        direct = request.client.host if request.client else "unknown"
+        if not settings.trust_proxy_headers:
+            return direct
+        try:
+            direct_ip = str(ipaddress.ip_address(direct))
+        except ValueError:
+            return direct
+        trusted = app.state.trusted_proxies
+        if direct_ip not in trusted:
+            return direct
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if len(forwarded) > 1024:
+            return direct
+        chain = [part.strip() for part in forwarded.split(",") if part.strip()]
+        for candidate in reversed(chain[-20:]):
+            try:
+                address = str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+            if address in trusted:
+                continue
+            return address
+        return direct
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

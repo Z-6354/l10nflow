@@ -1,6 +1,7 @@
 import hashlib
 import io
 import os
+import re
 import shutil
 import time
 import uuid
@@ -116,14 +117,42 @@ class ArtifactStore:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+        return self.record(
+            db,
+            project_id,
+            hexdigest,
+            size,
+            kind,
+            visibility=visibility,
+            release_id=release_id,
+            stage=stage,
+            candidate_sha=candidate_sha,
+        )
+
+    def record(
+        self,
+        db,
+        project_id,
+        sha256,
+        size,
+        kind,
+        *,
+        visibility="private",
+        release_id=None,
+        stage="final",
+        candidate_sha=None,
+    ):
+        """Register an existing, already verified blob without copying it."""
+        if not re.fullmatch(r"[0-9a-f]{64}", sha256) or size < 0:
+            raise DomainError("ARTIFACT_INVALID", 422, "制品标识无效")
         row = Artifact(
             project_id=project_id,
             release_id=release_id,
             kind=kind,
             stage=stage,
-            sha256=hexdigest,
+            sha256=sha256,
             size=size,
-            storage_ref=f"sha256/{hexdigest}",
+            storage_ref=f"sha256/{sha256}",
             visibility=visibility,
             candidate_sha=candidate_sha,
             created_at=int(time.time()),
@@ -135,16 +164,32 @@ class ArtifactStore:
     def path_for(self, artifact):
         return self._path(artifact.sha256)
 
-    def verify(self, artifact) -> Path:
-        """Verify size and SHA256 by streaming the stored file."""
+    def open_verified(self, artifact):
+        """Open once, verify the full digest with bounded memory, then rewind."""
         path = self._path(artifact.sha256)
         try:
-            size, digest = _digest_file(path)
+            handle = path.open("rb")
         except OSError:
             raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
-        if size != artifact.size or digest != artifact.sha256:
-            raise DomainError("ARTIFACT_MISMATCH", 409, "制品摘要不一致")
-        return path
+        try:
+            digest = hashlib.sha256()
+            size = 0
+            while chunk := handle.read(CHUNK):
+                size += len(chunk)
+                digest.update(chunk)
+            if size != artifact.size or digest.hexdigest() != artifact.sha256:
+                raise DomainError("ARTIFACT_MISMATCH", 409, "制品摘要不一致")
+            handle.seek(0)
+            return handle
+        except BaseException:
+            handle.close()
+            raise
+
+    def verify(self, artifact) -> Path:
+        """Verify size and SHA256 by streaming the stored file."""
+        with self.open_verified(artifact):
+            pass
+        return self._path(artifact.sha256)
 
     def read(self, artifact):
         path = self.verify(artifact)

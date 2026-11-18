@@ -58,8 +58,8 @@ class DeployService:
                 raise DomainError("ARTIFACT_MISMATCH", 409, "部署制品不属于本次发行")
             release_id = release.id
         try:
-            path = self.store.verify(artifact)
-            result = self.deployer.deploy(project_id, artifact, path, entry)
+            with self.store.open_verified(artifact) as handle:
+                result = self.deployer.deploy(project_id, artifact, handle, entry)
         except DomainError as error:
             state = getattr(error, "deploy_state", None)
             if state is None:

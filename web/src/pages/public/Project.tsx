@@ -1,17 +1,24 @@
 import { useEffect, useState } from "react";
 import { ArrowUpRight, Download, Languages, ShieldCheck } from "lucide-react";
-import { errorText, publicApi } from "../../api/client";
-import type { PublicProject } from "../../api/client";
+import { errorText, publicApiPage } from "../../api/client";
+import type { PublicProject, PublicRelease } from "../../api/client";
 import { formatBytes, formatDate, kindLabels, shortSha } from "../../format";
 
 export function PublicProject({ slug }: { slug: string }) {
   const [project, setProject] = useState<PublicProject | null>(null);
+  const [older, setOlder] = useState<PublicRelease[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    publicApi<PublicProject>(`/projects/${encodeURIComponent(slug)}`)
-      .then((value) => {
-        if (active) setProject(value);
+    publicApiPage<PublicProject>(`/projects/${encodeURIComponent(slug)}`)
+      .then(({ data, meta }) => {
+        if (!active) return;
+        setProject(data);
+        setNextCursor(
+          typeof meta.next_cursor === "string" ? meta.next_cursor : null,
+        );
       })
       .catch((e) => {
         if (active) setError(errorText(e));
@@ -20,6 +27,26 @@ export function PublicProject({ slug }: { slug: string }) {
       active = false;
     };
   }, [slug]);
+
+  async function loadMore() {
+    if (!nextCursor) return;
+    setMoreBusy(true);
+    try {
+      const page = await publicApiPage<PublicRelease[]>(
+        `/projects/${encodeURIComponent(slug)}/releases?limit=50&cursor=${encodeURIComponent(nextCursor)}`,
+      );
+      setOlder((current) => [...current, ...page.data]);
+      setNextCursor(
+        typeof page.meta.next_cursor === "string"
+          ? page.meta.next_cursor
+          : null,
+      );
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setMoreBusy(false);
+    }
+  }
 
   if (error) {
     return (
@@ -46,7 +73,8 @@ export function PublicProject({ slug }: { slug: string }) {
       </main>
     );
   }
-  const [current, ...history] = project.current_releases;
+  const [current, ...recent] = project.current_releases;
+  const history = [...recent, ...older];
   return (
     <div className="public-shell">
       <header className="public-top">
@@ -122,7 +150,7 @@ export function PublicProject({ slug }: { slug: string }) {
             <p className="muted">项目尚未发布可用版本，请稍后再来。</p>
           </section>
         )}
-        {history.length > 0 && (
+        {(history.length > 0 || nextCursor) && (
           <section className="public-history">
             <h2>历史版本</h2>
             {history.map((release) => (
@@ -150,6 +178,15 @@ export function PublicProject({ slug }: { slug: string }) {
                 </div>
               </details>
             ))}
+            {nextCursor && (
+              <button
+                className="quiet"
+                disabled={moreBusy}
+                onClick={() => void loadMore()}
+              >
+                {moreBusy ? "正在读取…" : "加载更多历史版本"}
+              </button>
+            )}
           </section>
         )}
         <footer className="public-footer">

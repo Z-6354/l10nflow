@@ -482,3 +482,25 @@ def test_health_check_io_error_rolls_back_and_keeps_real_pointers(app, m3, monke
     with app.state.sessions() as db:
         failed = db.scalar(select(Deployment).where(Deployment.state == "DEPLOY_FAILED"))
         assert failed.previous_ref == old_current and failed.current_ref == old_current
+
+
+def test_deploy_consumes_the_verified_handle(app, m3, monkeypatch):
+    release_id, version = make_release(app, m3["project_id"])
+    with write_transaction(app.state.sessions) as db:
+        artifact = app.state.artifact_store.put(
+            db,
+            m3["project_id"],
+            bundle("handle"),
+            "web_bundle",
+            release_id=release_id,
+            stage="final",
+        )
+        artifact_id = artifact.id
+
+    def fail(*args, **kwargs):
+        raise AssertionError("deploy must consume the verified handle")
+
+    monkeypatch.setattr(app.state.artifact_store, "verify", fail)
+    monkeypatch.setattr(app.state.artifact_store, "path_for", fail)
+    row = app.state.deploy_service.deploy(m3["project_id"], version, artifact_id)
+    assert row.state == "DEPLOYED"

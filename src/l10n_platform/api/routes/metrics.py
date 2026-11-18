@@ -54,7 +54,14 @@ def metrics(request: Request):
     token = settings.metrics_token
     if token is not None:
         supplied = request.headers.get("authorization", "")
-        if not secrets.compare_digest(supplied, f"Bearer {token.get_secret_value()}"):
+        try:
+            valid = secrets.compare_digest(
+                supplied.encode(),
+                f"Bearer {token.get_secret_value()}".encode(),
+            )
+        except (UnicodeEncodeError, TypeError):
+            valid = False
+        if not valid:
             raise DomainError("UNAUTHORIZED", 401, "需要指标访问令牌")
     lines = [
         "# HELP l10nflow_schema_info Current database schema revision.",

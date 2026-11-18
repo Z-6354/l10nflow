@@ -1,4 +1,3 @@
-import hashlib
 import re
 import time
 
@@ -47,28 +46,6 @@ def parse_range(header, size):
     return start, min(end, size - 1)
 
 
-def open_verified(store, artifact):
-    """Open the object once, verify its full digest with bounded memory, then rewind."""
-    try:
-        handle = store.path_for(artifact).open("rb")
-    except OSError:
-        raise DomainError("ARTIFACT_MISMATCH", 409, "制品文件缺失") from None
-    try:
-        digest, size = hashlib.sha256(), 0
-        while True:
-            chunk = handle.read(BLOCK)
-            if not chunk:
-                break
-            digest.update(chunk)
-            size += len(chunk)
-        if size != artifact.size or digest.hexdigest() != artifact.sha256:
-            raise DomainError("ARTIFACT_MISMATCH", 409, "制品摘要不一致")
-        return handle, size
-    except BaseException:
-        handle.close()
-        raise
-
-
 def stream(handle, start, length):
     try:
         handle.seek(start)
@@ -98,7 +75,8 @@ def download(artifact_id: str, filename: str, request: Request):
         locked = set((release.release_lock or {}).get("artifact_ids") or [])
         if locked and artifact.id not in locked and artifact.kind != "update_feed":
             raise DomainError("NOT_FOUND", 404, "制品不存在")
-    handle, size = open_verified(store, artifact)
+    handle = store.open_verified(artifact)
+    size = artifact.size
     try:
         etag = f'"{artifact.sha256}"'
         if request.headers.get("if-none-match") == etag:
