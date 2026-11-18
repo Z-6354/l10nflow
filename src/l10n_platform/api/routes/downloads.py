@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.storage.models import Artifact, DownloadEvent
+from l10n_platform.storage.models import Artifact, DownloadEvent, Release
 from l10n_platform.storage.transactions import write_transaction
 
 router = APIRouter(tags=["downloads"])
@@ -90,7 +90,10 @@ def download(artifact_id: str, filename: str, request: Request):
     store = request.app.state.artifact_store
     with sessions() as db:
         artifact = db.get(Artifact, artifact_id)
-        if artifact is None or artifact.visibility != "public":
+        if artifact is None or artifact.visibility != "public" or artifact.release_id is None:
+            raise DomainError("NOT_FOUND", 404, "制品不存在")
+        release = db.get(Release, artifact.release_id)
+        if release is None or release.state != "PUBLISHED":
             raise DomainError("NOT_FOUND", 404, "制品不存在")
     handle, size = open_verified(store, artifact)
     try:

@@ -148,14 +148,18 @@ class ReleaseService:
         if not isinstance(compatibility, dict) or set(compatibility) - COMPATIBILITY_KEYS:
             raise DomainError("CONFIG_INVALID", 422, "兼容性字段无效")
         entries = []
+        selected = set((release.release_lock or {}).get("artifact_ids") or [])
         for artifact in artifacts:
             if (
                 artifact.project_id != project_id
                 or artifact.stage != "final"
                 or artifact.visibility != "public"
-                or (artifact.release_id not in (None, release.id))
+                or artifact.release_id != release.id
             ):
                 raise DomainError("ARTIFACT_MISMATCH", 409, "制品不属于本次发行")
+            # Published releases freeze the selected set; generated feeds are derived later.
+            if selected and artifact.id not in selected and artifact.kind != "update_feed":
+                raise DomainError("ARTIFACT_MISMATCH", 409, "制品未被发行版本选中")
             entries.append(self._artifact_entry(artifact, platform))
         head = db.get(ChannelHead, (project_id, platform, arch, channel))
         current = head.sequence if head else 0

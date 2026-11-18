@@ -153,6 +153,7 @@ class BuildService:
                     visibility="private",
                     release_id=job["release_id"],
                     stage="unsigned",
+                    candidate_sha=job["candidate_sha"],
                 )
                 stored.append(
                     {

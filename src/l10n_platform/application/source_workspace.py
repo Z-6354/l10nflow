@@ -2,6 +2,7 @@
 
 Extraction runs against a read-only working copy, never against the mirror itself.
 The copy is addressed by commit SHA, so a rerun of the same run step reuses it.
+The caller must pass the exact locked commit; mirror HEAD is never trusted.
 """
 
 import json
@@ -10,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import time
 import uuid
 from pathlib import Path
 
@@ -20,6 +22,7 @@ MIRROR_NAME = re.compile(r"^[0-9a-f-]{36}-\d+-\d+\.git$")
 IDENTITY = re.compile(r"^[0-9a-f-]{36}$")
 MAX_FILES = 200_000
 MAX_BYTES = 2 * 1024 * 1024 * 1024
+MAX_ARCHIVE = MAX_BYTES + 64 * 1024 * 1024
 
 
 def _environment():
@@ -64,9 +67,9 @@ def _contains(mirror: Path, sha: str) -> bool:
     return result.returncode == 0
 
 
-def find_mirror(root: Path, project_id: str, heads: set[str]) -> tuple[Path, str]:
-    """Return the newest mirror whose HEAD is one of the locked source commits."""
-    if not IDENTITY.fullmatch(project_id) or not heads or any(not SHA.fullmatch(h) for h in heads):
+def find_mirror(root: Path, project_id: str, head: str) -> Path:
+    """Return the newest mirror that actually contains the locked commit."""
+    if not IDENTITY.fullmatch(project_id) or not SHA.fullmatch(head):
         raise DomainError("SOURCE_INVALID", 409, "来源锁缺少有效的默认分支提交")
     base = root.resolve()
     parent = (base / project_id / "mirrors").resolve()
@@ -82,25 +85,19 @@ def find_mirror(root: Path, project_id: str, heads: set[str]) -> tuple[Path, str
     ]
     candidates.sort(key=lambda row: row.stat().st_mtime, reverse=True)
     for mirror in candidates:
-        if not any(_contains(mirror, head) for head in heads):
-            continue
-        try:
-            head = (
-                _git(["--git-dir", str(mirror), "rev-parse", "HEAD"], timeout=30).decode().strip()
-            )
-        except DomainError:
-            continue
-        if head in heads:
-            return mirror, head
+        if _contains(mirror, head):
+            return mirror
     raise DomainError("CAPABILITY_MISSING", 409, "本地源码镜像不可用")
 
 
-def _validate(archive: tarfile.TarFile):
-    total = 0
-    members = archive.getmembers()
-    if len(members) > MAX_FILES:
-        raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码文件数量超过提取范围")
-    for member in members:
+def _filter():
+    total, count = 0, 0
+
+    def apply(member, path):
+        nonlocal total, count
+        count += 1
+        if count > MAX_FILES:
+            raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码文件数量超过提取范围")
         name = member.name
         parts = Path(name).parts
         if (
@@ -118,6 +115,29 @@ def _validate(archive: tarfile.TarFile):
             total += member.size
             if total > MAX_BYTES:
                 raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码解包大小超过提取范围")
+        return tarfile.data_filter(member, path)
+
+    return apply
+
+
+def _marker_ok(target: Path, marker: Path, head: str) -> bool:
+    if not target.is_dir() or target.is_symlink() or not marker.is_file():
+        return False
+    try:
+        recorded = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return recorded.get("head") == head
+
+
+def _cleanup_stale(sources: Path):
+    now = time.time()
+    for row in sources.glob(".incomplete-*"):
+        try:
+            if row.is_dir() and not row.is_symlink() and now - row.stat().st_mtime > 3600:
+                shutil.rmtree(row, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120) -> Path:
@@ -125,53 +145,49 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120) -
     if not SHA.fullmatch(head):
         raise DomainError("SOURCE_INVALID", 409, "来源 HEAD 无效")
     sources.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _cleanup_stale(sources)
     target = sources / head[:16]
     marker = sources / f"{head[:16]}.json"
-    if target.is_dir() and marker.is_file():
-        try:
-            recorded = json.loads(marker.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            recorded = {}
-        if recorded.get("head") == head:
-            return target
+    if _marker_ok(target, marker, head):
+        return target
     archive_path = sources / f".{head[:16]}-{uuid.uuid4().hex}.tar"
     temporary = sources / f".{head[:16]}-{uuid.uuid4().hex}.tmp"
     temporary.mkdir(mode=0o700)
     try:
         _git(
-            [
-                "--git-dir",
-                str(mirror),
-                "archive",
-                "--format=tar",
-                "-o",
-                str(archive_path),
-                head,
-            ],
+            ["--git-dir", str(mirror), "archive", "--format=tar", "-o", str(archive_path), head],
             timeout=timeout,
         )
         try:
+            if archive_path.stat().st_size > MAX_ARCHIVE:
+                raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码归档超过提取范围")
             with tarfile.open(archive_path, mode="r:") as archive:
-                _validate(archive)
-                archive.extractall(temporary, filter="data")
+                archive.extractall(temporary, filter=_filter())
         except (tarfile.TarError, OSError):
             raise DomainError("SOURCE_INVALID", 409, "源码归档无法解包") from None
+        if target.is_symlink():
+            raise DomainError("SOURCE_CONFLICT", 409, "源码工作区包含不允许的链接")
         marker_tmp = sources / f".{head[:16]}-{uuid.uuid4().hex}.json.tmp"
         marker_tmp.write_text(json.dumps({"head": head}), encoding="utf-8")
         try:
-            os.replace(temporary, target)
+            if target.exists():
+                # A crash between rename and marker installation leaves an unmarked copy.
+                trash = sources / f".incomplete-{uuid.uuid4().hex}"
+                os.replace(target, trash)
+                try:
+                    os.replace(temporary, target)
+                    os.replace(marker_tmp, marker)
+                finally:
+                    shutil.rmtree(trash, ignore_errors=True)
+            else:
+                os.replace(temporary, target)
+                os.replace(marker_tmp, marker)
+            return target
         except OSError:
             marker_tmp.unlink(missing_ok=True)
-            if target.is_dir() and marker.is_file():
-                try:
-                    recorded = json.loads(marker.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    recorded = {}
-                if recorded.get("head") == head:
-                    return target
+            if _marker_ok(target, marker, head):
+                return target
             raise DomainError("SOURCE_CONFLICT", 409, "源码工作区已被其他进程占用") from None
-        os.replace(marker_tmp, marker)
-        return target
     finally:
         archive_path.unlink(missing_ok=True)
         if temporary.exists():

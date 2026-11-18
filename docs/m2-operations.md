@@ -46,7 +46,7 @@
 
 ## 运行编排
 
-管理端项目详情页可以登记“提取 → 翻译 → 写回”运行；执行由独立 `l10nflow runner` 进程完成，不需要手工运行 `translate`。运行会从已锁定提交的本地镜像生成新的 catalog snapshot，再调用同一翻译服务，并按项目平台写回 `workspace_root/<project>/generated`。缺提取桥接时进入 `CONFIG_BLOCKED`，等待资源时进入 `WAITING_RESOURCE`，修复后按间隔自动继续；质量阻断需要重新登记运行。详见 [基础运维](operations.md)。
+管理端项目详情页可以登记“提取 → 翻译 → 写回”运行；执行由独立 `l10nflow runner` 进程完成，不需要手工运行 `translate`。运行在登记时固定默认分支提交，从包含该提交的本地镜像生成新的 catalog snapshot，再调用同一翻译服务，并按项目平台写回 `workspace_root/<project>/generated/<platform>`。缺提取桥接时进入 `CONFIG_BLOCKED`，等待资源时进入 `WAITING_RESOURCE`，修复后按间隔自动继续；质量阻断需要重新登记运行。详见 [基础运维](operations.md)。
 
 ## 当前限制与未验证边界
 

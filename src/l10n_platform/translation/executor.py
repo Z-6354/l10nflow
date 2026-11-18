@@ -175,9 +175,11 @@ class Executor:
                 for unit_id in unit_ids
             }
 
-    def _persist(self, ctx, accepted, candidate, expected):
+    def _persist(self, ctx, accepted, candidate, expected, guard=None):
         persisted, conflicts = {}, []
         with write_transaction(self.sessions) as db:
+            if guard is not None:
+                guard(db)
             for unit_id, text in accepted.items():
                 try:
                     with db.begin_nested():
@@ -210,14 +212,14 @@ class Executor:
             )
         return set(reused)
 
-    def _process_batch(self, ctx, batch_units, snapshot_for_provider, expected):
+    def _process_batch(self, ctx, batch_units, snapshot_for_provider, expected, guard=None):
         accepted, rejected, candidate = self._call_batch(ctx, batch_units, snapshot_for_provider)
         persisted, conflicts = {}, []
         if accepted:
-            persisted, conflicts = self._persist(ctx, accepted, candidate, expected)
+            persisted, conflicts = self._persist(ctx, accepted, candidate, expected, guard)
         return persisted, rejected, conflicts
 
-    def run(self, ctx, units, snapshot_for_provider):
+    def run(self, ctx, units, snapshot_for_provider, guard=None):
         pending = {unit.id: unit for unit in units}
         outcome = Outcome()
         for round_index in range(1, ctx.quality_attempts + 1):
@@ -251,7 +253,13 @@ class Executor:
             if workers == 1:
                 for batch_units, batch_expected in work:
                     results.append(
-                        self._process_batch(ctx, batch_units, snapshot_for_provider, batch_expected)
+                        self._process_batch(
+                            ctx,
+                            batch_units,
+                            snapshot_for_provider,
+                            batch_expected,
+                            guard,
+                        )
                     )
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -262,6 +270,7 @@ class Executor:
                             batch_units,
                             snapshot_for_provider,
                             batch_expected,
+                            guard,
                         )
                         for batch_units, batch_expected in work
                     ]

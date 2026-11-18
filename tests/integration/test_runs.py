@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -8,7 +9,14 @@ from sqlalchemy import func, select
 from l10n_platform.application import source_workspace
 from l10n_platform.domain.catalog import ExtractedUnit, OccurrenceInput
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.storage.models import RepositoryBinding, Run, Translation, new_id
+from l10n_platform.storage.models import (
+    CatalogSnapshot,
+    Project,
+    RepositoryBinding,
+    Run,
+    Translation,
+    new_id,
+)
 from l10n_platform.storage.transactions import write_transaction
 
 PREFIX = "/api/admin/v1"
@@ -87,6 +95,8 @@ def bind(app, project_id, head, repo_id=777001):
                 url="https://github.com/test-owner/t3code-localization",
                 verified_refs={"refs/heads/main": head},
                 source_digest="sha256:" + "a" * 64,
+                head_ref="refs/heads/main",
+                head_sha=head,
             )
         )
 
@@ -133,7 +143,7 @@ def test_run_extracts_translates_and_writes(app, m2, tmp_path):
     root, platforms, _ = extractor.calls[0]
     assert (root / "README.md").read_text(encoding="utf-8") == "locked source\n"
     assert platforms == ["web"]
-    generated = app.state.settings.workspace_root / project_id / "generated"
+    generated = app.state.settings.workspace_root / project_id / "generated" / "web"
     assert (generated / "locales" / "zh-CN.json").is_file()
     with app.state.sessions() as db:
         assert db.scalar(select(func.count()).select_from(Translation)) == 2
@@ -192,8 +202,8 @@ def test_source_workspace_materializes_and_reuses(tmp_path):
         check=True,
         capture_output=True,
     )
-    found, resolved = source_workspace.find_mirror(root, project_id, {head})
-    assert found == mirror and resolved == head
+    found = source_workspace.find_mirror(root, project_id, head)
+    assert found == mirror
     first = source_workspace.materialize(mirror, head, root / project_id / "sources")
     assert (first / "README.md").read_text(encoding="utf-8") == "locked source\n"
     second = source_workspace.materialize(mirror, head, root / project_id / "sources")
@@ -252,3 +262,187 @@ def test_cancelled_run_ignores_late_worker(app, m2, tmp_path):
     assert data["state"] == "CANCELLED"
     with app.state.sessions() as db:
         assert db.scalar(select(func.count()).select_from(Translation)) == 0
+
+
+def test_extract_uses_locked_head_not_mirror_head(app, m2, tmp_path):
+    project_id = m2["project_id"]
+    source = tmp_path / "upstream-locked"
+    source.mkdir()
+    git("init", "-b", "main", cwd=source)
+    (source / "README.md").write_text("locked A\n", encoding="utf-8")
+    git("add", ".", cwd=source)
+    git("commit", "-m", "A", cwd=source)
+    locked = git("rev-parse", "HEAD", cwd=source)
+    mirror_a = app.state.settings.workspace_root / project_id / "mirrors" / f"{new_id()}-1-0.git"
+    mirror_a.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "clone", "--bare", str(source), str(mirror_a)],
+        env=git_environment(),
+        check=True,
+        capture_output=True,
+    )
+    (source / "README.md").write_text("newer B\n", encoding="utf-8")
+    git("add", ".", cwd=source)
+    git("commit", "-m", "B", cwd=source)
+    mirror_b = app.state.settings.workspace_root / project_id / "mirrors" / f"{new_id()}-1-0.git"
+    subprocess.run(
+        ["git", "clone", "--bare", str(source), str(mirror_b)],
+        env=git_environment(),
+        check=True,
+        capture_output=True,
+    )
+    bind(app, project_id, locked, repo_id=777006)
+    extractor = FixtureExtractor([unit("Settings", "nav", "settings")])
+    app.state.runs.extractor = extractor
+    response = start(m2["admin"], project_id, m2["pool"]["id"])
+    run_id = response.json()["data"]["id"]
+    assert app.state.runs.tick() == 1
+    data = get(m2["admin"], run_id)
+    assert data["state"] == "SUCCEEDED", data
+    root, _, _ = extractor.calls[0]
+    assert (root / "README.md").read_text(encoding="utf-8") == "locked A\n"
+    assert data["steps"][0]["result"]["source_head"] == locked
+
+
+def test_materialize_recovers_from_incomplete_target(tmp_path):
+    project_id = new_id()
+    root = tmp_path / "workspace"
+    source = tmp_path / "repo"
+    source.mkdir()
+    git("init", "-b", "main", cwd=source)
+    (source / "README.md").write_text("locked source\n", encoding="utf-8")
+    git("add", ".", cwd=source)
+    git("commit", "-m", "initial", cwd=source)
+    head = git("rev-parse", "HEAD", cwd=source)
+    mirror = root / project_id / "mirrors" / f"{new_id()}-1-0.git"
+    mirror.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "clone", "--bare", str(source), str(mirror)],
+        env=git_environment(),
+        check=True,
+        capture_output=True,
+    )
+    sources = root / project_id / "sources"
+    target = sources / head[:16]
+    target.mkdir(parents=True)
+    (target / "junk.txt").write_text("incomplete", encoding="utf-8")
+    result = source_workspace.materialize(mirror, head, sources)
+    assert result == target
+    assert (target / "README.md").read_text(encoding="utf-8") == "locked source\n"
+    assert not (target / "junk.txt").exists()
+
+
+def test_write_keeps_each_platform_separate(app, m2, tmp_path):
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head, repo_id=777007)
+    with write_transaction(app.state.sessions) as db:
+        db.get(Project, project_id).platforms = ["web", "windows"]
+    app.state.runs.extractor = FixtureExtractor(
+        [
+            ExtractedUnit(
+                source="Settings",
+                context="nav",
+                format="plain",
+                occurrences=[
+                    OccurrenceInput(
+                        platform="web",
+                        path="src/locales/en.json",
+                        runtime_key="settings",
+                    ),
+                    OccurrenceInput(
+                        platform="windows",
+                        path="src/locales/en.json",
+                        runtime_key="settings",
+                    ),
+                ],
+            )
+        ]
+    )
+    response = start(m2["admin"], project_id, m2["pool"]["id"])
+    run_id = response.json()["data"]["id"]
+    assert app.state.runs.tick() == 1
+    data = get(m2["admin"], run_id)
+    assert data["state"] == "SUCCEEDED", data
+    assert set(data["steps"][2]["result"]["files"]) == {"web", "windows"}
+    root = app.state.settings.workspace_root / project_id / "generated"
+    assert json.loads((root / "web/locales/zh-CN.json").read_text()) == {
+        "settings": "中文：Settings"
+    }
+    assert json.loads((root / "windows/locales/zh-CN.json").read_text()) == {
+        "settings": "中文：Settings"
+    }
+
+
+class SlowExtractor(FixtureExtractor):
+    def __init__(self, units, delay):
+        super().__init__(units)
+        self.delay = delay
+
+    def extract(self, source_root, source_digest_value, platforms, adapter_revision="t3code-1.0.0"):
+        import time
+
+        time.sleep(self.delay)
+        return super().extract(source_root, source_digest_value, platforms, adapter_revision)
+
+
+def test_long_step_renews_lease(app, m2, tmp_path):
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head, repo_id=777008)
+    app.state.settings.run_lease_seconds = 3
+    app.state.runs.extractor = SlowExtractor([unit("Settings", "nav", "settings")], 4)
+    response = start(m2["admin"], project_id, m2["pool"]["id"])
+    run_id = response.json()["data"]["id"]
+    assert app.state.runs.tick() == 1
+    data = get(m2["admin"], run_id)
+    assert data["state"] == "SUCCEEDED", data
+
+
+def test_cancel_during_extract_prevents_snapshot(app, m2, tmp_path):
+    import threading
+    import time
+
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head, repo_id=777009)
+    app.state.runs.extractor = SlowExtractor([unit("Settings", "nav", "settings")], 2)
+    response = start(m2["admin"], project_id, m2["pool"]["id"])
+    run_id = response.json()["data"]["id"]
+    worker = threading.Thread(target=app.state.runs.tick)
+    worker.start()
+    time.sleep(0.5)
+    app.state.runs.cancel(run_id, "admin")
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    data = get(m2["admin"], run_id)
+    assert data["state"] == "CANCELLED"
+    with app.state.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(CatalogSnapshot)) == 0
+
+
+def test_cancel_marks_running_translation_job(app, m2, tmp_path):
+    from l10n_platform.storage.models import TranslationJob
+
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head, repo_id=777010)
+    response = start(m2["admin"], project_id, m2["pool"]["id"])
+    run_id = response.json()["data"]["id"]
+    now = int(__import__("time").time())
+    with write_transaction(app.state.sessions) as db:
+        job = TranslationJob(
+            project_id=project_id,
+            unit_set_digest="sha256:" + "a" * 64,
+            request_hash="sha256:" + "b" * 64,
+            state="RUNNING",
+            locale="zh-CN",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(job)
+        db.flush()
+        job_id = job.id
+    app.state.runs.cancel(run_id, "admin")
+    with app.state.sessions() as db:
+        assert db.get(TranslationJob, job_id).state == "CANCELLED"

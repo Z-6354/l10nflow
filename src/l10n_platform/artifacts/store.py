@@ -26,6 +26,7 @@ class ArtifactStore:
         visibility="private",
         release_id=None,
         stage="final",
+        candidate_sha=None,
     ):
         if not data or len(data) > MAX_ARTIFACT:
             raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
@@ -56,6 +57,7 @@ class ArtifactStore:
             size=len(data),
             storage_ref=f"sha256/{digest}",
             visibility=visibility,
+            candidate_sha=candidate_sha,
             created_at=int(time.time()),
         )
         db.add(row)

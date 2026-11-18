@@ -41,6 +41,7 @@ class ArtifactView(Contract):
     visibility: str
     sha256: str
     size: int
+    candidate_sha: str | None
     created_at: int
 
 

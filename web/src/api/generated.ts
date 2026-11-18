@@ -1125,6 +1125,8 @@ export interface components {
             sha256: string;
             /** Size */
             size: number;
+            /** Candidate Sha */
+            candidate_sha: string | null;
             /** Created At */
             created_at: number;
         };

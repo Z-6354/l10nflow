@@ -1,6 +1,8 @@
 """Durable localization runs: extract, translate and write back, resumable per step."""
 
+import threading
 import time
+from contextlib import contextmanager
 
 from sqlalchemy import select
 
@@ -9,7 +11,15 @@ from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.security.auth import audit
-from l10n_platform.storage.models import Project, RepositoryBinding, Run, RunStep
+from l10n_platform.storage.models import (
+    Operation,
+    Project,
+    RepositoryBinding,
+    RepositoryJob,
+    Run,
+    RunStep,
+    TranslationJob,
+)
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.translation import selector
 from l10n_platform.translation.extractor import MissingExtractor
@@ -61,6 +71,9 @@ class RunService:
         )
         if binding is None or not binding.verified_refs:
             raise DomainError("CAPABILITY_MISSING", 409, "尚未完成建仓，无法开始本地化")
+        head = self._locked_head(db, project_id, binding)
+        if head is None:
+            raise DomainError("CAPABILITY_MISSING", 409, "来源锁缺少已核验的默认分支提交")
         pool, _ = selector.pool_revision(db, pool_id)
         if pool.project_id not in (None, project_id):
             raise DomainError("CONFIG_INVALID", 422, "资源池不属于此项目")
@@ -82,6 +95,8 @@ class RunService:
                 "locale": locale,
                 "platforms": list(project.platforms),
                 "steps": list(STEPS),
+                "source_head": head,
+                "source_digest": binding.source_digest or digest({"head": head}),
             },
             attempts=0,
             lease_token=0,
@@ -117,6 +132,26 @@ class RunService:
         db.flush()
         return run
 
+    @staticmethod
+    def _locked_head(db, project_id, binding):
+        verified = {value for value in (binding.verified_refs or {}).values()}
+        if binding.head_sha and binding.head_sha in verified:
+            return binding.head_sha
+        job = db.scalar(
+            select(RepositoryJob)
+            .join(Operation, Operation.id == RepositoryJob.operation_id)
+            .where(
+                Operation.project_id == project_id,
+                Operation.state == "SUCCEEDED",
+            )
+            .order_by(Operation.created_at.desc())
+        )
+        snapshot = (job.source_snapshot or {}) if job else {}
+        head_ref = snapshot.get("head")
+        refs = snapshot.get("refs") or {}
+        head = refs.get(head_ref) if head_ref else None
+        return head if head in verified else None
+
     def claim(self, maximum=4, now=None):
         now = int(now if now is not None else time.time())
         claimed = []
@@ -143,13 +178,18 @@ class RunService:
         return claimed
 
     def tick(self, maximum=4):
-        claimed = self.claim(maximum)
-        for run_id, token in claimed:
+        processed = 0
+        for _ in range(maximum):
+            claimed = self.claim(1)
+            if not claimed:
+                break
+            run_id, token = claimed[0]
             try:
                 self.execute(run_id, token)
             except LeaseLost:
                 continue
-        return len(claimed)
+            processed += 1
+        return processed
 
     # -- execution -------------------------------------------------------
 
@@ -164,51 +204,44 @@ class RunService:
                     select(RunStep).where(RunStep.run_id == run_id).order_by(RunStep.position)
                 )
             )
-        try:
-            for step in steps:
-                if step.state == "SUCCEEDED":
-                    continue
-                self._begin_step(run_id, token, step.id, step.name)
-                if step.name == "EXTRACT":
-                    result = self._extract(run_id, spec)
-                elif step.name == "TRANSLATE":
-                    result = self._translate(run_id, spec)
-                elif step.name == "WRITE":
-                    result = self._write(run_id, spec)
-                else:
-                    raise DomainError("CONFIG_INVALID", 422, "未知的运行步骤")
-                self._complete_step(run_id, token, step.id, result)
-            self._complete_run(run_id, token)
-        except LeaseLost:
-            raise
-        except RunDeferred as deferred:
-            self._defer(run_id, token, deferred)
-        except DomainError as error:
-            self._fail(run_id, token, error.code, error.retryable, error.retry_after)
-        except Exception:
-            self._fail(run_id, token, "INTERNAL_ERROR", False, None)
+        with self._lease(run_id, token):
+            try:
+                for step in steps:
+                    if step.state == "SUCCEEDED":
+                        continue
+                    self._begin_step(run_id, token, step.id, step.name)
+                    if step.name == "EXTRACT":
+                        result = self._extract(run_id, spec, token)
+                    elif step.name == "TRANSLATE":
+                        result = self._translate(run_id, spec, token)
+                    elif step.name == "WRITE":
+                        result = self._write(run_id, spec, token)
+                    else:
+                        raise DomainError("CONFIG_INVALID", 422, "未知的运行步骤")
+                    self._complete_step(run_id, token, step.id, result)
+                self._complete_run(run_id, token)
+            except LeaseLost:
+                raise
+            except RunDeferred as deferred:
+                self._defer(run_id, token, deferred)
+            except DomainError as error:
+                self._fail(run_id, token, error.code, error.retryable, error.retry_after)
+            except Exception:
+                self._fail(run_id, token, "INTERNAL_ERROR", False, None)
 
-    def _extract(self, run_id, spec):
+    def _extract(self, run_id, spec, token):
+        head = spec.get("source_head")
+        if not isinstance(head, str) or not source_workspace.SHA.fullmatch(head):
+            raise DomainError("SOURCE_INVALID", 409, "运行缺少锁定的来源提交")
         with self.sessions() as db:
             project = db.get(Project, self._project_of(db, run_id))
-            binding = db.scalar(
-                select(RepositoryBinding).where(
-                    RepositoryBinding.project_id == project.id,
-                    RepositoryBinding.role == "source",
-                )
-            )
-            if binding is None or not binding.verified_refs:
-                raise DomainError("CAPABILITY_MISSING", 409, "尚未完成建仓，无法提取")
-            heads = {value for value in binding.verified_refs.values() if isinstance(value, str)}
             platforms = list(spec.get("platforms") or project.platforms)
-            source_digest = binding.source_digest
-        mirror, head = source_workspace.find_mirror(self.settings.workspace_root, project.id, heads)
+            source_digest = spec.get("source_digest") or digest({"head": head})
+        mirror = source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
         sources = self.settings.workspace_root / project.id / "sources"
         root = source_workspace.materialize(
             mirror, head, sources, timeout=self.settings.git_timeout_seconds
         )
-        if not source_digest:
-            source_digest = digest({"head": head})
         units = self.extractor.extract(
             root,
             source_digest,
@@ -220,6 +253,7 @@ class RunService:
             units,
             self.settings.extractor_revision,
             source_lock_id=head,
+            guard=self._guard(run_id, token),
         )
         return {
             "snapshot_id": prepared["snapshot_id"],
@@ -229,7 +263,7 @@ class RunService:
             "source_digest": source_digest,
         }
 
-    def _translate(self, run_id, spec):
+    def _translate(self, run_id, spec, token):
         snapshot_id = self._step_result(run_id, "EXTRACT")["snapshot_id"]
         project_id = self._project(run_id)
         result = self.translation_service.translate(
@@ -237,6 +271,7 @@ class RunService:
             spec["pool_id"],
             locale=spec.get("locale", "zh-CN"),
             snapshot_id=snapshot_id,
+            guard=self._guard(run_id, token),
         )
         state = result.get("state")
         if state in ("SUCCEEDED", "NO_CHANGE"):
@@ -251,7 +286,7 @@ class RunService:
             raise DomainError("QUALITY_BLOCKED", 409, "译文未通过质量验收")
         raise DomainError("TRANSLATION_FAILED", 409, "翻译未能完成")
 
-    def _write(self, run_id, spec):
+    def _write(self, run_id, spec, token):
         snapshot_id = self._step_result(run_id, "EXTRACT")["snapshot_id"]
         project_id = self._project(run_id)
         files, skipped = {}, []
@@ -262,6 +297,7 @@ class RunService:
                     platform,
                     locale=spec.get("locale", "zh-CN"),
                     snapshot_id=snapshot_id,
+                    guard=self._guard(run_id, token),
                 )
             except DomainError as error:
                 if error.code == "NOT_FOUND":
@@ -291,9 +327,45 @@ class RunService:
 
     def _fence(self, db, run_id, token):
         run = db.get(Run, run_id, populate_existing=True)
-        if run is None or run.lease_token != token:
+        if run is None or run.lease_token != token or run.lease_expires_at <= int(time.time()):
             raise LeaseLost
         return run
+
+    def _guard(self, run_id, token):
+        """Commit-point ownership check; runs inside the writer's own transaction."""
+
+        def check(db):
+            run = db.get(Run, run_id, populate_existing=True)
+            if run is None or run.lease_token != token or run.lease_expires_at <= int(time.time()):
+                raise DomainError("RUN_CANCELLED", 409, "运行已取消或租约已失效")
+
+        return check
+
+    @contextmanager
+    def _lease(self, run_id, token):
+        stop = threading.Event()
+        interval = max(1, self.settings.run_lease_seconds // 3)
+
+        def beat():
+            while not stop.wait(interval):
+                try:
+                    now = int(time.time())
+                    with write_transaction(self.sessions) as db:
+                        run = db.get(Run, run_id, populate_existing=True)
+                        if run is None or run.lease_token != token:
+                            return
+                        run.lease_expires_at = now + self.settings.run_lease_seconds
+                        run.updated_at = now
+                except Exception:
+                    return
+
+        thread = threading.Thread(target=beat, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=2)
 
     def _begin_step(self, run_id, token, step_id, name):
         now = int(time.time())
@@ -397,5 +469,12 @@ class RunService:
                 if step.state != "SUCCEEDED":
                     step.state = "CANCELLED"
                     step.updated_at = now
+            for job in db.scalars(
+                select(TranslationJob).where(
+                    TranslationJob.project_id == run.project_id,
+                    TranslationJob.state == "RUNNING",
+                )
+            ):
+                job.state, job.updated_at = "CANCELLED", now
             audit(db, actor, "LOCALIZATION_RUN_CANCELLED", run_id, run.project_id, {})
             return run

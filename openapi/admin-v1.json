@@ -3514,6 +3514,17 @@
             "type": "integer",
             "title": "Size"
           },
+          "candidate_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Sha"
+          },
           "created_at": {
             "type": "integer",
             "title": "Created At"
@@ -3530,6 +3541,7 @@
           "visibility",
           "sha256",
           "size",
+          "candidate_sha",
           "created_at"
         ],
         "title": "ArtifactView"

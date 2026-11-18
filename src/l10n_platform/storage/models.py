@@ -200,6 +200,8 @@ class RepositoryBinding(Base):
     url: Mapped[str] = mapped_column(String(512))
     verified_refs: Mapped[dict] = mapped_column(JSON, default=dict)
     source_digest: Mapped[str | None]
+    head_ref: Mapped[str | None] = mapped_column(String(128))
+    head_sha: Mapped[str | None] = mapped_column(String(40))
 
 
 class RepositoryJob(Base):
@@ -542,6 +544,7 @@ class Artifact(Base):
     size: Mapped[int] = mapped_column(Integer)
     storage_ref: Mapped[str] = mapped_column(String(256))
     visibility: Mapped[str] = mapped_column(default="private")
+    candidate_sha: Mapped[str | None] = mapped_column(String(40))
     created_at: Mapped[int] = mapped_column(Integer)
 
 

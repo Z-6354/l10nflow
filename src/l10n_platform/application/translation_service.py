@@ -45,8 +45,10 @@ class TranslationService:
         self.sessions, self.vault, self.settings = sessions, vault, settings
         self.executor = Executor(sessions, vault, network_factory)
 
-    def prepare(self, project_id, units, extractor_revision, source_lock_id=None):
+    def prepare(self, project_id, units, extractor_revision, source_lock_id=None, *, guard=None):
         with write_transaction(self.sessions) as db:
+            if guard is not None:
+                guard(db)
             if db.get(Project, project_id) is None:
                 raise DomainError("NOT_FOUND", 404, "项目不存在")
             return catalog_builder.build(db, project_id, units, extractor_revision, source_lock_id)
@@ -110,6 +112,7 @@ class TranslationService:
         glossary_revision=None,
         glossary_entries=None,
         snapshot_id=None,
+        guard=None,
     ):
         config = self._config(project_id)
         terms = [entry.get("term") for entry in (glossary_entries or []) if entry.get("term")]
@@ -204,10 +207,13 @@ class TranslationService:
         )
         try:
             outcome = self.executor.run(
-                ctx, units, lambda provider: self.snapshot_for_provider(project_id, provider)
+                ctx,
+                units,
+                lambda provider: self.snapshot_for_provider(project_id, provider),
+                guard=guard,
             )
         except ResourceExhausted as error:
-            self._finish(job_id, "WAITING_RESOURCE")
+            self._finish(job_id, "WAITING_RESOURCE", guard)
             return {
                 "state": "WAITING_RESOURCE",
                 "reused": len(reused),
@@ -220,7 +226,7 @@ class TranslationService:
                 "snapshot_id": snapshot_id,
             }
         except QualityBlocked as error:
-            self._finish(job_id, "QUALITY_BLOCKED")
+            self._finish(job_id, "QUALITY_BLOCKED", guard)
             return {
                 "state": "QUALITY_BLOCKED",
                 "reused": len(reused),
@@ -236,9 +242,10 @@ class TranslationService:
                 "CONFIG_BLOCKED"
                 if error.code in {"CONFIG_BLOCKED", "CAPABILITY_MISSING", "CONFIG_INVALID"}
                 else "FAILED",
+                guard,
             )
             raise
-        self._finish(job_id, "SUCCEEDED")
+        self._finish(job_id, "SUCCEEDED", guard)
         return {
             "state": "SUCCEEDED",
             "reused": len(reused),
@@ -250,13 +257,18 @@ class TranslationService:
             "snapshot_id": snapshot_id,
         }
 
-    def _finish(self, job_id, state):
+    def _finish(self, job_id, state, guard=None):
         with write_transaction(self.sessions) as db:
+            if guard is not None:
+                try:
+                    guard(db)
+                except DomainError:
+                    return
             job = db.get(TranslationJob, job_id)
             if job:
                 job.state, job.updated_at = state, int(time.time())
 
-    def write_files(self, project_id, platform, locale="zh-CN", snapshot_id=None):
+    def write_files(self, project_id, platform, locale="zh-CN", snapshot_id=None, *, guard=None):
         with self.sessions() as db:
             snapshot_id = self._snapshot(db, project_id, snapshot_id).id
             rows = db.execute(
@@ -282,5 +294,10 @@ class TranslationService:
             ).all()
         if not rows:
             raise DomainError("NOT_FOUND", 404, "没有可写回的已验收译文")
-        root = self.settings.workspace_root / project_id / "generated"
-        return emit_json_catalog(root, platform, locale, rows)
+        root = self.settings.workspace_root / project_id / "generated" / platform
+        # Publish under the writer's write transaction so cancellation and the
+        # final file replace cannot interleave.
+        with write_transaction(self.sessions) as db:
+            if guard is not None:
+                guard(db)
+            return emit_json_catalog(root, platform, locale, rows)

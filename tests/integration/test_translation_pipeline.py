@@ -170,7 +170,7 @@ def test_write_back_is_atomic_and_conflicts_block(app, m2):
     service.prepare(pid, units(), "fixture-extractor-1")
     assert service.translate(pid, m2["pool"]["id"])["state"] == "SUCCEEDED"
     result = service.write_files(pid, "web")
-    root = app.state.settings.workspace_root / pid / "generated"
+    root = app.state.settings.workspace_root / pid / "generated" / "web"
     written = json.loads((root / result["path"]).read_text(encoding="utf-8"))
     assert written["settings"] == "中文：Settings"
     assert written["greeting"] == "中文：Hello {name}"
@@ -339,7 +339,7 @@ def test_translate_and_write_use_the_same_snapshot(app, m2):
     pid = m2["project_id"]
     first = service.prepare(pid, [unit("Settings", "nav", "settings")], "extractor-1")
     assert service.translate(pid, m2["pool"]["id"])["state"] == "SUCCEEDED"
-    root = app.state.settings.workspace_root / pid / "generated"
+    root = app.state.settings.workspace_root / pid / "generated" / "web"
     service.write_files(pid, "web", snapshot_id=first["snapshot_id"])
     assert json.loads((root / "locales/zh-CN.json").read_text()) == {"settings": "中文：Settings"}
 

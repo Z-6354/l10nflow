@@ -21,12 +21,15 @@
 
 - `POST /api/admin/v1/projects/{id}/releases` 原子预留下一个稳定版本 `1.0.N`；失败留下空号，不复用。上游版本只作为元数据。
 - 制品由内容寻址存储保存：`state/artifacts/sha256/<digest>`；写入前计算 SHA256，临时文件 fsync 后原子替换，读取时重新校验。
-- 制品带 `kind`、大小、阶段和可见性；同内容自动复用存储文件。
+- 制品带 `kind`、大小、阶段、可见性、构建候选提交和所属发行；同内容自动复用存储文件。
+- `GET /projects/{id}/artifacts` 列出制品；`POST /projects/{id}/artifacts/{id}/promote` 把未签名制品提升为最终制品。提升是幂等的：同一内容、类型、发行和可见性复用同一个最终制品 ID；已公开的最终制品不可降级。
+- `POST /projects/{id}/releases/{version}/publish` 发布版本：来源提交必须属于已核验来源锁或该版本已验收构建；至少一个最终制品必须带有与来源一致的构建候选提交；发布时固定 `artifact_ids`，之后更换来源或制品返回 409，等价重试返回原结果。
+- 公开下载只服务已 `PUBLISHED` 发行下的公开制品；仅提升但未发布的制品不可下载。公开页只列出发布时选定的制品（以及派生 feed）。
 - 本版没有面向浏览器的制品上传接口，也没有构建 runner；真实构建产物接入属于后续构建阶段。
 
 ## 渠道清单
 
-- `POST /api/admin/v1/projects/{id}/channels/{platform}/{arch}/{channel}` 发布签名清单，请求包含 `release_version`、`artifact_ids`、`compatibility`、`expected_sequence`。
+- `POST /api/admin/v1/projects/{id}/channels/{platform}/{arch}/{channel}` 发布签名清单，请求包含 `release_version`、`artifact_ids`、`compatibility`、`expected_sequence`。制品必须属于该发行且为公开最终制品；发布时固定过制品集合的版本只允许签入该集合中的制品，派生 `update_feed` 例外。
 - 外层 `{schema_version:1, signed, signatures}`；签名为 Ed25519，覆盖规范化 `signed`（键排序、无多余空格、UTF-8）。清单含项目/平台/架构/渠道、单调序号、签发与过期时间、发行来源、制品 URL/大小/SHA256 与兼容条件。
 - 渠道序号使用数据库 CAS：期望序号与当前不一致返回 412，失败不推进。成功后才更新当前指针。
 - 客户端应校验签名、过期和序号；服务端 `GET` 返回已签名清单，公开接口只在项目页公开时提供。
@@ -36,7 +39,7 @@
 
 - `GET /api/public/v1/projects/{slug}`、`/releases`、`/releases/{version}`：仅项目页公开、已启用且版本状态为 `PUBLISHED` 时可见；私有或未知均 404。
 - `GET /api/public/v1/projects/{slug}/channels/{platform}/{arch}/{channel}.json`：返回已签名渠道清单。
-- `GET|HEAD /downloads/{artifact_id}/{filename}`：仅公开制品可匿名下载；私有制品 404。返回成功、304 或 206 之前，先打开同一文件句柄并以有界内存复核完整 SHA256 与大小，摘要不符返回 409，不向客户端发送损坏内容。支持 `ETag`（SHA256）、`If-None-Match` 304、单段 `bytes=` 与后缀 Range、206/Content-Range、416/`bytes */size`；缺少连字符、非数字或超长数字端点、多段或越界 Range 均返回 416。每次请求记录下载事件（来源、Range、字节数、结果）。
+- `GET|HEAD /downloads/{artifact_id}/{filename}`：仅已发布发行下的公开制品可匿名下载；私有、未发布或未归属发行的制品 404。返回成功、304 或 206 之前，先打开同一文件句柄并以有界内存复核完整 SHA256 与大小，摘要不符返回 409，不向客户端发送损坏内容。支持 `ETag`（SHA256）、`If-None-Match` 304、单段 `bytes=` 与后缀 Range、206/Content-Range、416/`bytes */size`；缺少连字符、非数字或超长数字端点、多段或越界 Range 均返回 416。每次请求记录下载事件（来源、Range、字节数、结果）。
 - 公开基地址必须配置为绝对 HTTPS URL，且不含凭据、query 或 fragment；设置加载与渠道发布两处都会校验，不合规时发布返回 CONFIG_BLOCKED 且不推进渠道序号。下载 URL 不使用用户提交的地址。
 
 ## 构建任务

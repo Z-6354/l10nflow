@@ -15,7 +15,14 @@ from l10n_platform.domain.release import (
 from l10n_platform.domain.views import Envelope
 from l10n_platform.release import versioning
 from l10n_platform.security.auth import audit
-from l10n_platform.storage.models import Artifact, ChannelHead, Project, Release, RepositoryBinding
+from l10n_platform.storage.models import (
+    Artifact,
+    BuildJob,
+    ChannelHead,
+    Project,
+    Release,
+    RepositoryBinding,
+)
 
 router = APIRouter(prefix="/api/admin/v1", tags=["releases"])
 
@@ -40,6 +47,7 @@ def artifact_data(row):
         "visibility": row.visibility,
         "sha256": row.sha256,
         "size": row.size,
+        "candidate_sha": row.candidate_sha,
         "created_at": row.created_at,
     }
 
@@ -98,7 +106,42 @@ def publish_release(
     actor: Actor,
 ):
     release = versioning.require(db, project_id, version)
+    binding = db.scalar(
+        select(RepositoryBinding).where(
+            RepositoryBinding.project_id == project_id,
+            RepositoryBinding.role == "source",
+        )
+    )
+    if binding is None:
+        raise DomainError("CAPABILITY_MISSING", 409, "缺少可信来源，不能发布版本")
+    verified = {value for value in (binding.verified_refs or {}).values()}
+    built = {
+        row.candidate_sha
+        for row in db.scalars(
+            select(BuildJob).where(
+                BuildJob.project_id == project_id,
+                BuildJob.release_id == release.id,
+                BuildJob.state == "VERIFIED",
+            )
+        )
+        if row.candidate_sha
+    }
+    trusted = binding.head_sha if binding.head_sha in verified else None
+    if body.source_sha is not None:
+        if body.source_sha not in verified and body.source_sha not in built:
+            raise DomainError("SOURCE_CONFLICT", 409, "来源提交不属于已核验来源或已验收构建")
+        if trusted is not None and body.source_sha != trusted:
+            raise DomainError("SOURCE_CONFLICT", 409, "来源提交与已锁定的默认分支不一致")
+        trusted = body.source_sha
+    if trusted is None:
+        raise DomainError("CONFIG_INVALID", 422, "发布必须提供来源提交")
+    source_sha = trusted
     if release.state == "PUBLISHED":
+        locked = set((release.release_lock or {}).get("artifact_ids") or [])
+        if set(body.artifact_ids) != locked or (
+            release.source_sha and release.source_sha != source_sha
+        ):
+            raise DomainError("PRECONDITION_FAILED", 409, "已发布版本不可更换来源或制品")
         return result(request, release_data(release))
     if release.state != "RESERVED":
         raise DomainError("PRECONDITION_FAILED", 409, "发行版本不可发布")
@@ -109,19 +152,15 @@ def publish_release(
             raise DomainError("ARTIFACT_MISMATCH", 409, "制品不存在或不属于此项目")
         if artifact.release_id != release.id or artifact.stage != "final":
             raise DomainError("ARTIFACT_MISMATCH", 409, "只有本次发行的最终制品可以发布")
+        if artifact.candidate_sha and artifact.candidate_sha != source_sha:
+            raise DomainError("SOURCE_CONFLICT", 409, "构建候选提交与发行来源不一致")
         artifacts.append(artifact)
-    source_sha = body.source_sha or release.source_sha
-    if source_sha is None:
-        raise DomainError("CONFIG_INVALID", 422, "发布必须提供来源提交")
-    binding = db.scalar(
-        select(RepositoryBinding).where(
-            RepositoryBinding.project_id == project_id,
-            RepositoryBinding.role == "source",
-        )
-    )
+    if not any(artifact.candidate_sha == source_sha for artifact in artifacts):
+        raise DomainError("ARTIFACT_MISMATCH", 409, "缺少与来源提交一致的构建制品")
     release_lock = dict(release.release_lock or {})
-    if binding and binding.source_digest:
+    if binding.source_digest and binding.head_sha == source_sha:
         release_lock["source_digest"] = binding.source_digest
+    release_lock["artifact_ids"] = sorted(artifact.id for artifact in artifacts)
     release_lock["artifacts"] = sorted(artifact.sha256 for artifact in artifacts)
     release.state = "PUBLISHED"
     release.source_sha = source_sha
@@ -175,6 +214,22 @@ def promote_artifact(
         raise DomainError("NOT_FOUND", 404, "制品不存在")
     if artifact.stage == "final" and artifact.visibility == body.visibility:
         return result(request, artifact_data(artifact))
+    if artifact.stage == "final" and artifact.visibility == "public":
+        raise DomainError("PRECONDITION_FAILED", 409, "已公开的最终制品不可更改可见性")
+    existing = db.scalar(
+        select(Artifact).where(
+            Artifact.project_id == project_id,
+            Artifact.sha256 == artifact.sha256,
+            Artifact.kind == artifact.kind,
+            Artifact.stage == "final",
+            Artifact.visibility == body.visibility,
+            Artifact.release_id.is_(None)
+            if artifact.release_id is None
+            else Artifact.release_id == artifact.release_id,
+        )
+    )
+    if existing is not None:
+        return result(request, artifact_data(existing))
     data = request.app.state.artifact_store.read(artifact)
     promoted = request.app.state.artifact_store.put(
         db,
@@ -184,6 +239,7 @@ def promote_artifact(
         visibility=body.visibility,
         release_id=artifact.release_id,
         stage="final",
+        candidate_sha=artifact.candidate_sha,
     )
     audit(
         db,

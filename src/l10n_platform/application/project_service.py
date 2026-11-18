@@ -294,6 +294,11 @@ class ProjectService:
                 select(RepositoryBinding).where(RepositoryBinding.project_id == project_id)
             )
             binding.verified_refs, binding.source_digest = refs, source_digest
+            snapshot = job.source_snapshot or {}
+            head_ref = snapshot.get("head")
+            if head_ref and head_ref in (snapshot.get("refs") or {}):
+                binding.head_ref = head_ref
+                binding.head_sha = snapshot["refs"][head_ref]
             operation = db.get(Operation, operation_id)
             operation.state, operation.phase, operation.code = "SUCCEEDED", "HISTORY_VERIFIED", ""
             job.lease_expires_at = 0

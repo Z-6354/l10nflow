@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Request
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from l10n_platform.api.dependencies import DB
 from l10n_platform.domain.errors import DomainError
@@ -17,15 +17,16 @@ def public_project(db, slug):
 
 
 def release_data(db, release, project):
-    artifacts = list(
-        db.scalars(
-            select(Artifact).where(
-                Artifact.project_id == project.id,
-                Artifact.release_id == release.id,
-                Artifact.visibility == "public",
-            )
-        )
+    query = select(Artifact).where(
+        Artifact.project_id == project.id,
+        Artifact.release_id == release.id,
+        Artifact.visibility == "public",
     )
+    locked = set((release.release_lock or {}).get("artifact_ids") or [])
+    if locked:
+        # The published set is authoritative; generated feeds are derived later.
+        query = query.where(or_(Artifact.id.in_(locked), Artifact.kind == "update_feed"))
+    artifacts = list(db.scalars(query))
     return {
         "version": release.version,
         "source_sha": release.source_sha,
