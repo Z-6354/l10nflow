@@ -179,13 +179,15 @@ class GithubClient:
         issued = self.create_installation_token(installation_id, app_token, repo_id)
         token = issued["token"]
         repository = self.get_repository(owner, name, token)
-        # GitHub can report an all-false repository permissions object for an
-        # installation token even when the token is scoped to that repository
-        # and the installation has contents:write.  The issued token's
-        # permissions are the authoritative capability signal in that case.
-        can_push = bool(repository and repository.get("permissions", {}).get("push"))
-        if not can_push and (issued.get("permissions") or {}).get("contents") == "write":
-            can_push = True
+        # The issued token's permissions are the ceiling for this token.  Only
+        # fall back to the repository's push flag when GitHub omitted the
+        # contents field entirely; an explicit contents:read must not be
+        # overridden by a stale or misleading repository permissions object.
+        issued_permissions = issued.get("permissions") or {}
+        if "contents" in issued_permissions:
+            can_push = issued_permissions.get("contents") == "write"
+        else:
+            can_push = bool(repository and repository.get("permissions", {}).get("push"))
         if (
             not repository
             or repository.get("id") != repo_id

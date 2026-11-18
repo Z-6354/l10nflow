@@ -41,9 +41,19 @@ def test_verify_repository_rejects_without_push_capability():
     assert error.value.code == "CAPABILITY_MISSING"
 
 
-def test_verify_repository_keeps_repository_push_check():
+def test_verify_repository_rejects_explicit_read_even_if_push_true():
     client, _ = client_with({"contents": "read"}, {"push": True})
+    with pytest.raises(DomainError) as error:
+        client.verify_repository("Z-6354", "t3code-localization", 1462497571, 183227464, "app-jwt")
+    assert error.value.code == "CAPABILITY_MISSING"
+
+
+def test_verify_repository_uses_push_when_contents_metadata_is_missing():
+    client, _ = client_with({}, {"push": True})
     assert (
         client.verify_repository("Z-6354", "t3code-localization", 1462497571, 183227464, "app-jwt")
         == "installation-token"
     )
+    client, _ = client_with({}, {"push": False})
+    with pytest.raises(DomainError):
+        client.verify_repository("Z-6354", "t3code-localization", 1462497571, 183227464, "app-jwt")
