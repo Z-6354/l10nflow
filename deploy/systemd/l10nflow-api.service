@@ -1,0 +1,23 @@
+[Unit]
+Description=L10nFlow API and management UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=l10nflow
+Group=l10nflow
+WorkingDirectory=/srv/l10nflow
+EnvironmentFile=/etc/l10nflow/l10nflow.env
+ExecStart=/srv/l10nflow/.venv/bin/l10nflow serve --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/l10nflow
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

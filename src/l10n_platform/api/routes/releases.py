@@ -14,7 +14,7 @@ from l10n_platform.domain.release import (
     ReleaseView,
 )
 from l10n_platform.domain.views import Envelope
-from l10n_platform.release import versioning
+from l10n_platform.release import retention, versioning
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
     Artifact,
@@ -147,6 +147,12 @@ def publish_release(
             release.source_sha and release.source_sha != source_sha
         ):
             raise DomainError("PRECONDITION_FAILED", 409, "已发布版本不可更换来源或制品")
+        retention.enforce(
+            db,
+            project_id,
+            request.app.state.settings.release_retention_count,
+            protect={release.id},
+        )
         return result(request, release_data(release))
     if release.state != "RESERVED":
         raise DomainError("PRECONDITION_FAILED", 409, "发行版本不可发布")
@@ -180,6 +186,21 @@ def publish_release(
         {"version": release.version, "source_sha": source_sha},
     )
     db.flush()
+    archived = retention.enforce(
+        db,
+        project_id,
+        request.app.state.settings.release_retention_count,
+        protect={release.id},
+    )
+    if archived:
+        audit(
+            db,
+            actor.id,
+            "RELEASE_RETENTION_ARCHIVED",
+            release.id,
+            project_id,
+            {"versions": archived},
+        )
     return result(request, release_data(release))
 
 

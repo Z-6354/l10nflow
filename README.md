@@ -14,6 +14,7 @@
 - [M2 翻译资源、增量复用与写回](docs/m2-operations.md)
 - [M3 模板、发行、渠道与公开下载](docs/m3-operations.md)
 - [M4—M7 平台 feed、调度与恢复边界](docs/m4-m7-operations.md)
+- [单节点部署：nginx、systemd、us1 出口与保留策略](docs/deployment.md)
 
 ## 环境与依赖
 
@@ -119,9 +120,11 @@ L10NFLOW_SECURE_COOKIES=false .venv/bin/l10nflow serve --bootstrap
 .venv/bin/l10nflow runner
 .venv/bin/l10nflow runner --once
 
-# 真实提取需要固定版本的桥接脚本
-# L10NFLOW_EXTRACTOR_BRIDGE=/opt/l10nflow/extractor.v1.mjs
+# 仓库内置 T3 Code 提取桥接（读取 apps/*/src/i18n/translations/en.json）
+# L10NFLOW_EXTRACTOR_BRIDGE=/srv/l10nflow/adapters/extractor/extractor.v1.mjs
 ```
+
+发行保留由 `L10NFLOW_RELEASE_RETENTION_COUNT` 控制（默认 5）：只保留最新 N 个已发布版本，被渠道引用的版本不回收。
 
 缺少提取桥接时运行会进入 `CONFIG_BLOCKED` 并按间隔重试，不会静默成功。真实 T3/GT 桥接、模型调用和平台构建仍需对应部署输入。
 

@@ -1,8 +1,10 @@
+import time
+
 import pytest
 from sqlalchemy import func, select
 
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release import versioning
+from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
     Artifact,
     DownloadEvent,
@@ -732,3 +734,137 @@ def test_release_cursor_rejects_non_ascii_and_out_of_range(app, m3, client):
         response = client.get(url, params={"cursor": cursor})
         assert response.status_code == 422, (cursor, response.text)
         assert response.json()["code"] == "CONFIG_INVALID"
+
+
+def test_publish_retention_archives_old_releases(app, m3, client):
+    admin, project_id = m3["admin"], m3["project_id"]
+    app.state.settings.release_retention_count = 1
+    source_sha = "b" * 40
+    bind_source(app, project_id, source_sha)
+    base = int(time.time()) - 300
+    created = []
+    for index in range(3):
+        release = admin.post(f"{PREFIX}/projects/{project_id}/releases").json()["data"]
+        with write_transaction(app.state.sessions) as db:
+            row = db.get(Release, release["id"])
+            row.created_at = base + index
+            artifact = app.state.artifact_store.put(
+                db,
+                project_id,
+                f"payload-{index}".encode(),
+                "web_bundle",
+                visibility="public",
+                release_id=release["id"],
+                stage="final",
+                candidate_sha=source_sha,
+            )
+            artifact_id = artifact.id
+        published = admin.post(
+            f"{PREFIX}/projects/{project_id}/releases/{release['version']}/publish",
+            json={"artifact_ids": [artifact_id], "source_sha": source_sha},
+        )
+        assert published.status_code == 200, published.text
+        created.append((release["version"], release["id"], artifact_id))
+
+    with app.state.sessions() as db:
+        states = {row.version: row.state for row in db.scalars(select(Release))}
+        remaining_releases = {row.release_id for row in db.scalars(select(Artifact))}
+    assert states[created[0][0]] == "ARCHIVED"
+    assert states[created[1][0]] == "ARCHIVED"
+    assert states[created[2][0]] == "PUBLISHED"
+    assert created[0][1] not in remaining_releases
+    assert created[1][1] not in remaining_releases
+    assert created[2][1] in remaining_releases
+    assert client.get(f"/downloads/{created[0][2]}/bundle").status_code == 404
+    assert client.get(f"/downloads/{created[2][2]}/bundle").status_code == 200
+
+
+def test_retention_never_archives_protected_release(app, m3):
+    project_id = m3["project_id"]
+    created_at = int(time.time())
+    created = []
+    for index in range(2):
+        with write_transaction(app.state.sessions) as db:
+            release = versioning.reserve(db, project_id)
+            release.state = "PUBLISHED"
+            release.source_sha = "d" * 40
+            release.created_at = created_at
+            artifact = app.state.artifact_store.put(
+                db,
+                project_id,
+                f"tie-{index}".encode(),
+                "web_bundle",
+                visibility="public",
+                release_id=release.id,
+                stage="final",
+                candidate_sha="d" * 40,
+            )
+            created.append((release.id, artifact.id))
+    # With equal created_at the row with the lower id sorts last and would be
+    # the retention candidate; protecting it must leave both releases intact.
+    protected_id = min(created[0][0], created[1][0])
+    with write_transaction(app.state.sessions) as db:
+        assert retention.enforce(db, project_id, 1, protect={protected_id}) == []
+    with app.state.sessions() as db:
+        assert db.get(Release, protected_id).state == "PUBLISHED"
+        artifact_id = created[0][1] if created[0][0] == protected_id else created[1][1]
+        assert db.get(Artifact, artifact_id) is not None
+
+
+def test_retention_keeps_channel_referenced_release(app, m3):
+    project_id = m3["project_id"]
+    base = int(time.time()) - 300
+    created = []
+    for index in range(2):
+        with write_transaction(app.state.sessions) as db:
+            release = versioning.reserve(db, project_id)
+            release.state = "PUBLISHED"
+            release.source_sha = "c" * 40
+            release.created_at = base + index
+            artifact = app.state.artifact_store.put(
+                db,
+                project_id,
+                f"channel-{index}".encode(),
+                "web_bundle",
+                visibility="public",
+                release_id=release.id,
+                stage="final",
+                candidate_sha="c" * 40,
+            )
+            created.append((release.id, release.version, artifact.id))
+
+    with write_transaction(app.state.sessions) as db:
+        artifact = db.get(Artifact, created[0][2])
+        app.state.releases.publish_channel(
+            db,
+            project_id,
+            "web",
+            "x64",
+            "stable",
+            created[0][1],
+            [artifact],
+            {"pack_schema": 1},
+            0,
+        )
+        assert retention.enforce(db, project_id, 1) == []
+    with app.state.sessions() as db:
+        assert db.get(Release, created[0][0]).state == "PUBLISHED"
+        assert db.get(Artifact, created[0][2]) is not None
+
+    with write_transaction(app.state.sessions) as db:
+        artifact = db.get(Artifact, created[1][2])
+        app.state.releases.publish_channel(
+            db,
+            project_id,
+            "web",
+            "x64",
+            "stable",
+            created[1][1],
+            [artifact],
+            {"pack_schema": 1},
+            1,
+        )
+        assert retention.enforce(db, project_id, 1) == [created[0][1]]
+    with app.state.sessions() as db:
+        assert db.get(Release, created[0][0]).state == "ARCHIVED"
+        assert db.get(Artifact, created[0][2]) is None

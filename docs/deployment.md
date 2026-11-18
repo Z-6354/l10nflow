@@ -1,0 +1,149 @@
+# 单节点部署（nginx + systemd）
+
+目标拓扑：本机 nginx 终止 TLS，反代到 `127.0.0.1:8000`；API、runner、controller 由 systemd 托管；状态、制品和工作区放在 `/var/lib/l10nflow`。域名 `l10nflow.example.com` 当前与 `t3.example.com` 指向同一公网地址 `203.0.113.10`。
+
+> 本文件是可执行步骤，不代表已经部署或验收。执行前确认 DNS 已生效、端口 80/443 未被其他站点占用。
+
+## 1. DNS 与证书
+
+```bash
+# 期望解析到 203.0.113.10
+dig +short l10nflow.example.com
+
+sudo mkdir -p /var/www/letsencrypt
+sudo certbot certonly --webroot -w /var/www/letsencrypt -d l10nflow.example.com
+```
+
+如果 80 端口尚未有 `/.well-known/acme-challenge/` 的站点配置，先临时启用 `deploy/nginx/l10nflow.example.com.conf` 的 HTTP server 段再签发。
+
+## 2. 安装目录与账号
+
+```bash
+sudo useradd --system --home /srv/l10nflow --shell /usr/sbin/nologin l10nflow
+sudo install -d -o l10nflow -g l10nflow -m 0750 /srv/l10nflow
+sudo install -d -o l10nflow -g l10nflow -m 0700 /var/lib/l10nflow /var/lib/l10nflow/state /var/lib/l10nflow/projects /var/lib/l10nflow/artifacts /var/lib/l10nflow/deploy
+sudo install -d -o l10nflow -g l10nflow -m 0700 /etc/l10nflow /etc/l10nflow/secrets
+
+# 从当前工作树部署（排除本地状态和依赖目录）
+sudo rsync -a --delete \
+  --exclude .git --exclude state --exclude .venv --exclude web/node_modules \
+  /home/ubuntu/.t3/projects/l10nflow/ /srv/l10nflow/
+```
+
+以服务账号安装依赖并构建：
+
+```bash
+sudo -u l10nflow bash -lc 'cd /srv/l10nflow && uv sync --frozen'
+sudo -u l10nflow bash -lc 'cd /srv/l10nflow && corepack pnpm --dir web install --frozen-lockfile && corepack pnpm --dir web build'
+```
+
+## 3. 环境文件与密钥
+
+```bash
+sudo cp /srv/l10nflow/deploy/l10nflow.env.example /etc/l10nflow/l10nflow.env
+sudo chown root:l10nflow /etc/l10nflow/l10nflow.env
+sudo chmod 0640 /etc/l10nflow/l10nflow.env
+# 按需填写 GitHub App、metrics token 等；不要提交真实值。
+```
+
+生成主密钥与发行签名密钥（必须使用同一份环境文件，路径才会落在 `/etc/l10nflow/secrets`）：
+
+```bash
+sudo -u l10nflow bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-secrets'
+sudo -u l10nflow bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-signing-key'
+sudo -u l10nflow bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-db'
+```
+
+`init-secrets` 和 `init-signing-key` 都会拒绝覆盖已有文件。主密钥与状态库必须分开备份。
+
+## 4. nginx
+
+```bash
+sudo cp /srv/l10nflow/deploy/nginx/l10nflow.example.com.conf /etc/nginx/sites-available/l10nflow.example.com
+sudo ln -sf /etc/nginx/sites-available/l10nflow.example.com /etc/nginx/sites-enabled/l10nflow.example.com
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+配置要点：
+
+- `X-Forwarded-For` 由 nginx 覆盖为 `$remote_addr`，不追加客户端自带值；应用只信任 `127.0.0.1/::1`，并校验整条链。
+- `proxy_buffering off` 让大文件下载流式通过。
+- `client_max_body_size 2g` 与制品单件上限一致。
+
+## 5. systemd
+
+```bash
+sudo cp /srv/l10nflow/deploy/systemd/l10nflow-*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now l10nflow-api l10nflow-runner l10nflow-controller
+sudo systemctl status l10nflow-api --no-pager
+```
+
+首次初始化管理员：
+
+```bash
+sudo systemctl stop l10nflow-api
+sudo -u l10nflow bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow serve --bootstrap'
+# 从本终端读取一次性初始化证明，打开 https://l10nflow.example.com/admin 完成初始化
+# 初始化成功后 Ctrl-C，再 sudo systemctl start l10nflow-api
+```
+
+## 6. GitHub 出口：us1
+
+本机经 Tailscale 可达 `us1`（`198.51.100.10`），其上 `sing-box` 的 SOCKS5 入口为 `198.51.100.10:18080`，远端 DNS，出站地址为 `203.0.113.20`。已实测：
+
+```bash
+curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
+# 203.0.113.20
+```
+
+在管理端“网络出口”创建 profile：
+
+- 协议：`socks5h`
+- 主机：`198.51.100.10`
+- 端口：`18080`
+- 用途：GitHub（模型调用可按同一出口另建 profile）
+- 认证：当前入口无认证；如以后加认证，凭据在界面独立录入并加密
+
+然后在“配置 → 网络”把 `github` 路由设为 `proxy_required` 并选中该 profile，再执行一次探测。应用不会读取 `HTTP_PROXY`，也不会在代理失败后静默直连。
+
+## 7. 提取桥接
+
+仓库内置 T3 Code 提取器：
+
+```text
+/srv/l10nflow/adapters/extractor/extractor.v1.mjs
+```
+
+它读取 `apps/web`、`apps/desktop`、`apps/mobile` 下 `src/i18n/translations/en.json` 的哈希键目录，输出 `extractor.v1` 单元；不读取中文补丁仓库反推英文。`L10NFLOW_EXTRACTOR_BRIDGE` 已在环境示例中指向该文件。
+
+运行“提取 → 翻译 → 写回”还需要：
+
+1. 一个已绑定并完成历史导入的源码仓库；
+2. 已启用的翻译资源池（真实供应商 endpoint 与 Key）；
+3. `l10nflow runner` 进程（systemd 已托管）。
+
+## 8. 发行保留
+
+`L10NFLOW_RELEASE_RETENTION_COUNT=5` 表示每个项目保留最新 5 个已发布版本。发布新版本时，超出的旧版本会转为 `ARCHIVED`，其制品行与下载事件被删除；仍被任一渠道清单引用、存在在途构建或部署回执的版本不会被回收。`0` 表示不限制。内容寻址 blob 由 `l10nflow artifacts --prune --apply` 另行回收。
+
+## 9. 构建 runner 现状
+
+平台侧已有构建任务、结果核验和制品入库契约，但真实构建仍需要独立的受控执行环境。当前未提供：
+
+- Windows / Linux 构建主机与固定工具链；
+- Android SDK、长期 keystore 与真机；
+- 签名 broker 与最终安装包封装流程。
+
+在这些条件具备前，构建会明确返回 `CAPABILITY_MISSING`，不会把交叉编译结果标成可用。提供 runner 主机后，按 `build-result.v1` 实现提交/回传适配器即可接入，无需改动控制面。
+
+## 10. 验证
+
+```bash
+curl -fsS https://l10nflow.example.com/health/ready
+curl -fsS -o /dev/null -w '%{http_code}\n' https://l10nflow.example.com/admin
+sudo journalctl -u l10nflow-api -n 50 --no-pager
+sudo systemctl status l10nflow-runner l10nflow-controller --no-pager
+```
+
+公开下载与更新 feed 的绝对 URL 由 `L10NFLOW_PUBLIC_BASE_URL` 生成；修改后需重新发布渠道清单。
