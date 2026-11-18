@@ -143,8 +143,15 @@ class GitHttpsSource:
             )
         default_sha = snapshot["refs"][snapshot["head"]]
         tree = self.run(["ls-tree", "-r", default_sha], cwd=directory)
-        if any(line.startswith("160000 ") for line in tree.splitlines()):
-            raise DomainError("CAPABILITY_MISSING", 409, "该来源包含子模块，需扩展来源锁后才能就绪")
+        submodules = {}
+        for line in tree.splitlines():
+            meta, separator, path = line.partition("\t")
+            fields = meta.split()
+            if separator and len(fields) == 3 and fields[0] == "160000" and fields[1] == "commit":
+                if not SHA.fullmatch(fields[2]) or not path:
+                    raise DomainError("SOURCE_INVALID", 409, "来源包含无效的子模块引用")
+                submodules[path] = fields[2]
+        snapshot["submodules"] = submodules
         attributes = [
             line.split("\t", 1)[1]
             for line in tree.splitlines()

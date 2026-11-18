@@ -74,7 +74,7 @@ L10NFLOW_SECURE_COOKIES=false .venv/bin/l10nflow serve --bootstrap
 .venv/bin/l10nflow controller --once
 ```
 
-具体部署输入、授权配置、恢复行为和未支持能力见 [M1 运维说明](docs/m1-operations.md)。默认要求 GitHub 使用代理；managed 代理进程、子模块和 LFS 对象导入尚未实现。真实 cn2/GitHub 和浏览器验收待完成。
+具体部署输入、授权配置、恢复行为和未支持能力见 [M1 运维说明](docs/m1-operations.md)。默认要求 GitHub 使用代理；managed 代理进程和 LFS 对象导入尚未实现。子模块 gitlink 会随历史保留，但不拉取子模块内容。真实 cn2/GitHub 和浏览器验收待完成。
 
 ## M2 能力与启动
 

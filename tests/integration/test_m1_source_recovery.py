@@ -4,6 +4,7 @@ import subprocess
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.settings import Settings
 from l10n_platform.storage.models import Operation, RepositoryJob
@@ -69,6 +70,48 @@ def test_recovery_uses_locked_local_or_destination_history_after_upstream_prunes
             for args in recovery_commands
         )
     assert m1["fake"].creations == 1
+
+
+def test_inspect_snapshot_preserves_submodule_gitlinks(tmp_path):
+    source = GitHttpsSource(tmp_path, network=None)
+    head = "a" * 40
+    gitlink = "b" * 40
+
+    def fake_run(args, **kwargs):
+        if args[0] == "for-each-ref":
+            return f"{head} refs/heads/main\n"
+        if args[0] == "symbolic-ref":
+            return "refs/heads/main\n"
+        if args[0] == "cat-file":
+            return ""
+        if args[0] == "ls-tree":
+            return f"160000 commit {gitlink}\t.repos/x/sub\n100644 blob {'c' * 40}\tREADME.md\n"
+        raise AssertionError(args)
+
+    source.run = fake_run
+    snapshot = source.inspect_snapshot(tmp_path)
+    assert snapshot["submodules"] == {".repos/x/sub": gitlink}
+
+
+def test_inspect_snapshot_rejects_invalid_gitlink(tmp_path):
+    source = GitHttpsSource(tmp_path, network=None)
+    head = "a" * 40
+
+    def fake_run(args, **kwargs):
+        if args[0] == "for-each-ref":
+            return f"{head} refs/heads/main\n"
+        if args[0] == "symbolic-ref":
+            return "refs/heads/main\n"
+        if args[0] == "cat-file":
+            return ""
+        if args[0] == "ls-tree":
+            return "160000 commit not-a-sha\t.repos/x/sub\n"
+        raise AssertionError(args)
+
+    source.run = fake_run
+    with pytest.raises(DomainError) as error:
+        source.inspect_snapshot(tmp_path)
+    assert error.value.code == "SOURCE_INVALID"
 
 
 def test_invalid_git_timeout_and_lease_pair_rejected_without_secret_in_error():
