@@ -18,32 +18,33 @@ sudo certbot certonly --webroot -w /var/www/letsencrypt -d l10nflow.example.com
 
 ## 2. 安装目录与账号
 
+本机以 `ubuntu` 服务账号运行；若改用专用账号，需要保证它能访问 uv、Python 与 Node 工具链。
+
 ```bash
-sudo useradd --system --home /srv/l10nflow --shell /usr/sbin/nologin l10nflow
-sudo install -d -o l10nflow -g l10nflow -m 0750 /srv/l10nflow
-sudo install -d -o l10nflow -g l10nflow -m 0700 /var/lib/l10nflow /var/lib/l10nflow/state /var/lib/l10nflow/projects /var/lib/l10nflow/artifacts /var/lib/l10nflow/deploy
-sudo install -d -o l10nflow -g l10nflow -m 0700 /etc/l10nflow /etc/l10nflow/secrets
+sudo install -d -o ubuntu -g ubuntu -m 0750 /srv/l10nflow
+sudo install -d -o ubuntu -g ubuntu -m 0700 /var/lib/l10nflow /var/lib/l10nflow/state /var/lib/l10nflow/projects /var/lib/l10nflow/artifacts /var/lib/l10nflow/deploy
+sudo install -d -o ubuntu -g ubuntu -m 0700 /etc/l10nflow /etc/l10nflow/secrets
 
 # 从当前工作树部署（排除本地状态和依赖目录）。
 # --chown 让目标文件属于服务账号，避免源目录的 ubuntu:ubuntu 权限被保留。
-sudo rsync -a --delete --chown=l10nflow:l10nflow \
+sudo rsync -a --delete --chown=ubuntu:ubuntu \
   --exclude .git --exclude state --exclude .venv --exclude web/node_modules \
   /home/ubuntu/.t3/projects/l10nflow/ /srv/l10nflow/
-sudo chown -R l10nflow:l10nflow /srv/l10nflow
+sudo chown -R ubuntu:ubuntu /srv/l10nflow
 ```
 
-以服务账号安装依赖并构建：
+前端在源工作树构建后再同步（服务账号无需 pnpm store）；Python 依赖在部署目录安装：
 
 ```bash
-sudo -u l10nflow bash -lc 'cd /srv/l10nflow && uv sync --frozen'
-sudo -u l10nflow bash -lc 'cd /srv/l10nflow && corepack pnpm --dir web install --frozen-lockfile && corepack pnpm --dir web build'
+corepack pnpm --dir web build
+sudo -u ubuntu bash -lc 'cd /srv/l10nflow && /home/ubuntu/.local/bin/uv sync --frozen'
 ```
 
 ## 3. 环境文件与密钥
 
 ```bash
 sudo cp /srv/l10nflow/deploy/l10nflow.env.example /etc/l10nflow/l10nflow.env
-sudo chown root:l10nflow /etc/l10nflow/l10nflow.env
+sudo chown root:ubuntu /etc/l10nflow/l10nflow.env
 sudo chmod 0640 /etc/l10nflow/l10nflow.env
 # 按需填写 GitHub App、metrics token 等；不要提交真实值。
 ```
@@ -51,9 +52,9 @@ sudo chmod 0640 /etc/l10nflow/l10nflow.env
 生成主密钥与发行签名密钥（必须使用同一份环境文件，路径才会落在 `/etc/l10nflow/secrets`）：
 
 ```bash
-sudo -u l10nflow bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-secrets'
-sudo -u l10nflow bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-signing-key'
-sudo -u l10nflow bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-db'
+sudo -u ubuntu bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-secrets'
+sudo -u ubuntu bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-signing-key'
+sudo -u ubuntu bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow init-db'
 ```
 
 `init-secrets` 和 `init-signing-key` 都会拒绝覆盖已有文件。主密钥与状态库必须分开备份。
@@ -86,7 +87,7 @@ sudo systemctl status l10nflow-api --no-pager
 
 ```bash
 sudo systemctl stop l10nflow-api
-sudo -u l10nflow bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow serve --bootstrap'
+sudo -u ubuntu bash -lc 'set -a; . /etc/l10nflow/l10nflow.env; set +a; /srv/l10nflow/.venv/bin/l10nflow serve --bootstrap'
 # 从本终端读取一次性初始化证明，打开 https://l10nflow.example.com/admin 完成初始化
 # 初始化成功后 Ctrl-C，再 sudo systemctl start l10nflow-api
 ```
@@ -145,7 +146,7 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 ```bash
 curl -fsS https://l10nflow.example.com/health/ready
 curl -fsS -o /dev/null -w '%{http_code}\n' https://l10nflow.example.com/admin
-sudo journalctl -u l10nflow-api -n 50 --no-pager
+sudo journalctl -u ubuntu-api -n 50 --no-pager
 sudo systemctl status l10nflow-runner l10nflow-controller --no-pager
 ```
 

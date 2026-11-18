@@ -32,7 +32,11 @@ class NetworkClient:
     ):
         validate_destination(url, purpose, allowed_hosts)
         accept = "application/vnd.github+json" if purpose == "github" else "application/json"
-        request_headers = {"Accept": accept, "User-Agent": "L10nFlow/0.1"}
+        request_headers = {
+            "Accept": accept,
+            "Accept-Encoding": "identity",
+            "User-Agent": "L10nFlow/0.1",
+        }
         if headers:
             request_headers.update(headers)
         if token:

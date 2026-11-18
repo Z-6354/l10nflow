@@ -5,8 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=l10nflow
-Group=l10nflow
+User=ubuntu
+Group=ubuntu
 WorkingDirectory=/srv/l10nflow
 EnvironmentFile=/etc/l10nflow/l10nflow.env
 ExecStart=/srv/l10nflow/.venv/bin/l10nflow controller
@@ -15,7 +15,6 @@ RestartSec=10
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
 ReadWritePaths=/var/lib/l10nflow
 LimitNOFILE=65536
 

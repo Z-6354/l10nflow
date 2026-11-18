@@ -194,6 +194,8 @@ def test_approved_proxy_fallback_without_environment_or_direct(monkeypatch):
         )
 
         def handle(request):
+            # Range probes must not receive gzip; partial bodies cannot be decoded.
+            assert request.headers["accept-encoding"] == "identity"
             if proxy.endswith(":1111"):
                 raise httpx.ConnectError("proxy failed", request=request)
             return httpx.Response(200, json={"ok": True})
