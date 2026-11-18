@@ -24,6 +24,7 @@ from l10n_platform.api.routes import (
     public,
     releases,
     resources,
+    runs,
     stats,
     templates,
 )
@@ -32,6 +33,7 @@ from l10n_platform.application.deploy_service import DeployService
 from l10n_platform.application.github_service import GithubService
 from l10n_platform.application.platform_release_service import PlatformReleaseService
 from l10n_platform.application.project_service import ProjectService
+from l10n_platform.application.run_service import RunService
 from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.artifacts.store import ArtifactStore
 from l10n_platform.domain.errors import DomainError
@@ -40,6 +42,7 @@ from l10n_platform.security.secrets import SecretVault
 from l10n_platform.settings import Settings
 from l10n_platform.storage.db import SCHEMA_VERSION, check_schema, make_engine, session_factory
 from l10n_platform.templates.registry import TemplateRegistry
+from l10n_platform.translation.extractor import ExtractorBridge, MissingExtractor
 
 logger = logging.getLogger("l10nflow")
 
@@ -72,6 +75,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.translation_service = TranslationService(
         app.state.sessions, app.state.vault, settings
+    )
+    app.state.extractor = (
+        ExtractorBridge(settings.extractor_bridge, timeout=settings.extractor_timeout_seconds)
+        if settings.extractor_bridge
+        else MissingExtractor()
+    )
+    app.state.runs = RunService(
+        app.state.sessions,
+        app.state.vault,
+        settings,
+        extractor=app.state.extractor,
+        translation_service=app.state.translation_service,
     )
     app.state.artifact_store = ArtifactStore(settings.artifact_root)
     app.state.releases = ReleaseService(app.state.sessions, settings, app.state.artifact_store)
@@ -171,7 +186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
         check_schema(engine)
-        return {"status": "ready", "schema_version": SCHEMA_VERSION, "milestone": "M4-M6"}
+        return {"status": "ready", "schema_version": SCHEMA_VERSION, "milestone": "M7-local"}
 
     app.include_router(auth.router)
     app.include_router(projects.router)
@@ -184,6 +199,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(platform_releases.router)
     app.include_router(builds.router)
     app.include_router(deployments.router)
+    app.include_router(runs.router)
     app.include_router(stats.router)
     app.include_router(public.router)
     app.include_router(downloads.router)

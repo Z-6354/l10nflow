@@ -4,6 +4,8 @@ import { api, errorText } from "../../api/client";
 import type { GithubConnection, Project } from "../../api/client";
 import { Message } from "../../components/Message";
 import { ConfigEditor } from "./Configs";
+import { LocalizationRuns } from "./Runs";
+import { ReleaseOps } from "./ReleaseOps";
 import { platformNames } from "../../platforms";
 
 const states: Record<string, string> = {
@@ -274,6 +276,8 @@ export function ProjectDetail({
           </details>
         )}
       </section>
+      {ready && <LocalizationRuns project={project} />}
+      {ready && <ReleaseOps project={project} />}
       <ConfigEditor key={project.id} project={project} />
     </>
   );

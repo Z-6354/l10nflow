@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Request
+from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor
 from l10n_platform.api.responses import result
@@ -45,6 +46,17 @@ def create_build(project_id: str, body: BuildInput, request: Request, db: DB, ac
         {"platform": body.platform, "arch": body.arch},
     )
     return result(request, build_data(job))
+
+
+@router.get("/projects/{project_id}/builds", response_model=Envelope[list[BuildView]])
+def list_builds(project_id: str, request: Request, db: DB, actor: Actor):
+    rows = db.scalars(
+        select(BuildJob)
+        .where(BuildJob.project_id == project_id)
+        .order_by(BuildJob.created_at.desc())
+        .limit(100)
+    )
+    return result(request, [build_data(row) for row in rows])
 
 
 @router.get("/builds/{build_id}", response_model=Envelope[BuildView])

@@ -37,7 +37,7 @@ def session_factory(engine):
     return sessionmaker(engine, expire_on_commit=False)
 
 
-SCHEMA_VERSION = "0011_scheduler_lease"
+SCHEMA_VERSION = "0012_runs"
 
 
 def check_schema(engine):

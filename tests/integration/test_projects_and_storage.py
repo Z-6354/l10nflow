@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
+from l10n_platform.storage.db import SCHEMA_VERSION
 from l10n_platform.storage.models import AuditEvent, ConfigHead, ConfigRevision
 
 PREFIX = "/api/admin/v1"
@@ -101,7 +102,7 @@ def test_database_scope_and_immutability(admin, project, app):
 
 def test_health_unknown_routes_and_oversized_body(client):
     assert client.get("/health/live").json()["status"] == "ok"
-    assert client.get("/health/ready").json()["schema_version"] == "0011_scheduler_lease"
+    assert client.get("/health/ready").json()["schema_version"] == SCHEMA_VERSION
     assert client.get(f"{PREFIX}/unknown").status_code == 404
     assert client.post(f"{PREFIX}/setup", content=b"x" * 262145).status_code == 413
 

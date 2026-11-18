@@ -269,3 +269,92 @@ def test_invalid_public_base_blocks_channel_without_advancing(app, m3, base):
     m3["settings"].public_base_url = "https://downloads.example.test"
     envelope = publish(app, m3["project_id"], version, [public_id])
     assert envelope["signed"]["sequence"] == 1
+
+
+def test_admin_promotes_publishes_and_lists_release_artifacts(app, m3):
+    admin = m3["admin"]
+    project_id = m3["project_id"]
+    reserved = admin.post(f"{PREFIX}/projects/{project_id}/releases")
+    assert reserved.status_code == 201, reserved.text
+    release = reserved.json()["data"]
+    with write_transaction(app.state.sessions) as db:
+        unsigned = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"bundle-bytes",
+            "web_bundle",
+            visibility="private",
+            release_id=release["id"],
+            stage="unsigned",
+        )
+        unsigned_id = unsigned.id
+    listed = admin.get(
+        f"{PREFIX}/projects/{project_id}/artifacts?release_version={release['version']}"
+    )
+    assert listed.status_code == 200, listed.text
+    assert [row["id"] for row in listed.json()["data"]] == [unsigned_id]
+    promoted = admin.post(
+        f"{PREFIX}/projects/{project_id}/artifacts/{unsigned_id}/promote",
+        json={"visibility": "public"},
+    )
+    assert promoted.status_code == 200, promoted.text
+    final = promoted.json()["data"]
+    assert final["stage"] == "final" and final["visibility"] == "public"
+    assert final["sha256"] == listed.json()["data"][0]["sha256"]
+
+    missing_source = admin.post(
+        f"{PREFIX}/projects/{project_id}/releases/{release['version']}/publish",
+        json={"artifact_ids": [final["id"]]},
+    )
+    assert missing_source.status_code == 422
+    published = admin.post(
+        f"{PREFIX}/projects/{project_id}/releases/{release['version']}/publish",
+        json={"artifact_ids": [final["id"]], "source_sha": "b" * 40},
+    )
+    assert published.status_code == 200, published.text
+    assert published.json()["data"]["state"] == "PUBLISHED"
+    assert published.json()["data"]["source_sha"] == "b" * 40
+
+    channel = admin.post(
+        f"{PREFIX}/projects/{project_id}/channels/web/x64/stable",
+        json={
+            "release_version": release["version"],
+            "artifact_ids": [final["id"]],
+            "compatibility": {},
+            "expected_sequence": 0,
+        },
+    )
+    assert channel.status_code == 200, channel.text
+    channels = admin.get(f"{PREFIX}/projects/{project_id}/channels")
+    assert channels.status_code == 200
+    assert channels.json()["data"][0]["sequence"] == 1
+    assert channels.json()["data"][0]["version"] == release["version"]
+
+
+def test_publish_rejects_unsigned_or_foreign_artifacts(app, m3):
+    admin = m3["admin"]
+    project_id = m3["project_id"]
+    release = admin.post(f"{PREFIX}/projects/{project_id}/releases").json()["data"]
+    with write_transaction(app.state.sessions) as db:
+        unsigned = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"unsigned",
+            "web_bundle",
+            release_id=release["id"],
+            stage="unsigned",
+        )
+        unsigned_id = unsigned.id
+    response = admin.post(
+        f"{PREFIX}/projects/{project_id}/releases/{release['version']}/publish",
+        json={"artifact_ids": [unsigned_id], "source_sha": "c" * 40},
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "ARTIFACT_MISMATCH"
+    assert (
+        admin.post(
+            f"{PREFIX}/projects/{project_id}/releases/{release['version']}/publish",
+            json={"artifact_ids": ["00000000-0000-0000-0000-000000000000"], "source_sha": "c" * 40},
+        ).status_code
+        == 409
+    )

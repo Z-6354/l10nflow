@@ -4,7 +4,7 @@
 
 按固定规则执行上游发现、增量翻译、构建、发行和部署的本地化平台。通用控制面与项目适配器分离，T3 Code 为首个计划适配项目。
 
-**当前交付：M0 基础平台、M1 网络/GitHub/建仓、M2 翻译核心，以及 M3 模板/发行/渠道/公开下载的本地实现。真实外部环境验收待配置。** 已接入 GitHub App OAuth、代理出口、持久建仓与历史导入；真实 App、owner、cn2 代理和回调域名尚未提供。本轮只在合成 GitHub 响应与隔离真实 Git 仓库中验证，没有创建实际 GitHub 仓库、调用模型或部署生产环境。
+**当前交付：M0—M7 的本地实现，以及把提取、翻译、发行、构建、渠道和部署接成可操作流程的 P0 增量。真实外部环境验收待配置。** 已接入 GitHub App OAuth、代理出口、持久建仓与历史导入、可恢复的本地化运行、发行发布与制品提升；真实 App、owner、cn2 代理、提取桥接、模型 Key、构建 runner 和部署目标尚未提供。当前只在合成 GitHub 响应、隔离 Git 仓库和模拟模型响应中验证，没有创建实际 GitHub 仓库、调用真实模型或部署生产环境。
 
 - [阶段实施计划与真实进度](docs/implementation-plan.md)
 - [详细设计原件](docs/specifications/项目实施计划与详细设计.md)
@@ -105,7 +105,25 @@ L10NFLOW_SECURE_COOKIES=false .venv/bin/l10nflow serve --bootstrap
 # 设置 L10NFLOW_PUBLIC_BASE_URL=https://downloads.example.com 后启动
 ```
 
-真实构建 runner、GitHub Release、远程 Web 部署、资源/发行操作界面尚未接入，详见 [M3 运维说明](docs/m3-operations.md)。保存配置不代表对应外部能力已通过验证。
+真实构建 runner、GitHub Release、远程 Web 部署仍待部署输入，详见 [M3 运维说明](docs/m3-operations.md)。保存配置不代表对应外部能力已通过验证。
+
+## 本地化运行与发行操作
+
+- 项目详情页可启动“提取 → 翻译 → 写回”运行；运行记录、步骤状态和错误码可查询，失败步骤可重试或取消。
+- 运行由独立 `l10nflow runner` 进程执行，使用租约令牌防止迟到结果覆盖；服务重启后可继续。
+- 发行版本预留、制品提升为最终制品、版本发布、渠道清单、构建与本地 Web 部署均有管理端操作入口和对应 API。
+- 提取只读取已锁定提交的本地镜像副本；归档中的绝对路径、越界路径和链接会被拒绝。
+
+```bash
+# 另开终端执行本地化运行
+.venv/bin/l10nflow runner
+.venv/bin/l10nflow runner --once
+
+# 真实提取需要固定版本的桥接脚本
+# L10NFLOW_EXTRACTOR_BRIDGE=/opt/l10nflow/extractor.v1.mjs
+```
+
+缺少提取桥接时运行会进入 `CONFIG_BLOCKED` 并按间隔重试，不会静默成功。真实 T3/GT 桥接、模型调用和平台构建仍需对应部署输入。
 
 ## 验证
 
@@ -117,7 +135,7 @@ L10NFLOW_SECURE_COOKIES=false .venv/bin/l10nflow serve --bootstrap
 corepack pnpm --dir web build
 corepack pnpm --dir web test
 
-# 执行上述检查，并核对 TS 契约、生成当前 M1 文件摘要回执
+# 执行上述检查，并核对 TS 契约、生成当前文件摘要回执
 .venv/bin/python scripts/verify.py
 ```
 

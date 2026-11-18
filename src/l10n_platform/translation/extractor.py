@@ -34,6 +34,13 @@ def node_runner(command, *, input_text, timeout, cwd):
     return result.stdout
 
 
+class MissingExtractor:
+    """Real extraction needs the pinned T3/GT bridge; block until it is configured."""
+
+    def extract(self, source_root, source_digest_value, platforms, adapter_revision="t3code-1.0.0"):
+        raise DomainError("CAPABILITY_MISSING", 409, "提取桥接尚未配置")
+
+
 class ExtractorBridge:
     """stdin/stdout extractor.v1 bridge; the pinned Node toolchain runs in the source workspace."""
 

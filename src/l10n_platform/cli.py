@@ -49,6 +49,8 @@ def main():
     restore.add_argument("destination", type=Path)
     schedule = commands.add_parser("scheduler", help="Run unattended discovery ticks")
     schedule.add_argument("--once", action="store_true")
+    run = commands.add_parser("runner", help="Process durable localization runs")
+    run.add_argument("--once", action="store_true")
     args = parser.parse_args()
     settings = Settings()
     if args.command == "init-secrets":
@@ -94,6 +96,11 @@ def main():
         from l10n_platform.workers.scheduler_main import scheduler
 
         scheduler(settings, once=args.once)
+        return
+    if args.command == "runner":
+        from l10n_platform.workers.runner_main import runner
+
+        runner(settings, once=args.once)
         return
     if args.command == "controller":
         from l10n_platform.workers.controller_main import controller

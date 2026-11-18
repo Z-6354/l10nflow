@@ -38,6 +38,7 @@ import { platformNames } from "./platforms";
 import "./style.css";
 import "./m1.css";
 import "./m3.css";
+import "./ops.css";
 
 function App() {
   const [status, setStatus] = useState<SetupStatus | null>(null);
@@ -167,7 +168,7 @@ function App() {
         </a>
         <div className="workspace">
           <span className="workspace-dot" />
-          单节点控制台<span className="workspace-label">M1</span>
+          单节点控制台<span className="workspace-label">M7 本地</span>
         </div>
         <nav aria-label="主导航">
           <button

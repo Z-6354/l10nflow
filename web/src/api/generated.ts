@@ -728,6 +728,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/projects/{project_id}/releases/{version}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish Release */
+        post: operations["publish_release_api_admin_v1_projects__project_id__releases__version__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/projects/{project_id}/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Artifacts */
+        get: operations["list_artifacts_api_admin_v1_projects__project_id__artifacts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/projects/{project_id}/artifacts/{artifact_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Promote Artifact */
+        post: operations["promote_artifact_api_admin_v1_projects__project_id__artifacts__artifact_id__promote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/projects/{project_id}/channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Channels */
+        get: operations["list_channels_api_admin_v1_projects__project_id__channels_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/projects/{project_id}/channels/{platform}/{arch}/{channel}": {
         parameters: {
             query?: never;
@@ -770,7 +838,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Builds */
+        get: operations["list_builds_api_admin_v1_projects__project_id__builds_get"];
         put?: never;
         /** Create Build */
         post: operations["create_build_api_admin_v1_projects__project_id__builds_post"];
@@ -826,6 +895,58 @@ export interface paths {
         put?: never;
         /** Deploy */
         post: operations["deploy_api_admin_v1_projects__project_id__deployments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/projects/{project_id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runs */
+        get: operations["list_runs_api_admin_v1_projects__project_id__runs_get"];
+        put?: never;
+        /** Start Run */
+        post: operations["start_run_api_admin_v1_projects__project_id__runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run */
+        get: operations["get_run_api_admin_v1_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/runs/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Run */
+        post: operations["cancel_run_api_admin_v1_runs__run_id__cancel_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -977,6 +1098,36 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** ArtifactPromoteInput */
+        ArtifactPromoteInput: {
+            /**
+             * Visibility
+             * @default public
+             * @enum {string}
+             */
+            visibility: "private" | "public";
+        };
+        /** ArtifactView */
+        ArtifactView: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Release Id */
+            release_id: string | null;
+            /** Kind */
+            kind: string;
+            /** Stage */
+            stage: string;
+            /** Visibility */
+            visibility: string;
+            /** Sha256 */
+            sha256: string;
+            /** Size */
+            size: number;
+            /** Created At */
+            created_at: number;
+        };
         /** BuildInput */
         BuildInput: {
             /** Release Version */
@@ -1031,6 +1182,21 @@ export interface components {
             };
             /** Expected Sequence */
             expected_sequence: number;
+        };
+        /** ChannelView */
+        ChannelView: {
+            /** Platform */
+            platform: string;
+            /** Arch */
+            arch: string;
+            /** Channel */
+            channel: string;
+            /** Sequence */
+            sequence: number;
+            /** Version */
+            version: string | null;
+            /** Updated At */
+            updated_at: number;
         };
         /** ConfigImport */
         ConfigImport: {
@@ -1201,6 +1367,11 @@ export interface components {
             data: components["schemas"]["AccountView"];
             meta: components["schemas"]["Meta"];
         };
+        /** Envelope[ArtifactView] */
+        Envelope_ArtifactView_: {
+            data: components["schemas"]["ArtifactView"];
+            meta: components["schemas"]["Meta"];
+        };
         /** Envelope[BuildView] */
         Envelope_BuildView_: {
             data: components["schemas"]["BuildView"];
@@ -1286,6 +1457,11 @@ export interface components {
             data: components["schemas"]["ResourcePoolView"];
             meta: components["schemas"]["Meta"];
         };
+        /** Envelope[RunView] */
+        Envelope_RunView_: {
+            data: components["schemas"]["RunView"];
+            meta: components["schemas"]["Meta"];
+        };
         /** Envelope[SetupStatus] */
         Envelope_SetupStatus_: {
             data: components["schemas"]["SetupStatus"];
@@ -1316,6 +1492,24 @@ export interface components {
         Envelope_list_AccountView__: {
             /** Data */
             data: components["schemas"]["AccountView"][];
+            meta: components["schemas"]["Meta"];
+        };
+        /** Envelope[list[ArtifactView]] */
+        Envelope_list_ArtifactView__: {
+            /** Data */
+            data: components["schemas"]["ArtifactView"][];
+            meta: components["schemas"]["Meta"];
+        };
+        /** Envelope[list[BuildView]] */
+        Envelope_list_BuildView__: {
+            /** Data */
+            data: components["schemas"]["BuildView"][];
+            meta: components["schemas"]["Meta"];
+        };
+        /** Envelope[list[ChannelView]] */
+        Envelope_list_ChannelView__: {
+            /** Data */
+            data: components["schemas"]["ChannelView"][];
             meta: components["schemas"]["Meta"];
         };
         /** Envelope[list[ConfigView]] */
@@ -1388,6 +1582,12 @@ export interface components {
         Envelope_list_ResourcePoolView__: {
             /** Data */
             data: components["schemas"]["ResourcePoolView"][];
+            meta: components["schemas"]["Meta"];
+        };
+        /** Envelope[list[RunView]] */
+        Envelope_list_RunView__: {
+            /** Data */
+            data: components["schemas"]["RunView"][];
             meta: components["schemas"]["Meta"];
         };
         /** Envelope[list[UsageStatView]] */
@@ -1790,6 +1990,15 @@ export interface components {
              */
             password: string;
         };
+        /** ReleasePublishInput */
+        ReleasePublishInput: {
+            /** Artifact Ids */
+            artifact_ids: string[];
+            /** Source Sha */
+            source_sha?: string | null;
+            /** Source Tag */
+            source_tag?: string | null;
+        };
         /** ReleaseView */
         ReleaseView: {
             /** Id */
@@ -1849,6 +2058,65 @@ export interface components {
             revision: number;
             /** Routes */
             routes: components["schemas"]["PoolRoute"][];
+        };
+        /** RunInput */
+        RunInput: {
+            /** Pool Id */
+            pool_id: string;
+            /**
+             * Locale
+             * @default zh-CN
+             * @constant
+             */
+            locale: "zh-CN";
+        };
+        /** RunStepView */
+        RunStepView: {
+            /** Name */
+            name: string;
+            /** Position */
+            position: number;
+            /** State */
+            state: string;
+            /** Attempts */
+            attempts: number;
+            /** Error Code */
+            error_code: string | null;
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            } | null;
+            /** Started At */
+            started_at: number | null;
+            /** Finished At */
+            finished_at: number | null;
+        };
+        /** RunView */
+        RunView: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Kind */
+            kind: string;
+            /** State */
+            state: string;
+            /** Phase */
+            phase: string;
+            /** Error Code */
+            error_code: string | null;
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            } | null;
+            /** Attempts */
+            attempts: number;
+            /** Created At */
+            created_at: number;
+            /** Updated At */
+            updated_at: number;
+            /** Steps */
+            steps?: components["schemas"]["RunStepView"][];
         };
         /** SetupInput */
         SetupInput: {
@@ -3434,6 +3702,143 @@ export interface operations {
             };
         };
     };
+    publish_release_api_admin_v1_projects__project_id__releases__version__publish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleasePublishInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_ReleaseView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_artifacts_api_admin_v1_projects__project_id__artifacts_get: {
+        parameters: {
+            query?: {
+                release_version?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_ArtifactView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    promote_artifact_api_admin_v1_projects__project_id__artifacts__artifact_id__promote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArtifactPromoteInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_ArtifactView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_channels_api_admin_v1_projects__project_id__channels_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_ChannelView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_channel_api_admin_v1_projects__project_id__channels__platform___arch___channel__get: {
         parameters: {
             query?: never;
@@ -3528,6 +3933,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_dict_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_builds_api_admin_v1_projects__project_id__builds_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_BuildView__"];
                 };
             };
             /** @description Validation Error */
@@ -3691,6 +4127,136 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_DeploymentView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runs_api_admin_v1_projects__project_id__runs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_RunView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_run_api_admin_v1_projects__project_id__runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_RunView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_api_admin_v1_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_RunView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_run_api_admin_v1_runs__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_RunView_"];
                 };
             };
             /** @description Validation Error */

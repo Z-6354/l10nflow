@@ -39,6 +39,13 @@ export type PublicProject = {
   current_releases: PublicRelease[];
 };
 export type UsageStat = components["schemas"]["UsageStatView"];
+export type RunView = components["schemas"]["RunView"];
+export type RunStep = components["schemas"]["RunStepView"];
+export type Release = components["schemas"]["ReleaseView"];
+export type Artifact = components["schemas"]["ArtifactView"];
+export type Channel = components["schemas"]["ChannelView"];
+export type Build = components["schemas"]["BuildView"];
+export type Deployment = components["schemas"]["DeploymentView"];
 export type Provider = components["schemas"]["ProviderView"];
 export type ModelSpec = components["schemas"]["ModelView"];
 export type Account = components["schemas"]["AccountView"];

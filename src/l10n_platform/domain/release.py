@@ -26,6 +26,37 @@ class ReleaseView(Contract):
     created_at: int
 
 
+class ReleasePublishInput(Contract):
+    artifact_ids: list[str] = Field(min_length=1, max_length=100)
+    source_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    source_tag: str | None = Field(default=None, max_length=64)
+
+
+class ArtifactView(Contract):
+    id: str
+    project_id: str
+    release_id: str | None
+    kind: str
+    stage: str
+    visibility: str
+    sha256: str
+    size: int
+    created_at: int
+
+
+class ArtifactPromoteInput(Contract):
+    visibility: Literal["private", "public"] = "public"
+
+
+class ChannelView(Contract):
+    platform: str
+    arch: str
+    channel: str
+    sequence: int
+    version: str | None
+    updated_at: int
+
+
 class ChannelPublishInput(Contract):
     release_version: str = Field(min_length=1, max_length=32)
     artifact_ids: list[str] = Field(min_length=1, max_length=100)
