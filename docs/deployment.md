@@ -1,6 +1,6 @@
 # 单节点部署（nginx + systemd）
 
-目标拓扑：本机 nginx 终止 TLS，反代到 `127.0.0.1:8000`；API、runner、controller 由 systemd 托管；状态、制品和工作区放在 `/var/lib/l10nflow`。域名 `l10nflow.example.com` 当前与 `t3.example.com` 指向同一公网地址 `203.0.113.10`。
+目标拓扑：本机 nginx 终止 TLS，反代到 `127.0.0.1:8000`；API、runner、controller、scheduler 由 systemd 托管；状态、制品和工作区放在 `/var/lib/l10nflow`。域名 `l10nflow.example.com` 当前与 `t3.example.com` 指向同一公网地址 `203.0.113.10`。
 
 > 本文件是可执行步骤，不代表已经部署或验收。执行前确认 DNS 已生效、端口 80/443 未被其他站点占用。
 
@@ -82,7 +82,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ```bash
 sudo cp /srv/l10nflow/deploy/systemd/l10nflow-*.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now l10nflow-api l10nflow-runner l10nflow-controller
+sudo systemctl enable --now l10nflow-api l10nflow-runner l10nflow-controller l10nflow-scheduler
 sudo systemctl status l10nflow-api --no-pager
 ```
 
@@ -150,7 +150,7 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 curl -fsS https://l10nflow.example.com/health/ready
 curl -fsS -o /dev/null -w '%{http_code}\n' https://l10nflow.example.com/admin
 sudo journalctl -u l10nflow-api -n 50 --no-pager
-sudo systemctl status l10nflow-runner l10nflow-controller --no-pager
+sudo systemctl status l10nflow-runner l10nflow-controller l10nflow-scheduler --no-pager
 ```
 
 公开下载与更新 feed 的绝对 URL 由 `L10NFLOW_PUBLIC_BASE_URL` 生成；修改后需重新发布渠道清单。

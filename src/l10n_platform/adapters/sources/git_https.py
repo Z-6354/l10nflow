@@ -1,7 +1,10 @@
 import base64
 import os
 import re
+import signal
 import subprocess
+import time
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,37 +15,69 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$")
 
 
-def command_runner(arguments, *, cwd=None, env=None, timeout=300):
+def command_runner(arguments, *, cwd=None, env=None, timeout=300, guard=None):
     try:
-        result = subprocess.run(
+        with subprocess.Popen(
             arguments,
             cwd=cwd,
             env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as process:
+            deadline = time.monotonic() + timeout
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(arguments, timeout)
+                    try:
+                        stdout, _ = process.communicate(
+                            timeout=min(remaining, 2) if guard else remaining
+                        )
+                    except subprocess.TimeoutExpired:
+                        if guard and time.monotonic() < deadline:
+                            guard()
+                            continue
+                        raise
+                    break
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                raise
     except (OSError, subprocess.TimeoutExpired):
         raise DomainError("NETWORK_UNAVAILABLE", 503, "Git 命令未能完成", retryable=True) from None
-    if result.returncode:
+    if process.returncode:
         # Never expose stderr: Git may include proxy credentials or remote diagnostics.
         raise DomainError(
             "GIT_OPERATION_FAILED", 503, "Git 操作失败，请核对网络与仓库权限", retryable=True
         )
-    if len(result.stdout) > 16777216:
+    if len(stdout) > 16777216:
         raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "Git 引用清单超过处理范围")
-    return result.stdout
+    # Raw tree paths are byte strings. Keep invalid UTF-8 reversible for
+    # local path lookups; only allowlisted paths can enter the source lock.
+    if arguments[1:3] == ["ls-tree", "-rz"]:
+        return os.fsdecode(stdout)
+    return stdout.decode("utf-8")
 
 
 class GitHttpsSource:
     contract_version = "source.v1"
 
     def __init__(
-        self, root: Path, network, *, timeout=300, runner=command_runner, guard=lambda: None
+        self,
+        root: Path,
+        network,
+        *,
+        timeout=300,
+        runner=command_runner,
+        guard=lambda: None,
+        allowed_gitlinks=(),
     ):
         self.root, self.network, self.timeout, self.runner = root, network, timeout, runner
         self.guard = guard
+        self.allowed_gitlinks = frozenset(allowed_gitlinks)
 
     def environment(self, proxy, token=None, target=None):
         settings = {
@@ -87,6 +122,7 @@ class GitHttpsSource:
                     cwd=cwd,
                     env=self.environment(egress.proxy, token, target),
                     timeout=self.timeout,
+                    guard=self.guard,
                 )
             except DomainError as exc:
                 last = exc
@@ -142,21 +178,25 @@ class GitHttpsSource:
                 ["fsck", "--full", "--no-reflogs", *set(snapshot["refs"].values())], cwd=directory
             )
         default_sha = snapshot["refs"][snapshot["head"]]
-        tree = self.run(["ls-tree", "-r", default_sha], cwd=directory)
-        submodules = {}
-        for line in tree.splitlines():
-            meta, separator, path = line.partition("\t")
+        tree = self.run(["ls-tree", "-rz", default_sha], cwd=directory)
+        submodules, attributes = {}, []
+        for entry in tree.split("\0"):
+            meta, separator, path = entry.partition("\t")
             fields = meta.split()
-            if separator and len(fields) == 3 and fields[0] == "160000" and fields[1] == "commit":
-                if not SHA.fullmatch(fields[2]) or not path:
+            if not entry:
+                continue
+            if not separator or len(fields) != 3 or not path:
+                raise DomainError("SOURCE_INVALID", 409, "Git 树记录无效")
+            if fields[0] == "160000":
+                if fields[1] != "commit" or not SHA.fullmatch(fields[2]):
                     raise DomainError("SOURCE_INVALID", 409, "来源包含无效的子模块引用")
                 submodules[path] = fields[2]
-        snapshot["submodules"] = submodules
-        attributes = [
-            line.split("\t", 1)[1]
-            for line in tree.splitlines()
-            if "\t" in line and line.split("\t", 1)[1].endswith(".gitattributes")
-        ]
+            elif path.endswith(".gitattributes"):
+                attributes.append(path)
+        if submodules.keys() - self.allowed_gitlinks:
+            raise DomainError("CAPABILITY_MISSING", 409, "来源包含尚未核验内容的子模块")
+        if submodules:
+            snapshot["submodules"] = submodules
         for path in attributes:
             content = self.run(["show", f"{default_sha}:{path}"], cwd=directory)
             if re.search(r"filter\s*=\s*lfs", content):
@@ -227,6 +267,7 @@ class GitHttpsSource:
                             egress.proxy, remote_token, remote if remote_token else None
                         ),
                         timeout=self.timeout,
+                        guard=self.guard,
                     )
                     snapshot = self.inspect_snapshot(directory, expected, cached=bool(expected))
                     return directory, snapshot, digest(snapshot)

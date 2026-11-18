@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     github_private_key_file: Path | None = None
     github_callback_url: str | None = None
     operation_lease_seconds: int = Field(default=900, ge=120, le=3600)
-    git_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+    git_timeout_seconds: int = Field(default=300, ge=10, le=1800)
     signing_key_file: Path = Path.home() / ".local/share/l10nflow/keys/release-signing.pem"
     signing_key_id: str = "release-1"
     artifact_root: Path = Path("state/artifacts")

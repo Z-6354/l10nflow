@@ -25,7 +25,7 @@ API 不自行启动后台定时器。控制器只处理数据库中已登记的�
 | `L10NFLOW_GITHUB_CALLBACK_URL` | 已登记的 HTTPS 回调地址，路径必须为 `/api/admin/v1/github/callback` |
 | `L10NFLOW_GITHUB_PROXY_REQUIRED` | 默认 true，拒绝以 direct 策略运行 GitHub 操作；cn2 保持 true |
 | `L10NFLOW_OPERATION_LEASE_SECONDS` | 默认 900 秒，建仓租约；至少为 Git 单命令超时的两倍，各阶段与命令前续约 |
-| `L10NFLOW_GIT_TIMEOUT_SECONDS` | 默认单条 Git 命令 300 秒，应短于租约；大仓库需按实际情况配置 |
+| `L10NFLOW_GIT_TIMEOUT_SECONDS` | 默认单条 Git 命令 300 秒，上限 1800 秒；大仓库需按实际情况配置 |
 
 真实秘密不要填入文档、URL、Git remote 或聊天正文。使用受控部署环境或秘密输入；不要提交 `.env`。GitHub App 和代理需要的具体 owner、安装 ID、域名及地址是部署输入，不能由平台猜测。
 
@@ -63,13 +63,13 @@ OAuth state 随机、短时、单次并绑定原管理员会话。另有独立�
 7. 无浅克隆地读取官方 Git 历史，固定 heads/tags/default HEAD；先保存来源快照，再推送精确 SHA 引用。工作区包含 project/operation/fencing token，不执行上游脚本。
 8. 目标已有不同或额外引用时阻断；禁止 force/mirror push、删历史或覆盖 tag。推送完成后读回所有 refs，设置并核实默认分支、repo ID 和私有性后，才把 operation 标为 SUCCEEDED。
 
-每个状态更新和 Git 命令前检查租约与连接是否仍有效。旧 token 或过期租约的结果只记审计，不覆盖后继状态。每次失败保留审计、attempt 和下一次重试时间。网络/5xx 有退避；真实 Retry-After / rate-limit reset 影响重试时间；一般 403 不当作额度耗尽。
+每个状态更新和 Git 命令前检查租约与连接是否仍有效。等待 Git 命令期间约每两秒重新校验，撤销、租约失效或超时会终止本地 Git 进程组。已被 GitHub 接受的推送需要在重试时核对远端引用。控制器串行处理建仓任务，发行发现由独立的 `l10nflow scheduler` 进程处理。旧 token 或过期租约的结果只记审计，不覆盖后继状态。每次失败保留审计、attempt 和下一次重试时间。网络/5xx 有退避；真实 Retry-After / rate-limit reset 影响重试时间；一般 403 不当作额度耗尽。
 
 若历史已推送而本地完成落库中断，恢复仍使用原 source snapshot。先核验同操作的既有本地镜像及完整对象图；本地缓存丢失时，使用已经验证并绑定 repo ID 的目标仓库及受限 installation token 恢复；最后才尝试上游。即使官方分支已经改写并清理旧对象，只要本地或已推送目标仍有锁定历史，就不依赖上游重克隆。不会把新上游默认为同一次导入的输入。
 
 SQLite 的授权/租约读取与状态写入统一置于 `BEGIN IMMEDIATE` 事务中，关闭“检查后撤销、再迟到写成功”的窗口；外部调用不持有该写事务。启动时拒绝租约短于 Git 单命令超时两倍的组合，配置错误不回显 SecretStr 输入。
 
-子模块以 gitlink 形式随主仓库历史保留，但不递归拉取子模块内容；依赖子模块内容的完整构建仍标记为不支持。LFS 内容对象仍返回 CAPABILITY_MISSING，不把指针文件视作对象导入完成。仓库建仓通过也不等于客户端或翻译已 ready。
+仅 `t3code` 适配器的官方上游 `pingdotgg/t3code` 可对 `.repos/alchemy-effect/submodules/distilled` 和 `.repos/alchemy-effect/submodules/floci` 保留 gitlink，不递归拉取内容。默认提交树中的其他 gitlink 会阻断来源校验。尚未实现项目级子模块下载策略；接入真实构建时需要核验实际依赖的源码是否齐备。LFS 内容对象仍返回 CAPABILITY_MISSING，不把指针文件视作对象导入完成。仓库建仓通过也不等于客户端或翻译已 ready。
 
 ## 本地验收与尚缺证据
 

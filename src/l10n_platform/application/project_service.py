@@ -2,6 +2,7 @@ import time
 
 from sqlalchemy import select, update
 
+from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
@@ -15,6 +16,13 @@ from l10n_platform.storage.models import (
     RepositoryJob,
 )
 from l10n_platform.storage.transactions import write_transaction
+
+T3_REFERENCE_GITLINKS = frozenset(
+    {
+        ".repos/alchemy-effect/submodules/distilled",
+        ".repos/alchemy-effect/submodules/floci",
+    }
+)
 
 
 class ProjectService:
@@ -163,6 +171,12 @@ class ProjectService:
             owner, name, upstream = project.owner, project.repo_name, project.upstream_url
             installation_id, snapshot = connection.installation_id, job.network_snapshot
             expected_source = job.source_snapshot or None
+            allowed_gitlinks = (
+                T3_REFERENCE_GITLINKS
+                if project.adapter_id == "t3code"
+                and repository_name(upstream) == "pingdotgg/t3code"
+                else frozenset()
+            )
         self.stage(operation_id, token, "GITHUB_PREFLIGHT")
         preflight = self.github.preflight(connection_id, owner, snapshot)
         if not preflight["ready"]:
@@ -179,6 +193,7 @@ class ProjectService:
             source_network,
             timeout=self.settings.git_timeout_seconds,
             guard=lambda: self.guard(operation_id, token),
+            allowed_gitlinks=allowed_gitlinks,
         )
         self.stage(operation_id, token, "REPOSITORY_RECONCILING")
         with self.sessions() as db:

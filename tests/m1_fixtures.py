@@ -195,7 +195,7 @@ def m1(app, admin, project, tmp_path):
     fake.on_create = lambda: git("init", "--bare", str(target))
     commands = []
 
-    def isolated_runner(args, *, cwd=None, env=None, timeout=300):
+    def isolated_runner(args, *, cwd=None, env=None, timeout=300, guard=None):
         commands.append((list(args), dict(env)))
         translated = [
             source.as_uri()
@@ -207,7 +207,11 @@ def m1(app, admin, project, tmp_path):
         ]
         # Test-only transport substitution. Production exposes no file-protocol switch.
         return command_runner(
-            translated, cwd=cwd, env={**env, "GIT_ALLOW_PROTOCOL": "file"}, timeout=timeout
+            translated,
+            cwd=cwd,
+            env={**env, "GIT_ALLOW_PROTOCOL": "file"},
+            timeout=timeout,
+            guard=guard,
         )
 
     app.state.project_service.source_factory = partial(GitHttpsSource, runner=isolated_runner)

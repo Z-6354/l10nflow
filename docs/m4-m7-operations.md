@@ -22,7 +22,7 @@
 
 ## 无人值守调度（M7）
 
-- `l10nflow scheduler` 运行调度循环：每次 tick 先处理已登记的建仓操作，再对启用且开启调度策略的项目做到期发现。
+- `l10nflow scheduler` 运行调度循环：对启用且开启调度策略的项目做到期发现。建仓由独立的 `l10nflow controller` 进程处理。
 - 到期项目在短写事务中领取：记录 `RUNNING`、递增 `lease_token` 并推进 `next_discovery_at`；发现调用在事务外执行，完成时只有仍持有该令牌才写回，迟到结果不得覆盖后继领取。失败记录 `CONFIG_BLOCKED`/`WAITING`/`FAILED` 与原因，下一周期自动重试；崩溃的 `RUNNING` 在间隔到期后可重新领取。
 - 默认发现适配器未配置时返回 `CAPABILITY_MISSING`，调度状态为 `CONFIG_BLOCKED`，不会静默成功或无限快速重试。
 - `l10nflow scheduler --once` 只执行一次，用于受控检查。

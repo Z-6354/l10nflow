@@ -1,5 +1,5 @@
 [Unit]
-Description=L10nFlow repository controller and discovery scheduler
+Description=L10nFlow repository creation controller
 After=network-online.target
 Wants=network-online.target
 
@@ -9,7 +9,7 @@ User=ubuntu
 Group=ubuntu
 WorkingDirectory=/srv/l10nflow
 EnvironmentFile=/etc/l10nflow/l10nflow.env
-ExecStart=/srv/l10nflow/.venv/bin/l10nflow scheduler
+ExecStart=/srv/l10nflow/.venv/bin/l10nflow controller
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true

@@ -1,10 +1,13 @@
+import os
 import shutil
 import subprocess
 
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from l10n_platform.adapters.sources.git_https import GitHttpsSource
+from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
+from l10n_platform.application.project_service import T3_REFERENCE_GITLINKS
+from l10n_platform.application.source_workspace import materialize
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.settings import Settings
 from l10n_platform.storage.models import Operation, RepositoryJob
@@ -74,23 +77,90 @@ def test_recovery_uses_locked_local_or_destination_history_after_upstream_prunes
 
 def test_inspect_snapshot_preserves_submodule_gitlinks(tmp_path):
     source = GitHttpsSource(tmp_path, network=None)
-    head = "a" * 40
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-b", "main")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+    )
+    source.run = lambda args, **kwargs: command_runner(["git", *args], cwd=tmp_path)
+    non_utf8 = os.fsdecode(b"ordinary-\xff.txt")
+    (tmp_path / non_utf8).write_text("ordinary source", encoding="utf-8")
+    git("add", "--", non_utf8)
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "raw path",
+    )
+    assert "submodules" not in source.inspect_snapshot(tmp_path)
     gitlink = "b" * 40
+    path = ".repos/测试/module\twith\nnewline"
+    git("update-index", "--add", "--cacheinfo", f"160000,{gitlink},{path}")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "gitlink",
+    )
+    with pytest.raises(DomainError) as error:
+        source.inspect_snapshot(tmp_path)
+    assert error.value.code == "CAPABILITY_MISSING"
+    source.allowed_gitlinks = frozenset({path})
+    assert source.inspect_snapshot(tmp_path)["submodules"] == {path: gitlink}
 
-    def fake_run(args, **kwargs):
-        if args[0] == "for-each-ref":
-            return f"{head} refs/heads/main\n"
-        if args[0] == "symbolic-ref":
-            return "refs/heads/main\n"
-        if args[0] == "cat-file":
-            return ""
-        if args[0] == "ls-tree":
-            return f"160000 commit {gitlink}\t.repos/x/sub\n100644 blob {'c' * 40}\tREADME.md\n"
-        raise AssertionError(args)
 
-    source.run = fake_run
-    snapshot = source.inspect_snapshot(tmp_path)
-    assert snapshot["submodules"] == {".repos/x/sub": gitlink}
+def test_t3_import_preserves_reference_gitlinks_without_fetching(admin, app, m1, tmp_path):
+    git = m1["git"]
+    entries = {path: f"{index:040x}" for index, path in enumerate(sorted(T3_REFERENCE_GITLINKS), 1)}
+    for path, sha in entries.items():
+        git("update-index", "--add", "--cacheinfo", f"160000,{sha},{path}")
+    catalog = m1["source"] / "apps/web/src/i18n/translations/en.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text('{"0c78b0e06b1fb829":"Hello"}', encoding="utf-8")
+    git("add", "apps")
+    git("commit", "-m", "Add reference pointers and catalog")
+    head = git("rev-parse", "HEAD")
+    response = admin.post(
+        f"/api/admin/v1/projects/{m1['project']['project_id']}/repository",
+        json={"connection_id": m1["connection_id"]},
+    )
+    assert response.status_code == 202, response.text
+    operation_id = response.json()["data"]["id"]
+    assert app.state.project_service.step(operation_id)
+    with app.state.sessions() as db:
+        job = db.get(RepositoryJob, operation_id)
+        assert db.get(Operation, operation_id).state == "SUCCEEDED"
+        assert job.source_snapshot["submodules"] == entries
+
+    assert git("rev-parse", "refs/heads/main", cwd=m1["target"]) == head
+    assert git("ls-tree", "-r", head, cwd=m1["target"]) == git("ls-tree", "-r", head)
+    for path, sha in entries.items():
+        assert git("ls-tree", head, path, cwd=m1["target"]) == f"160000 commit {sha}\t{path}"
+        with pytest.raises(subprocess.CalledProcessError):
+            git("cat-file", "-e", sha, cwd=m1["target"])
+    assert not any(
+        "submodule" in args or "--recurse-submodules" in args for args, _ in m1["commands"]
+    )
+    source = materialize(m1["target"], head, tmp_path / "materialized")
+    assert (source / catalog.relative_to(m1["source"])).read_bytes() == catalog.read_bytes()
+    for path in entries:
+        assert not list((source / path).glob("*"))
 
 
 def test_inspect_snapshot_rejects_invalid_gitlink(tmp_path):
@@ -105,7 +175,7 @@ def test_inspect_snapshot_rejects_invalid_gitlink(tmp_path):
         if args[0] == "cat-file":
             return ""
         if args[0] == "ls-tree":
-            return "160000 commit not-a-sha\t.repos/x/sub\n"
+            return "160000 commit not-a-sha\t.repos/x/sub\0"
         raise AssertionError(args)
 
     source.run = fake_run
