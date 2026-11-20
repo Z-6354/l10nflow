@@ -16,11 +16,12 @@ from pydantic import SecretStr
 from sqlalchemy import func, select
 
 from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
-from l10n_platform.application import scheduled_windows, source_workspace
+from l10n_platform.application import run_service, scheduled_windows, source_workspace
 from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
 from l10n_platform.application.windows_collection import WindowsCollection
 from l10n_platform.domain.catalog import ExtractedUnit, OccurrenceInput
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.domain.failure import UnexpectedBatches
 from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
 from l10n_platform.orchestration.scheduler import Scheduler
 from l10n_platform.storage.models import (
@@ -198,6 +199,47 @@ def test_unexpected_run_error_records_safe_diagnostic(app, m2, tmp_path, monkeyp
             db.scalar(select(TranslationJob).where(TranslationJob.run_id == run_id)).state
             == "FAILED"
         )
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_diagnostic_exception_does_not_block_failed_run(app, m2, tmp_path, monkeypatch, batched):
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head)
+    app.state.runs.extractor = FixtureExtractor([unit("Save", "button", "save")])
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("private diagnostic payload")
+
+    def fail_translation(*args, **kwargs):
+        error = OSError([], "private provider payload")
+        if batched:
+            raise UnexpectedBatches(1, [(1, error)]) from error
+        raise error
+
+    if batched:
+        monkeypatch.setattr(UnexpectedBatches, "diagnostic", crash)
+    else:
+        monkeypatch.setattr(run_service, "safe_failure", crash)
+    monkeypatch.setattr(app.state.runs.translation_service.executor, "run", fail_translation)
+    run_id = start(m2["admin"], project_id, m2["pool"]["id"]).json()["data"]["id"]
+    assert app.state.runs.tick() == 1
+    data = get(m2["admin"], run_id)
+    assert (data["state"], data["error_code"]) == ("FAILED", "INTERNAL_ERROR")
+    step = next(step for step in data["steps"] if step["name"] == "TRANSLATE")
+    assert (step["state"], step["error_code"]) == ("FAILED", "INTERNAL_ERROR")
+    with app.state.sessions() as db:
+        event = db.scalar(
+            select(AuditEvent).where(
+                AuditEvent.target == run_id, AuditEvent.event == "LOCALIZATION_RUN_FAILED"
+            )
+        )
+        assert event.redacted_json == {
+            "code": "INTERNAL_ERROR",
+            "state": "FAILED",
+            "step": "TRANSLATE",
+            "diagnostic": {"type": "INTERNAL_ERROR", "message": "Failure diagnostic unavailable"},
+        }
 
 
 @pytest.mark.parametrize("moved_tag,full_website", [(False, False), (True, False), (False, True)])

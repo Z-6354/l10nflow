@@ -29,15 +29,17 @@ def safe_failure(error):
             )
     # Exception strings and SQL parameters can contain credentials or source text.
     # Report only controlled descriptions plus metadata that does not carry input.
+    err_no = error.errno if isinstance(error, OSError) else None
+    errno_name = (
+        errno.errorcode.get(err_no)
+        if isinstance(err_no, int) and not isinstance(err_no, bool)
+        else None
+    )
     return {
         "type": kind,
         "message": _MESSAGES.get(kind, "An unexpected operation failed"),
         "frames": frames[-8:],
-        **(
-            {"errno": errno.errorcode[error.errno]}
-            if isinstance(error, OSError) and error.errno in errno.errorcode
-            else {}
-        ),
+        **({"errno": errno_name} if errno_name is not None else {}),
     }
 
 

@@ -1,9 +1,10 @@
+import errno
 from types import SimpleNamespace
 
 import pytest
 
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.domain.failure import UnexpectedBatches
+from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
 from l10n_platform.translation.executor import Executor, JobContext
 
 
@@ -54,3 +55,14 @@ def test_unexpected_batch_failure_preserves_redacted_context(monkeypatch, worker
     )
     assert "secret" not in str(result)
     assert persisted == (["c"] if workers > 1 else [])
+
+
+@pytest.mark.parametrize(
+    "number, expected", [([], None), (True, None), ("2", None), (errno.ENOENT, "ENOENT")]
+)
+def test_safe_failure_only_maps_integer_errno(number, expected):
+    error = OSError(number, "private provider payload")
+    result = safe_failure(error)
+    batch = UnexpectedBatches(1, [(1, error)]).diagnostic()["batches"][0]
+    assert result.get("errno") == batch.get("errno") == expected
+    assert "private provider payload" not in str(result)

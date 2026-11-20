@@ -297,11 +297,18 @@ class RunService:
             except DomainError as error:
                 self._fail(run_id, token, error.code, error.retryable, error.retry_after)
             except Exception as error:
-                diagnostic = (
-                    error.diagnostic()
-                    if isinstance(error, UnexpectedBatches)
-                    else safe_failure(error)
-                )
+                try:
+                    diagnostic = (
+                        error.diagnostic()
+                        if isinstance(error, UnexpectedBatches)
+                        else safe_failure(error)
+                    )
+                except Exception:
+                    # Diagnostics are best effort. Always persist the original run failure.
+                    diagnostic = {
+                        "type": "INTERNAL_ERROR",
+                        "message": "Failure diagnostic unavailable",
+                    }
                 self._fail(run_id, token, "INTERNAL_ERROR", False, None, diagnostic=diagnostic)
 
     def _extract(self, run_id, spec, token):
