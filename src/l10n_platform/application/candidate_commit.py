@@ -1,0 +1,162 @@
+"""Build a T3 localization commit without checking out or executing upstream code."""
+
+import json
+import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH, render_workflow
+from l10n_platform.adapters.sources.git_https import SHA, command_runner
+from l10n_platform.application.source_workspace import _environment
+from l10n_platform.domain.errors import DomainError
+
+CATALOGS = {
+    f"{directory}/en.json": f"{directory}/zh.json"
+    for directory in (
+        f"apps/{platform}/src/i18n/translations" for platform in ("web", "desktop", "mobile")
+    )
+}
+KEY = re.compile(r"[0-9a-f]{8,64}")
+WINDOWS_PACKAGER = "scripts/build-desktop-artifact.ts"
+# Compatibility adjustment ratified by the real Windows acceptance build. Future
+# upstream revisions require their own reviewed blob before changing this limit.
+WINDOWS_PACKAGER_LIMITS = {"9d34e2412b327f03f20f88385ee835209ffa3b6b": (80, 100)}
+
+
+def _apply_windows_compatibility(git, read_blob, head, directory):
+    entry = git("ls-tree", head, "--", WINDOWS_PACKAGER)
+    prefix, separator, path = entry.partition("\t")
+    fields = prefix.split()
+    if not separator or path != WINDOWS_PACKAGER or len(fields) != 3:
+        return
+    mode, object_type, blob = fields
+    limits = WINDOWS_PACKAGER_LIMITS.get(blob)
+    if limits is None:
+        return
+    if (mode, object_type) != ("100644", "blob"):
+        raise DomainError("SOURCE_INVALID", 409, "Windows 打包脚本必须是普通文件")
+    old, new = (f"export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = {limit};" for limit in limits)
+    code = read_blob(blob)
+    if code.count(old) != 1:
+        raise DomainError("SOURCE_CONFLICT", 409, "Windows 载荷兼容补丁未匹配唯一声明")
+    payload = Path(directory) / "windows-packager.ts"
+    payload.write_bytes(code.replace(old, new).encode("utf-8"))
+    patched = git("hash-object", "-w", "--no-filters", str(payload))
+    git("update-index", "--add", "--cacheinfo", f"100644,{patched},{WINDOWS_PACKAGER}")
+
+
+def write_candidate(
+    mirror: Path,
+    head: str,
+    catalogs: dict,
+    timestamp: int,
+    *,
+    guard=None,
+    windows_version=None,
+    strip_workflows=False,
+    windows_compatibility=False,
+):
+    if not SHA.fullmatch(head) or not catalogs or not catalogs.keys() <= CATALOGS.keys():
+        raise DomainError("SOURCE_INVALID", 409, "汉化候选的 Git 提交或目录无效")
+    env = {
+        **_environment(),
+        "GIT_AUTHOR_NAME": "L10nFlow",
+        "GIT_AUTHOR_EMAIL": "l10nflow@example.invalid",
+        "GIT_COMMITTER_NAME": "L10nFlow",
+        "GIT_COMMITTER_EMAIL": "l10nflow@example.invalid",
+        "GIT_AUTHOR_DATE": f"@{timestamp} +0000",
+        "GIT_COMMITTER_DATE": f"@{timestamp} +0000",
+        # No checkout, filters, signing or hooks from the upstream tree.
+        "GIT_CONFIG_COUNT": "3",
+        "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": "/dev/null",
+        "GIT_CONFIG_KEY_1": "commit.gpgSign",
+        "GIT_CONFIG_VALUE_1": "false",
+        "GIT_CONFIG_KEY_2": "i18n.commitEncoding",
+        "GIT_CONFIG_VALUE_2": "UTF-8",
+    }
+
+    def run_git(*args):
+        if guard is not None:
+            guard()
+        return command_runner(["git", *args], cwd=mirror, env=env, guard=guard)
+
+    def git(*args):
+        return run_git(*args).strip()
+
+    def catalog_at(path, *, optional=False):
+        entry = git("ls-tree", head, "--", path)
+        if not entry and optional:
+            return {}
+        if not entry.startswith("100644 blob ") or not entry.endswith(f"\t{path}"):
+            raise DomainError("SOURCE_INVALID", 409, "汉化目录必须包含普通 JSON 文件")
+        try:
+            value = json.loads(git("show", f"{head}:{path}"))
+        except (ValueError, UnicodeError):
+            raise DomainError("SOURCE_INVALID", 409, "源语言目录 JSON 无效") from None
+        if not isinstance(value, dict):
+            raise DomainError("SOURCE_INVALID", 409, "源语言目录不是 JSON 对象")
+        return value
+
+    with TemporaryDirectory(prefix="l10nflow-candidate-index-") as temp:
+        env["GIT_INDEX_FILE"] = str(Path(temp) / "index")
+        git("read-tree", head)
+        for source_path, translations in sorted(catalogs.items()):
+            source = catalog_at(source_path)
+            target_path = CATALOGS[source_path]
+            target = catalog_at(target_path, optional=True)
+            if not translations or any(
+                not isinstance(key, str)
+                or not KEY.fullmatch(key)
+                or not isinstance(source.get(key), str)
+                or not isinstance(text, str)
+                or not text.strip()
+                for key, text in translations.items()
+            ):
+                raise DomainError("SOURCE_CONFLICT", 409, "译文不属于锁定提交的语言目录")
+            target.update(translations)
+            payload = Path(temp) / "catalog.json"
+            try:
+                payload.write_text(
+                    json.dumps(target, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except (ValueError, UnicodeError):
+                raise DomainError("SOURCE_INVALID", 409, "译文目录编码无效") from None
+            blob = git("hash-object", "-w", "--no-filters", str(payload))
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},{target_path}")
+        if strip_workflows or windows_version is not None:
+            to_remove = []
+            for entry in git("ls-tree", "-rz", head).split("\0"):
+                if not entry:
+                    continue
+                _, separator, path = entry.partition("\t")
+                if not separator:
+                    raise DomainError("SOURCE_INVALID", 409, "Git 树记录无效")
+                folded = path.casefold()
+                if folded in (".github", ".github/workflows"):
+                    raise DomainError("SOURCE_INVALID", 409, "上游工作流目录被文件占用")
+                if folded.startswith(".github/workflows/"):
+                    to_remove.append(path)
+            # update-index --force-remove requires a work-tree path even though it only
+            # removes entries from the index. Point it at our empty scratch directory.
+            for start in range(0, len(to_remove), 100):
+                git(
+                    f"--work-tree={temp}",
+                    "--literal-pathspecs",
+                    "update-index",
+                    "--force-remove",
+                    "--",
+                    *to_remove[start : start + 100],
+                )
+        if windows_compatibility:
+            _apply_windows_compatibility(
+                git, lambda oid: run_git("cat-file", "blob", oid), head, temp
+            )
+        if windows_version is not None:
+            payload = Path(temp) / "workflow.yml"
+            payload.write_text(render_workflow(windows_version), encoding="utf-8")
+            blob = git("hash-object", "-w", "--no-filters", str(payload))
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},{WORKFLOW_PATH}")
+        tree = git("write-tree")
+        return git("commit-tree", tree, "-p", head, "-m", "Apply verified L10nFlow translations")

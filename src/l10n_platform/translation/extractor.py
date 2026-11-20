@@ -27,6 +27,8 @@ def node_runner(command, *, input_text, timeout, cwd):
         )
     except (OSError, subprocess.TimeoutExpired):
         raise DomainError("CAPABILITY_MISSING", 409, "提取桥接未能执行") from None
+    if result.returncode == 4:
+        raise DomainError("SOURCE_CATALOG_UNAVAILABLE", 409, "锁定的上游版本缺少可用语言目录")
     if result.returncode:
         raise DomainError("SOURCE_INVALID", 409, "提取桥接失败，需检查适配器版本")
     if len(result.stdout) > MAX_OUTPUT:

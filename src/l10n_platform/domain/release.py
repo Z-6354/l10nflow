@@ -24,6 +24,7 @@ class ReleaseView(Contract):
     state: str
     source_sha: str | None
     created_at: int
+    website_download_only: bool = False
 
 
 class ReleasePublishInput(Contract):

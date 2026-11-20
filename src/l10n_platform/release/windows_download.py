@@ -1,0 +1,122 @@
+"""Publish a verified Windows installer for website downloads, never for auto-update."""
+
+import time
+
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.release import retention
+from l10n_platform.security.auth import audit
+from l10n_platform.storage.models import Artifact, BuildJob, Project, Release
+
+
+def website_only(release):
+    lock = release.release_lock or {}
+    return lock.get("delivery_intent") == "windows_website" or bool(lock.get("windows_download"))
+
+
+def stage(db, run, build_result):
+    checkpoint = run.spec.get("windows_build") or {}
+    job = db.get(BuildJob, checkpoint.get("job_id")) if checkpoint.get("job_id") else None
+    submitted = checkpoint.get("submitted") or {}
+    if (
+        job is None
+        or job.project_id != run.project_id
+        or job.state != "VERIFIED"
+        or job.id != build_result.get("job_id")
+        or job.candidate_sha != submitted.get("candidate_sha")
+        or (job.platform, job.arch, job.kind) != ("windows", "x64", "installer")
+    ):
+        raise DomainError("BUILD_INVALID", 409, "缺少本轮已验收的 Windows 构建")
+    release = db.get(Release, job.release_id)
+    data = job.result_json or {}
+    entries = data.get("artifacts") or []
+    actions = data.get("actions") or {}
+    dispatch = submitted.get("dispatch_plan") or {}
+    if (
+        release is None
+        or release.project_id != run.project_id
+        or not website_only(release)
+        or len(entries) != 1
+    ):
+        raise DomainError("ARTIFACT_MISMATCH", 409, "本轮 Windows 发行缺少唯一制品")
+    info = entries[0]
+    record = {
+        "artifact_id": info.get("artifact_id"),
+        "sha256": info.get("sha256"),
+        "name": f"T3-Code-{release.version}-x64.exe",
+        "candidate_sha": job.candidate_sha,
+    }
+    if (
+        release.version != checkpoint.get("version")
+        or info.get("logical_name") != record["name"]
+        or actions.get("candidate_sha") != job.candidate_sha
+        or (
+            dispatch.get("dispatch_id")
+            and any(actions.get(key) != dispatch[key] for key in ("workflow_sha", "dispatch_id"))
+        )
+    ):
+        raise DomainError("SOURCE_CONFLICT", 409, "Windows 发行与构建锁不一致")
+    lock = dict(release.release_lock or {})
+    if lock.get("windows_download") not in (None, record):
+        raise DomainError("SOURCE_CONFLICT", 409, "Windows 下载发行已经锁定其他制品")
+    if release.state not in {"RESERVED", "PUBLISHED"} or (
+        release.state == "PUBLISHED" and lock.get("windows_download") != record
+    ):
+        raise DomainError("PRECONDITION_FAILED", 409, "此发行不可暂存为 Windows 下载")
+    artifact = _artifact(db, release, record)
+    if release.state == "RESERVED":
+        artifact.stage, artifact.visibility = "final", "private"
+        release.source_sha = run.spec["source_head"]
+        release.release_lock = {**lock, "windows_download": record}
+        if dispatch.get("dispatch_id"):
+            release.release_lock = {
+                **release.release_lock,
+                "windows_build_provenance": {
+                    "candidate_sha": job.candidate_sha,
+                    "workflow_sha": actions["workflow_sha"],
+                    "dispatch_id": actions["dispatch_id"],
+                    "actions_run_id": actions["actions_run_id"],
+                },
+            }
+    return release, artifact
+
+
+def _artifact(db, release, record):
+    artifact = db.get(Artifact, record["artifact_id"]) if record.get("artifact_id") else None
+    if (
+        artifact is None
+        or artifact.release_id != release.id
+        or artifact.project_id != release.project_id
+        or artifact.kind != "installer"
+        or artifact.sha256 != record.get("sha256")
+        or artifact.candidate_sha != record.get("candidate_sha")
+    ):
+        raise DomainError("ARTIFACT_MISMATCH", 409, "本轮 Windows 安装包与发行锁不一致")
+    return artifact
+
+
+def publish(db, release, artifact_ids, *, actor, retention_count):
+    lock = release.release_lock or {}
+    record = lock.get("windows_download")
+    if not record or set(artifact_ids) != {record["artifact_id"]}:
+        raise DomainError("ARTIFACT_MISMATCH", 409, "请选择此发行唯一的 Windows 安装包")
+    if release.state == "PUBLISHED":
+        return
+    project = db.get(Project, release.project_id)
+    if project is None or not project.enabled or project.page_visibility != "public":
+        raise DomainError("CONFIG_BLOCKED", 409, "需要先启用并公开客户项目页")
+    artifact = _artifact(db, release, record)
+    if release.state != "RESERVED" or artifact.stage != "final" or not release.source_sha:
+        raise DomainError("PRECONDITION_FAILED", 409, "Windows 下载发行尚未就绪")
+    artifact.visibility = "public"
+    release.state, release.published_at = "PUBLISHED", int(time.time())
+    release.release_lock = {**lock, "artifact_ids": [artifact.id], "artifacts": [artifact.sha256]}
+    audit(
+        db,
+        actor,
+        "WINDOWS_DOWNLOAD_PUBLISHED",
+        release.id,
+        project.id,
+        {"version": release.version, "candidate_sha": artifact.candidate_sha},
+    )
+    db.flush()
+    retention.enforce(db, project.id, retention_count, protect={release.id})

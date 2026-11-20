@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
@@ -67,6 +68,7 @@ class Project(Base):
     source_visibility: Mapped[str] = mapped_column(default="private")
     artifact_visibility: Mapped[str] = mapped_column(default="private")
     page_visibility: Mapped[str] = mapped_column(default="private")
+    windows_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     row_version: Mapped[int] = mapped_column(default=1)
     created_at: Mapped[int] = mapped_column(Integer)
 
@@ -649,6 +651,35 @@ class ProjectSchedule(Base):
     reason: Mapped[str | None]
     lease_token: Mapped[int] = mapped_column(default=0)
     wake_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+
+class UpstreamRelease(Base):
+    __tablename__ = "upstream_releases"
+    __table_args__ = (
+        Index("ix_upstream_releases_project_repository_tag", "project_id", "repository", "tag"),
+    )
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    github_release_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    repository: Mapped[str] = mapped_column(String(201))
+    tag: Mapped[str] = mapped_column(String(255))
+    commit_sha: Mapped[str] = mapped_column(String(40))
+    discovered_at: Mapped[int] = mapped_column(Integer)
+    localization_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
+
+
+class UpstreamPlatformRun(Base):
+    __tablename__ = "upstream_platform_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "github_release_id"],
+            ["upstream_releases.project_id", "upstream_releases.github_release_id"],
+        ),
+        ForeignKeyConstraint(["project_id", "run_id"], ["runs.project_id", "runs.id"]),
+    )
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    github_release_id: Mapped[int] = mapped_column(primary_key=True)
+    platform: Mapped[str] = mapped_column(String(16), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(36))
 
 
 class Run(Base):

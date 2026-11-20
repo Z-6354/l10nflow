@@ -100,13 +100,13 @@ if (missingCatalogs.length > 0) {
   process.stderr.write(
     `extractor.v1: required catalog missing: ${missingCatalogs.join("; ")}\n`,
   );
-  process.exit(3);
+  process.exit(4);
 }
 if (emptyCatalogs.length > 0) {
   process.stderr.write(
     `extractor.v1: required catalog has no usable entries: ${emptyCatalogs.join(", ")}\n`,
   );
-  process.exit(3);
+  process.exit(4);
 }
 if (skipped > 0) {
   process.stderr.write(`extractor.v1: skipped ${skipped} non-catalog entries\n`);

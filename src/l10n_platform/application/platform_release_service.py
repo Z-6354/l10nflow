@@ -5,7 +5,7 @@ from l10n_platform.adapters.updates.android_apk import build_android_feed
 from l10n_platform.adapters.updates.electron_feed import build_latest_yml
 from l10n_platform.adapters.updates.linux_feed import build_linux_feed
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release import versioning
+from l10n_platform.release import versioning, windows_download
 from l10n_platform.release.service import download_suffix
 from l10n_platform.storage.models import Artifact
 from l10n_platform.storage.transactions import write_transaction
@@ -33,6 +33,8 @@ class PlatformReleaseService:
     ):
         with self.sessions() as db:
             release = versioning.require(db, project_id, release_version)
+            if windows_download.website_only(release):
+                raise DomainError("PRECONDITION_FAILED", 409, "此 Windows 发行仅供网页手动下载")
             if release.state != "PUBLISHED":
                 raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
             artifact = db.get(Artifact, artifact_id)

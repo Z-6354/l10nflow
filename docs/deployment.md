@@ -134,15 +134,21 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 
 `L10NFLOW_RELEASE_RETENTION_COUNT=5` 表示每个项目保留最新 5 个已发布版本。发布新版本时，超出的旧版本会转为 `ARCHIVED`，其制品行与下载事件被删除；仍被当前或未过期渠道清单引用、存在在途构建、部署回执（含部署中）或已开始下载的版本不会被回收。`0` 表示不限制。内容寻址 blob 由 `l10nflow artifacts --prune --apply` 另行回收。
 
-## 9. 构建 runner 现状
+## 9. Windows 自动发行
 
-平台侧已有构建任务、结果核验和制品入库契约，但真实构建仍需要独立的受控执行环境。当前未提供：
+项目完成 GitHub 授权和建仓后，在「运行调度」启用自动发现并选择翻译资源池。Windows 项目会为新稳定发行锁定上游提交，增量翻译，再用 GitHub Actions 的 Windows runner 打包。平台默认自动创建专用公开构建仓，Windows 构建候选源码及 Actions 记录可公开访问。既有构建仓保留创建时的可见性。GitHub App 安装需要覆盖该仓，并提供内容、工作流、Actions 和仓库管理权限。专用构建仓还需要支持 GitHub Rulesets，才能锁定可执行的工作流引用。
 
-- Windows / Linux 构建主机与固定工具链；
-- Android SDK、长期 keystore 与真机；
-- 签名 broker 与最终安装包封装流程。
+客户项目页需先由管理员启用。站内发布默认为自动，手动模式在管理员确认后开放客户页下载。公开构建仓中的 Actions 安装包制品在构建完成后即可由已登录 GitHub 的用户下载。客户页的未签名 Windows 安装包供手动安装。
 
-在这些条件具备前，构建会明确返回 `CAPABILITY_MISSING`，不会把交叉编译结果标成可用。提供 runner 主机后，按 `build-result.v1` 实现提交/回传适配器即可接入，无需改动控制面。
+当前稳定版缺少必要语言目录时，提取会阻断该发行。Windows runner 启动失败或超时后，平台会重新触发一次。对于 GitHub 是否接收请求无法确认的情况，平台会继续查询原请求对应的运行。
+
+### 构建位置与 Android 预览
+
+在项目「运行调度」中设置构建位置。默认云端，Windows 使用 GitHub Actions，Android 使用私有 Kaggle Notebook。每次运行在排队时固定构建位置。Android 预览从公开 T3 Code 的锁定提交构建，使用测试签名。预览包通过管理端运行详情下载。
+
+在 runner 的环境文件或 `/etc/l10nflow/kaggle.env` 配置 `L10NFLOW_KAGGLE_OWNER`、`L10NFLOW_KAGGLE_EXECUTABLE` 和 `L10NFLOW_KAGGLE_TOKEN_FILE`。Token 文件权限设为 `0600`，由 runner 用户持有。APK 采用八路并行下载，每片 5 MiB，收集后校验完整文件 SHA-256。可在同一环境文件设置 `L10NFLOW_KAGGLE_DOWNLOAD_PROXY=socks5h://198.51.100.10:18080` 使用 us1 下载 APK；Token 仍仅用于直连 Kaggle API 和 CLI。
+
+选择本地时，由部署方配置对应平台的可执行文件绝对路径。命令接收 `request.json` 路径和输出目录两个参数，输出 `app-release.apk` 或 `installer.exe` 及 `receipt.json`。回执包含 `run_id`、`source_sha`、`catalog_digest`、`size` 和 `sha256`，Windows 回执另包含安装包 `version`。
 
 ## 10. 验证
 

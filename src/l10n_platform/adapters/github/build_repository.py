@@ -1,0 +1,166 @@
+"""Read-only checks before trusting a dedicated Windows build repository."""
+
+import base64
+import hashlib
+from urllib.parse import quote, urlencode
+
+from l10n_platform.adapters.github.repository import repository_name
+from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW, WORKFLOW_PATH
+from l10n_platform.adapters.sources.git_https import SHA
+from l10n_platform.domain.errors import DomainError
+
+# Reviewed templates superseded by checkout without submodule recursion.
+PREVIOUS_DISPATCH_BLOBS = {
+    "b961ee73db54237265a7013b64afd46a9ddd99fe",
+    "ffb33c3c97ff2e507a9d4ffe8fabf885442e3c41",
+    "8dd6604ceb533cd1e14c1dc4f01efbe038358d85",
+    "5b6251aa2baf6ca64760b1fb357ea6f89551d4eb",
+    "d4351c57ce1a69d539509011c6cea96cfd1f4d85",
+}
+
+
+def check_build_repository(
+    client,
+    repository,
+    token,
+    *,
+    repository_id,
+    source_repository_ids,
+    allow_dispatch=False,
+    allow_public=False,
+    require_public=False,
+):
+    """Reject the localization mirror and default-branch or registered foreign workflows.
+
+    The operator must also restrict writers to this dedicated repository and configure it
+    without repository, organization, or environment secrets exposed to the build.
+    This snapshot is a preflight, not a repository lock or a sandbox for build code.
+    """
+    repo = repository_name(f"https://github.com/{repository}")
+    if (
+        repo is None
+        or repo != repository.casefold()
+        or type(repository_id) is not int
+        or repository_id <= 0
+        or repository_id in source_repository_ids
+    ):
+        raise DomainError("CONFIG_INVALID", 409, "Windows 构建必须使用独立构建仓库")
+    base = f"/repos/{repo}"
+    info = client.json("GET", base, token)
+    if (
+        not isinstance(info, dict)
+        or type(info.get("id")) is not int
+        or info["id"] != repository_id
+        or not isinstance(info.get("full_name"), str)
+        or info["full_name"].casefold() != repo
+        or not (
+            info.get("private") is True or (allow_public and info.get("visibility") == "public")
+        )
+        or (require_public and info.get("visibility") != "public")
+        or info.get("archived") is not False
+        or info.get("disabled") is not False
+    ):
+        raise DomainError("CONFIG_BLOCKED", 409, "Windows 构建仓库身份或可见性未通过核验")
+    branch = info.get("default_branch")
+    if not isinstance(branch, str) or not branch or branch.startswith("l10nflow/candidate/"):
+        raise DomainError("CONFIG_BLOCKED", 409, "构建仓库必须有独立的默认分支")
+    ref = quote(f"refs/heads/{branch}", safe="")
+    head = client.json("GET", f"{base}/commits/{ref}", token)
+    sha = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise DomainError("CONFIG_BLOCKED", 409, "无法锁定构建仓库默认分支")
+    query = urlencode({"ref": sha})
+    paths = client.json("GET", f"{base}/contents/.github/workflows?{query}", token, missing_ok=True)
+    registered = upgrade_allowed = False
+    if paths is not None and paths != []:
+        content = DISPATCH_WORKFLOW.encode()
+        blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+        if (
+            not allow_dispatch
+            or not isinstance(paths, list)
+            or len(paths) != 1
+            or not isinstance(paths[0], dict)
+            or paths[0].get("path") != WORKFLOW_PATH
+            or paths[0].get("type") != "file"
+            or paths[0].get("sha") not in {blob, *PREVIOUS_DISPATCH_BLOBS}
+        ):
+            raise DomainError("CONFIG_BLOCKED", 409, "构建仓默认分支含未批准的工作流")
+        registered = paths[0]["sha"] == blob
+        upgrade_allowed = not registered
+    # A dedicated repository may have at most one registered workflow. Reading
+    # one bounded page suffices, but only when the total proves it is complete.
+    response = client.json("GET", f"{base}/actions/workflows?per_page=100&page=1", token)
+    rows = response.get("workflows") if isinstance(response, dict) else None
+    total = response.get("total_count") if isinstance(response, dict) else None
+    if not isinstance(rows, list) or type(total) is not int or total != len(rows):
+        raise DomainError("CONFIG_BLOCKED", 409, "无法核验完整的构建仓库工作流列表")
+    if len(rows) > 1 or any(
+        not isinstance(entry, dict) or entry.get("path") != WORKFLOW_PATH for entry in rows
+    ):
+        raise DomainError("CONFIG_BLOCKED", 409, "独立构建仓库存在非预期的工作流")
+    result = {"repository_id": repository_id, "default_branch_sha": sha}
+    if allow_dispatch:
+        result.update(
+            default_branch=branch,
+            dispatch_registered=registered,
+            dispatch_upgrade_allowed=upgrade_allowed,
+        )
+    if rows:
+        workflow_id = rows[0].get("id")
+        if type(workflow_id) is not int or workflow_id <= 0 or rows[0].get("state") != "active":
+            raise DomainError("CONFIG_BLOCKED", 409, "独立构建仓库的专用工作流未启用")
+        result["workflow_id"] = workflow_id
+    return result
+
+
+REGISTER_WORKFLOW = """
+mutation RegisterWorkflow($input: CreateCommitOnBranchInput!) {
+  createCommitOnBranch(input: $input) { commit { oid } }
+}
+"""
+
+
+def register_dispatch_workflow(client, repository, token, preflight, *, guard):
+    """Add the workflow only if the branch still points to its audited commit."""
+    if preflight["dispatch_registered"]:
+        return
+    expected = preflight["default_branch_sha"]
+    if not SHA.fullmatch(expected):
+        raise DomainError("CONFIG_INVALID", 409, "构建仓默认分支锁无效")
+    guard()
+    response = client.json(
+        "POST",
+        "/graphql",
+        token,
+        body={
+            "query": REGISTER_WORKFLOW,
+            "variables": {
+                "input": {
+                    "branch": {
+                        "repositoryNameWithOwner": repository,
+                        "branchName": preflight["default_branch"],
+                    },
+                    "expectedHeadOid": expected,
+                    "message": {"headline": "Register trusted L10nFlow Windows dispatch workflow"},
+                    "fileChanges": {
+                        "additions": [
+                            {
+                                "path": WORKFLOW_PATH,
+                                "contents": base64.b64encode(DISPATCH_WORKFLOW.encode()).decode(
+                                    "ascii"
+                                ),
+                            }
+                        ]
+                    },
+                }
+            },
+        },
+    )
+    guard()
+    data = response.get("data") if isinstance(response, dict) else None
+    result = data.get("createCommitOnBranch") if isinstance(data, dict) else None
+    commit = result.get("commit") if isinstance(result, dict) else None
+    oid = commit.get("oid") if isinstance(commit, dict) else None
+    if not isinstance(oid, str) or not SHA.fullmatch(oid) or response.get("errors"):
+        raise DomainError("CONFIG_BLOCKED", 409, "构建仓分支已变更或无登记权限，请重新预检")
+    return oid

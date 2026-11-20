@@ -1,23 +1,41 @@
+import hashlib
+import hmac
+import io
 import json
 import os
 import subprocess
+import time
+import zipfile
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import func, select
 
-from l10n_platform.application import source_workspace
+from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
+from l10n_platform.application import scheduled_windows, source_workspace
+from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
+from l10n_platform.application.windows_collection import WindowsCollection
 from l10n_platform.domain.catalog import ExtractedUnit, OccurrenceInput
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
+from l10n_platform.orchestration.scheduler import Scheduler
 from l10n_platform.storage.models import (
     CatalogSnapshot,
     Project,
+    ProjectSchedule,
     RepositoryBinding,
     Run,
     Translation,
+    UpstreamPlatformRun,
+    UpstreamRelease,
     new_id,
 )
 from l10n_platform.storage.transactions import write_transaction
+from l10n_platform.translation import memory
 
 PREFIX = "/api/admin/v1"
 
@@ -147,6 +165,464 @@ def test_run_extracts_translates_and_writes(app, m2, tmp_path):
     assert (generated / "locales" / "zh-CN.json").is_file()
     with app.state.sessions() as db:
         assert db.scalar(select(func.count()).select_from(Translation)) == 2
+
+
+@pytest.mark.parametrize("moved_tag,full_website", [(False, False), (True, False), (False, True)])
+def test_scheduler_queues_the_locked_release_for_translation(
+    app, m2, tmp_path, moved_tag, full_website, monkeypatch, client
+):
+    project_id = m2["project_id"]
+    mirror, previous = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, previous)
+    upstream = tmp_path / "release-upstream"
+    subprocess.run(["git", "clone", str(mirror), str(upstream)], check=True, capture_output=True)
+    (upstream / "README.md").write_text("new release source", encoding="utf-8")
+    catalog = "apps/web/src/i18n/translations/en.json"
+    (upstream / catalog).parent.mkdir(parents=True)
+    (upstream / catalog).write_text('{"aaaaaaaa":"Settings"}', encoding="utf-8")
+    git("add", ".", cwd=upstream)
+    git("commit", "-m", "new release", cwd=upstream)
+    locked = git("rev-parse", "HEAD", cwd=upstream)
+    git("tag", "-a", "v2", "-m", "v2", previous if moved_tag else locked, cwd=upstream)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, project_id)
+        project.enabled = True
+        if full_website:
+            project.platforms = ["windows"]
+            project.page_visibility = "public"
+    if full_website:
+        settings = app.state.settings
+        settings.windows_build_repository = "fixture/builds"
+        settings.windows_build_repository_id = 1000
+        settings.windows_build_installation_id = 41
+        settings.github_webhook_secret = SecretStr("fixture-release-webhook")
+    response = m2["admin"].post(
+        f"{PREFIX}/projects/{project_id}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={
+            "schema_version": 1,
+            "content": {"enabled": True, "localization_pool_id": m2["pool"]["id"]},
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    def github_response(method, url):
+        if url.endswith("/releases/latest"):
+            return httpx.Response(
+                200, json={"id": 201, "tag_name": "v2", "draft": False, "prerelease": False}
+            )
+        assert url.endswith("/commits/refs%2Ftags%2Fv2")
+        return httpx.Response(200, json={"sha": locked})
+
+    egress = SimpleNamespace(
+        egresses=lambda: [SimpleNamespace(proxy=None)], request=github_response
+    )
+    github = SimpleNamespace(
+        network_snapshot=lambda db, identity: {},
+        client=lambda snapshot: SimpleNamespace(network=egress),
+    )
+
+    def local_runner(args, **kwargs):
+        args = [
+            str(upstream) if item == "https://github.com/pingdotgg/t3code.git" else item
+            for item in args
+        ]
+        return command_runner(args, **{**kwargs, "env": git_environment()})
+
+    app.state.runs.release_source = UpstreamReleaseSource(
+        app.state.sessions,
+        github,
+        app.state.settings,
+        source_factory=lambda *args, **kwargs: GitHttpsSource(*args, **kwargs, runner=local_runner),
+    )
+    entry = ExtractedUnit(
+        source="Settings",
+        context="nav",
+        format="plain",
+        occurrences=[
+            OccurrenceInput(
+                platform="windows" if full_website else "web", path=catalog, runtime_key="aaaaaaaa"
+            )
+        ],
+    )
+    extractor = FixtureExtractor([entry])
+    app.state.runs.extractor = extractor
+    release = {
+        "github_release_id": 201,
+        "repository": "pingdotgg/t3code",
+        "tag": "v2",
+        "commit_sha": locked,
+    }
+    scheduler = Scheduler(
+        app.state.sessions,
+        app.state.settings,
+        GithubReleaseDiscoverer(app.state.sessions, github)
+        if full_website
+        else SimpleNamespace(discover=lambda identity: {"state": "FOUND", "release": release}),
+        runs=app.state.runs,
+    )
+    now = int(time.time())
+    if full_website:
+        # Use the wall clock used by the webhook. Without POST the periodic
+        # worker must not claim this project during the acceptance test.
+        periodic_due = now + 3600
+        with write_transaction(app.state.sessions) as db:
+            db.add(ProjectSchedule(project_id=project_id, next_discovery_at=periodic_due))
+        assert scheduler.tick(now=now) == 0
+        with app.state.sessions() as db:
+            assert db.get(UpstreamRelease, (project_id, 201)) is None
+        body = b'{"action":"published","repository":{"full_name":"pingdotgg/t3code"}}'
+        signature = hmac.digest(b"fixture-release-webhook", body, "sha256").hex()
+        assert (
+            client.post(
+                "/api/webhooks/github",
+                content=body,
+                headers={"X-GitHub-Event": "release", "X-Hub-Signature-256": f"sha256={signature}"},
+            ).status_code
+            == 204
+        )
+        with app.state.sessions() as db:
+            awakened_at = db.get(ProjectSchedule, project_id).next_discovery_at
+        assert now <= awakened_at < periodic_due
+        now = awakened_at
+    assert scheduler.tick(now=now) == 1
+    assert scheduler.tick(now=now + 900) == 1
+    with app.state.sessions() as db:
+        selected = db.get(UpstreamRelease, (project_id, 201))
+        run_id = selected.localization_run_id
+        assert db.get(Run, run_id).spec["source_head"] == locked
+        assert db.scalar(select(func.count()).select_from(Run)) == 1
+    delivery_calls = []
+
+    def delivery(project, identity, repo, candidate, guard):
+        guard()
+        assert project == project_id and identity == run_id
+        assert git("rev-parse", f"{candidate}^", cwd=repo) == locked
+        data = json.loads(
+            git("show", f"{candidate}:{catalog.replace('en.json', 'zh.json')}", cwd=repo)
+        )
+        delivery_calls.append(data)
+        return {"candidate_ref": f"refs/heads/l10nflow/candidate/{identity}", "github_repo_id": 999}
+
+    def push(*args):
+        return {**delivery(*args), "_delivery_destination": ["binding", "fixture", "mirror", 999]}
+
+    app.state.runs.candidate_delivery = SimpleNamespace(
+        push=push, authorize_receipt=lambda db, project, destination: None
+    )
+    payload = b"unattended Windows test bytes"
+    if full_website:
+        from l10n_platform.application.candidate_commit import write_candidate
+
+        class FixtureWindowsBuild:
+            def __init__(self, client, settings, target, collection):
+                self.collection = collection
+
+            def submit(
+                self,
+                repo,
+                head,
+                catalogs,
+                timestamp,
+                *,
+                version,
+                run_id,
+                source_ids,
+                guard,
+                explicit_dispatch,
+                candidate_policy,
+            ):
+                guard()
+                candidate = write_candidate(
+                    repo, head, catalogs, timestamp, windows_version=version
+                )
+                return {
+                    "candidate_sha": candidate,
+                    "candidate_ref": f"refs/heads/l10nflow/candidate/{run_id}",
+                    "workflow_id": None,
+                    "installer_version": version,
+                }
+
+            def collect(self, submitted, *, job_id, source_ids, guard, authorize):
+                if submitted["workflow_id"] is None:
+                    return {"state": "WAITING", "workflow_id": 8}
+                bundle = io.BytesIO()
+                version = submitted["installer_version"]
+                with zipfile.ZipFile(bundle, "w") as archive:
+                    archive.writestr(f"T3-Code-{version}-x64.exe", payload)
+                raw = bundle.getvalue()
+                receipt = {
+                    "state": "READY",
+                    "actions_run_id": 5,
+                    "artifact_id": 9,
+                    "candidate_sha": submitted["candidate_sha"],
+                    "archive_size": len(raw),
+                    "archive_digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                }
+                actions = SimpleNamespace(
+                    reconcile=lambda ref, sha: receipt,
+                    download=lambda receipt, path, **options: path.write_bytes(raw),
+                )
+                return self.collection.collect(
+                    actions,
+                    job_id=job_id,
+                    ref=submitted["candidate_ref"],
+                    candidate_sha=submitted["candidate_sha"],
+                    version=version,
+                    guard=guard,
+                    authorize=authorize,
+                )
+
+        monkeypatch.setattr(scheduled_windows, "WindowsBuild", FixtureWindowsBuild)
+        builds = app.state.build_service
+        app.state.runs.scheduled_windows = scheduled_windows.ScheduledWindows(
+            app.state.sessions,
+            app.state.settings,
+            github,
+            app.state.runs.candidate_delivery,
+            app.state.runs.release_source,
+            builds,
+            WindowsCollection(
+                builds,
+                tmp_path,
+                verify_binary=lambda path, version, **kw: path.read_bytes() == payload,
+            ),
+        )
+    write = app.state.runs._write
+    accepted_before_head_change = {}
+
+    def change_head_then_write(identity, spec, token):
+        with write_transaction(app.state.sessions) as db:
+            accepted = db.get(Run, identity).spec["accepted_inputs"]
+            assert accepted["policy"]["validator"]
+            for unit_id, approved in accepted["texts"].items():
+                accepted_before_head_change[unit_id] = approved
+                memory.append_and_promote(
+                    db,
+                    project_id,
+                    unit_id,
+                    "zh-CN",
+                    "后续生产的独立译文",
+                    origin="model",
+                    glossary_revision="other-policy",
+                    model_ref=None,
+                    request_id=None,
+                    expected_head=memory.head_version(db, project_id, unit_id, "zh-CN"),
+                )
+        return write(identity, spec, token)
+
+    monkeypatch.setattr(app.state.runs, "_write", change_head_then_write)
+    assert app.state.runs.tick() == 1
+    if full_website:
+        # Advance persisted retry deadlines rather than sleeping for the fake runner.
+        for _ in range(2):
+            with write_transaction(app.state.sessions) as db:
+                db.get(Run, run_id).next_retry_at = 0
+            assert app.state.runs.tick() == 1
+        page = client.get("/api/public/v1/projects/t3code")
+        assert page.status_code == 200, page.text
+        (record,) = page.json()["data"]["current_releases"]
+        (file,) = record["files"]
+        assert file["sha256"] == hashlib.sha256(payload).hexdigest()
+        assert client.get(file["url"]).content == payload
+    result = get(m2["admin"], run_id)
+    if moved_tag:
+        assert result["error_code"] == "SOURCE_CONFLICT", result
+        assert extractor.calls == []
+        assert delivery_calls == []
+    else:
+        assert result["state"] == "SUCCEEDED", (result["error_code"], result["steps"])
+        assert result["steps"][1]["result"]["translated"] == 1
+        output = result["steps"][3]["result"]
+        assert output["source_head"] == locked
+        assert len(output["candidate_sha"]) == 40
+        assert output["candidate_ref"] == f"refs/heads/l10nflow/candidate/{run_id}"
+        with app.state.sessions() as db:
+            run = db.get(Run, run_id)
+            assert len(accepted_before_head_change) == 1
+            assert run.spec["frozen_catalogs"][catalog] == {
+                "aaaaaaaa": next(iter(accepted_before_head_change.values()))
+            }
+            assert delivery_calls == [run.spec["frozen_catalogs"][catalog]]
+            assert "accepted_inputs" not in result["steps"][1]["result"]
+            assert "frozen_catalogs" not in result
+        assert (extractor.calls[0][0] / "README.md").read_text() == "new release source"
+
+
+@pytest.mark.parametrize("execution", [None, "local"])
+def test_scheduled_run_pins_selected_build_execution(app, m2, execution):
+    pid = m2["project_id"]
+    pool = m2["pool"]["id"]
+    head = "a" * 40
+    bind(app, pid, head)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, pid)
+        project.platforms = ["windows", "android"]
+        project.enabled = True
+    config = {"enabled": True, "localization_pool_id": pool}
+    if execution:
+        config["build_execution"] = execution
+    response = m2["admin"].post(
+        f"{PREFIX}/projects/{pid}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": config},
+    )
+    assert response.status_code == 201, response.text
+    release = {
+        "github_release_id": 201,
+        "repository": "pingdotgg/t3code",
+        "tag": "v2",
+        "commit_sha": head,
+    }
+    scheduler = Scheduler(
+        app.state.sessions,
+        app.state.settings,
+        SimpleNamespace(discover=lambda identity: {"state": "FOUND", "release": release}),
+        runs=app.state.runs,
+    )
+    assert scheduler.tick(now=1000) == 1
+    with app.state.sessions() as db:
+        for platform, expected in {
+            "windows": ["WINDOWS_LOCAL_BUILD"] if execution else ["WINDOWS_BUILD", "PUBLISH"],
+            "android": ["ANDROID_BUILD"],
+        }.items():
+            link = db.get(UpstreamPlatformRun, (pid, 201, platform))
+            spec = db.get(Run, link.run_id).spec
+            assert spec["build_execution"] == (execution or "cloud")
+            assert spec["platforms"] == [platform]
+            assert spec["steps"][4:] == expected
+
+
+def test_missing_windows_catalog_does_not_block_android(app, m2, tmp_path):
+    from l10n_platform.translation.extractor import ExtractorBridge
+
+    pid = m2["project_id"]
+    pool = m2["pool"]["id"]
+    mirror, _ = make_mirror(tmp_path, app.state.settings, pid)
+    upstream = tmp_path / "android-upstream"
+    git("clone", str(mirror), str(upstream), cwd=tmp_path)
+    for platform in ("web", "mobile"):
+        path = upstream / f"apps/{platform}/src/i18n/translations/en.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"aaaaaaaa":"Settings"}')
+    git("add", ".", cwd=upstream)
+    git("commit", "-m", "Release without the desktop catalog", cwd=upstream)
+    head = git("rev-parse", "HEAD", cwd=upstream)
+    release_mirror = tmp_path / "android-release.git"
+    git("clone", "--bare", str(upstream), str(release_mirror), cwd=tmp_path)
+    bind(app, pid, head)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, pid)
+        project.platforms = ["windows", "android"]
+        project.enabled = True
+    response = m2["admin"].post(
+        f"{PREFIX}/projects/{pid}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"enabled": True, "localization_pool_id": pool}},
+    )
+    assert response.status_code == 201, response.text
+
+    @contextmanager
+    def open_source(project_id, release_id, sha, guard):
+        assert (project_id, release_id, sha) == (pid, 201, head)
+        guard()
+        yield release_mirror
+
+    app.state.runs.release_source = SimpleNamespace(open=open_source)
+    app.state.runs.extractor = ExtractorBridge(
+        Path(__file__).resolve().parents[2] / "adapters/extractor/extractor.v1.mjs"
+    )
+    builds = []
+
+    def preview(platform, run_id, *, fence, frozen_digest):
+        with app.state.sessions() as db:
+            run = fence(db)
+            assert set(run.spec["frozen_catalogs"]) == {"apps/mobile/src/i18n/translations/en.json"}
+            assert run.spec["source_head"] == head
+        builds.append((platform, run_id))
+        return {"state": "VERIFIED"}
+
+    app.state.runs.preview_build = SimpleNamespace(tick=preview)
+    release = {
+        "github_release_id": 201,
+        "repository": "pingdotgg/t3code",
+        "tag": "v2",
+        "commit_sha": head,
+    }
+    scheduler = Scheduler(
+        app.state.sessions,
+        app.state.settings,
+        SimpleNamespace(discover=lambda _: {"state": "FOUND", "release": release}),
+        runs=app.state.runs,
+    )
+    assert scheduler.tick(now=1000) == 1
+    assert app.state.runs.tick() == 2
+    with app.state.sessions() as db:
+        windows_id = db.get(UpstreamPlatformRun, (pid, 201, "windows")).run_id
+        android_id = db.get(UpstreamPlatformRun, (pid, 201, "android")).run_id
+    windows = get(m2["admin"], windows_id)
+    android = get(m2["admin"], android_id)
+    assert windows["scheduled_platform"] == "windows"
+    assert windows["error_code"] == "SOURCE_CATALOG_UNAVAILABLE"
+    assert android["state"] == "SUCCEEDED", android
+    assert android["scheduled_platform"] == "android"
+    assert builds == [("android", android_id)]
+    release["github_release_id"] = 202
+    assert scheduler.tick(now=1900) == 1
+    with app.state.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(Run)) == 2
+
+
+def test_busy_scheduler_recovers_older_release_even_after_latest_advances(app, m2, tmp_path):
+    project_id, pool_id = m2["project_id"], m2["pool"]["id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head)
+    with write_transaction(app.state.sessions) as db:
+        db.get(Project, project_id).enabled = True
+    admin = m2["admin"]
+    response = admin.post(
+        f"{PREFIX}/projects/{project_id}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"enabled": True, "localization_pool_id": pool_id}},
+    )
+    assert response.status_code == 201, response.text
+    active_id = start(admin, project_id, pool_id).json()["data"]["id"]
+    release = {
+        "github_release_id": 201,
+        "repository": "pingdotgg/t3code",
+        "tag": "v2",
+        "commit_sha": head,
+    }
+    discovery = {"state": "FOUND", "release": release}
+    scheduler = Scheduler(
+        app.state.sessions,
+        app.state.settings,
+        SimpleNamespace(discover=lambda identity: discovery),
+        runs=app.state.runs,
+    )
+    assert scheduler.tick(now=1000) == 1
+    with app.state.sessions() as db:
+        assert db.get(UpstreamRelease, (project_id, 201)).localization_run_id is None
+    assert admin.post(f"{PREFIX}/runs/{active_id}/cancel").status_code == 200
+    release.update(github_release_id=202, tag="v3", commit_sha="b" * 40)
+    assert scheduler.tick(now=1900) == 1
+    with app.state.sessions() as db:
+        old_run_id = db.get(UpstreamRelease, (project_id, 201)).localization_run_id
+        assert db.get(Run, old_run_id).spec["source_head"] == head
+        assert db.get(UpstreamRelease, (project_id, 202)).localization_run_id is None
+    assert admin.post(f"{PREFIX}/runs/{old_run_id}/cancel").status_code == 200
+    discovery.clear()
+    assert scheduler.tick(now=2800) == 1
+    with app.state.sessions() as db:
+        next_run_id = db.get(UpstreamRelease, (project_id, 202)).localization_run_id
+        assert db.get(Run, next_run_id).spec["source_head"] == "b" * 40
+    assert admin.post(f"{PREFIX}/runs/{next_run_id}/cancel").status_code == 200
+    release["github_release_id"] = 203  # A recreated release must not trigger another run.
+    discovery.update(state="FOUND", release=release)
+    assert scheduler.tick(now=3700) == 1
+    with app.state.sessions() as db:
+        assert db.get(UpstreamRelease, (project_id, 203)).localization_run_id is None
+        assert db.scalar(select(func.count()).select_from(Run)) == 3
 
 
 def test_missing_extractor_blocks_then_resumes(app, m2, tmp_path):

@@ -26,7 +26,12 @@ const stateLabels: Record<string, string> = {
 const stepLabels: Record<string, string> = {
   EXTRACT: "提取源码文本",
   TRANSLATE: "增量翻译",
-  WRITE: "写回译文",
+  WRITE: "准备译文",
+  COMMIT: "生成汉化提交",
+  ANDROID_BUILD: "Android APK 构建",
+  WINDOWS_LOCAL_BUILD: "本地 Windows 构建",
+  WINDOWS_BUILD: "Windows 打包与制品回收",
+  PUBLISH: "发布到客户项目页",
 };
 
 const codes: Record<string, string> = {
@@ -36,9 +41,19 @@ const codes: Record<string, string> = {
   CREDENTIAL_REVOKED: "模型凭据已撤销，请更新资源池。",
   QUALITY_BLOCKED: "译文未通过质量验收，请检查资源或术语后重新开始。",
   SOURCE_INVALID: "提取结果或源码快照无效。",
+  SOURCE_CATALOG_UNAVAILABLE:
+    "锁定的上游版本缺少目标平台所需的语言目录，请等待包含语言目录的新版本。",
   SOURCE_CONFLICT: "源码快照与运行记录冲突。",
   INTERNAL_ERROR: "运行发生内部错误，请按跟踪编号排查。",
   NO_AVAILABLE_RESOURCE: "资源池暂无可用的模型与凭据。",
+  WINDOWS_BUILD_REPOSITORY_ACCESS:
+    "专用构建仓已创建，请将该仓加入 GitHub App 安装授权范围。授权后系统会重试。",
+  WINDOWS_RULESETS_UNAVAILABLE:
+    "GitHub 构建仓未提供 Rulesets 访问权限。请检查仓库套餐和 GitHub App 的管理权限。",
+  KAGGLE_BUILD_PENDING: "正在等待 Kaggle 构建。",
+  KAGGLE_UNAVAILABLE: "Kaggle 请求失败，系统将查询原任务。",
+  WINDOWS_BUILD_PENDING: "Windows 构建尚未完成，系统会自动重试回收。",
+  BUILD_INVALID: "Windows 构建失败或制品未通过核验。",
 };
 
 function stepSummary(step: RunStep) {
@@ -53,6 +68,14 @@ function stepSummary(step: RunStep) {
   }
   if (step.name === "WRITE" && result.files && typeof result.files === "object")
     return Object.keys(result.files).join(" / ");
+  if (step.name === "WRITE" && typeof result.entries === "number")
+    return `已冻结 ${result.entries} 条译文`;
+  if (step.name === "COMMIT" && typeof result.candidate_sha === "string")
+    return result.candidate_sha.slice(0, 12);
+  if (step.name === "PUBLISH" && typeof result.version === "string")
+    return result.state === "AWAITING_APPROVAL"
+      ? `${result.version} · 等待管理员发布`
+      : `${result.version} · 已发布`;
   return "";
 }
 
@@ -60,6 +83,7 @@ export function LocalizationRuns({ project }: { project: Project }) {
   const [pools, setPools] = useState<ResourcePool[]>([]);
   const [runs, setRuns] = useState<RunView[]>([]);
   const [pool, setPool] = useState("");
+  const [selectedRun, setSelectedRun] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -140,7 +164,7 @@ export function LocalizationRuns({ project }: { project: Project }) {
     }
   }
 
-  const latest = runs[0];
+  const latest = runs.find((run) => run.id === selectedRun) ?? runs[0];
   return (
     <section className="config-body standalone">
       <div className="section-toolbar compact">
@@ -203,9 +227,30 @@ export function LocalizationRuns({ project }: { project: Project }) {
         <p className="loading">正在读取运行记录…</p>
       ) : latest ? (
         <div className="run-card">
+          {runs.length > 1 && (
+            <label>
+              选择运行
+              <select
+                value={latest.id}
+                onChange={(event) => setSelectedRun(event.target.value)}
+              >
+                {runs.map((run) => (
+                  <option key={run.id} value={run.id}>
+                    {run.scheduled_platform ?? "项目运行"} ·{" "}
+                    {stateLabels[run.state] ?? run.state} · {run.id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="run-head">
             <div>
-              <strong>{stateLabels[latest.state] ?? latest.state}</strong>
+              <strong>
+                {latest.scheduled_platform
+                  ? `${latest.scheduled_platform} · `
+                  : ""}
+                {stateLabels[latest.state] ?? latest.state}
+              </strong>
               <small>
                 {new Date(latest.created_at * 1000).toLocaleString("zh-CN", {
                   timeZone: "Asia/Shanghai",
@@ -237,6 +282,16 @@ export function LocalizationRuns({ project }: { project: Project }) {
                     {stateLabels[step.state] ?? step.state}
                     {stepSummary(step) ? ` · ${stepSummary(step)}` : ""}
                   </small>
+                  {step.state === "SUCCEEDED" &&
+                    typeof step.result?.artifact_id === "string" &&
+                    (step.name === "ANDROID_BUILD" ||
+                      step.name === "WINDOWS_LOCAL_BUILD") && (
+                      <a
+                        href={`/api/admin/v1/runs/${encodeURIComponent(latest.id)}/preview/${step.name === "ANDROID_BUILD" ? "android" : "windows"}`}
+                      >
+                        下载预览安装包
+                      </a>
+                    )}
                 </div>
               </li>
             ))}
@@ -245,22 +300,6 @@ export function LocalizationRuns({ project }: { project: Project }) {
             <Message>
               {codes[latest.error_code] ?? `运行未完成：${latest.error_code}`}
             </Message>
-          )}
-          {runs.length > 1 && (
-            <details className="history">
-              <summary>历史运行（{runs.length - 1}）</summary>
-              {runs.slice(1).map((run) => (
-                <p key={run.id} className="run-history-row">
-                  <span>{stateLabels[run.state] ?? run.state}</span>
-                  <span>
-                    {new Date(run.created_at * 1000).toLocaleString("zh-CN", {
-                      timeZone: "Asia/Shanghai",
-                    })}
-                  </span>
-                  <span>{run.error_code ?? "—"}</span>
-                </p>
-              ))}
-            </details>
           )}
         </div>
       ) : (

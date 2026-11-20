@@ -9,6 +9,7 @@ User=ubuntu
 Group=ubuntu
 WorkingDirectory=/srv/l10nflow
 EnvironmentFile=/etc/l10nflow/l10nflow.env
+EnvironmentFile=-/etc/l10nflow/kaggle.env
 ExecStart=/srv/l10nflow/.venv/bin/l10nflow runner
 Restart=on-failure
 RestartSec=10

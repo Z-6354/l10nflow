@@ -7,7 +7,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.storage.models import Artifact, DownloadEvent, Release
+from l10n_platform.release import windows_download
+from l10n_platform.storage.models import Artifact, DownloadEvent, Project, Release
 from l10n_platform.storage.transactions import write_transaction
 
 router = APIRouter(tags=["downloads"])
@@ -62,6 +63,11 @@ def _start(sessions, artifact_id, range_header, if_none_match):
         release = db.get(Release, artifact.release_id)
         if release is None or release.state != "PUBLISHED":
             raise DomainError("NOT_FOUND", 404, "制品不存在")
+        website_only = windows_download.website_only(release)
+        if website_only:
+            project = db.get(Project, release.project_id)
+            if project is None or not project.enabled or project.page_visibility != "public":
+                raise DomainError("NOT_FOUND", 404, "制品不存在")
         locked = set((release.release_lock or {}).get("artifact_ids") or [])
         if locked and artifact.id not in locked and artifact.kind != "update_feed":
             raise DomainError("NOT_FOUND", 404, "制品不存在")
@@ -71,6 +77,7 @@ def _start(sessions, artifact_id, range_header, if_none_match):
             sha256=artifact.sha256,
             size=artifact.size,
             kind=artifact.kind,
+            website_only=website_only,
         )
         if if_none_match == etag:
             return snapshot, None, etag
@@ -130,12 +137,13 @@ def download(artifact_id: str, filename: str, request: Request):
         request.headers.get("range"),
         request.headers.get("if-none-match"),
     )
+    cache_control = "no-store" if artifact.website_only else "public, max-age=3600"
     if event_id is None:
         # A conditional hit still proves the stored bytes match the record;
         # otherwise a corrupted blob could be masked by a 304 forever.
         with store.open_verified(artifact):
             pass
-        return Response(status_code=304, headers={"ETag": etag})
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache_control})
     try:
         handle = store.open_verified(artifact)
     except BaseException:
@@ -150,7 +158,11 @@ def download(artifact_id: str, filename: str, request: Request):
             _finish(sessions, event_id, "invalid_range", 0)
             return Response(
                 status_code=416,
-                headers={"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"},
+                headers={
+                    "Content-Range": f"bytes */{size}",
+                    "Accept-Ranges": "bytes",
+                    "Cache-Control": cache_control,
+                },
             )
         start, end = span if span else (0, size - 1)
         status, outcome = (206, "range") if span else (200, "full")
@@ -159,7 +171,7 @@ def download(artifact_id: str, filename: str, request: Request):
             "Accept-Ranges": "bytes",
             "Content-Length": str(end - start + 1),
             "Content-Disposition": f'attachment; filename="{SAFE_NAME.sub("_", filename)}"',
-            "Cache-Control": "public, max-age=3600",
+            "Cache-Control": cache_control,
         }
         if status == 206:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"

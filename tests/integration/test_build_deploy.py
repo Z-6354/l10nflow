@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 import time
@@ -7,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from l10n_platform.application.build_service import FixtureRunner
+from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
@@ -554,3 +556,90 @@ def test_deploy_consumes_the_verified_handle(app, m3, monkeypatch):
     monkeypatch.setattr(app.state.artifact_store, "path_for", fail)
     row = app.state.deploy_service.deploy(m3["project_id"], version, artifact_id)
     assert row.state == "DEPLOYED"
+
+
+def test_windows_actions_ingestion_is_private_fenced_and_idempotent(app, m3):
+    project_id = m3["project_id"]
+    release_id, version = make_release(app, project_id, state="RESERVED")
+    service = app.state.build_service
+    with write_transaction(app.state.sessions) as db:
+        job_id = service.create(
+            db, project_id, version, "windows", "x64", SHA, TOOLCHAIN, "installer"
+        ).id
+    payload = b"verified fixture installer"
+    installer = {
+        "logical_name": "T3-Code-1.2.3-x64.exe",
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "size": len(payload),
+    }
+    receipt = {
+        "state": "READY",
+        "actions_run_id": 12,
+        "artifact_id": 24,
+        "archive_digest": "sha256:" + "a" * 64,
+        "candidate_sha": SHA,
+    }
+    checks = []
+
+    def authorize(db, row):
+        assert db.connection().connection.driver_connection.in_transaction
+        checks.append(row.id)
+
+    def ingest(data=payload, evidence=receipt, authorization=authorize):
+        return service.ingest_windows_installer(
+            job_id, io.BytesIO(data), installer, evidence, authorize=authorization
+        )
+
+    with pytest.raises(DomainError) as caught:
+        ingest(payload + b"changed")
+    assert caught.value.code == "ARTIFACT_MISMATCH"
+    with app.state.sessions() as db:
+        assert db.get(BuildJob, job_id).state == "PENDING"
+        assert db.scalar(select(Artifact).where(Artifact.release_id == release_id)) is None
+
+    class RevokingReader(io.BytesIO):
+        def read(self, n=-1):
+            assert n <= len(payload) + 1
+            # Prune gets a real separate BEGIN IMMEDIATE and must leave live staging alone.
+            prune(app.state.artifact_store, app.state.sessions, older_than_seconds=0, apply=True)
+            self.revoked = True
+            return super().read(n)
+
+    reader = RevokingReader(payload)
+    reader.revoked = False
+
+    def authorization(db, row):
+        if reader.revoked:
+            raise DomainError("CREDENTIAL_REVOKED", 409, "revoked during staging")
+
+    with pytest.raises(DomainError) as caught:
+        service.ingest_windows_installer(
+            job_id, reader, installer, receipt, authorize=authorization
+        )
+    assert caught.value.code == "CREDENTIAL_REVOKED"
+    with app.state.sessions() as db:
+        assert db.get(BuildJob, job_id).state == "PENDING"
+    assert not list(app.state.artifact_store.root.glob(".incoming-*"))
+    assert not (app.state.artifact_store.root / "sha256" / installer["sha256"]).exists()
+
+    def revoked(db, row):
+        raise DomainError("CREDENTIAL_REVOKED", 409, "revoked")
+
+    with pytest.raises(DomainError) as caught:
+        ingest(authorization=revoked)
+    assert caught.value.code == "CREDENTIAL_REVOKED"
+    result = ingest()
+    assert result["state"] == "VERIFIED"
+    assert ingest(b"") == result  # Verified retries do not re-read or create a new blob.
+    with pytest.raises(DomainError) as caught:
+        ingest(evidence={**receipt, "artifact_id": 25})
+    assert caught.value.code == "ARTIFACT_MISMATCH"
+    with app.state.sessions() as db:
+        (artifact,) = db.scalars(select(Artifact).where(Artifact.release_id == release_id)).all()
+        assert (artifact.visibility, artifact.stage, artifact.candidate_sha) == (
+            "private",
+            "unsigned",
+            SHA,
+        )
+        assert artifact.id == result["artifacts"][0]["artifact_id"]
+    assert checks == [job_id] * 5

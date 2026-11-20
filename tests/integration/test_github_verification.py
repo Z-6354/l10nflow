@@ -57,3 +57,33 @@ def test_verify_repository_uses_push_when_contents_metadata_is_missing():
     client, _ = client_with({}, {"push": False})
     with pytest.raises(DomainError):
         client.verify_repository("Z-6354", "t3code-localization", 1462497571, 183227464, "app-jwt")
+
+
+@pytest.mark.parametrize(
+    "issued,requested,allowed",
+    [
+        (
+            {"contents": "write", "actions": "read"},
+            {"contents": "write", "workflows": "write", "actions": "read"},
+            False,
+        ),
+        (
+            {"contents": "write", "workflows": "write", "actions": "read"},
+            {"contents": "write", "workflows": "write", "actions": "read"},
+            True,
+        ),
+        ({"contents": "read", "actions": "read"}, {"contents": "read", "actions": "read"}, True),
+        ({"contents": "write", "actions": "read"}, {"contents": "read", "actions": "read"}, False),
+    ],
+)
+def test_dedicated_build_requires_explicit_scoped_permissions(issued, requested, allowed):
+    client, calls = client_with(issued, {"push": True})
+    kwargs = dict(permissions=requested)
+    args = ("Z-6354", "t3code-localization", 1462497571, 183227464, "app-jwt")
+    if allowed:
+        assert client.verify_repository(*args, **kwargs) == "installation-token"
+    else:
+        with pytest.raises(DomainError) as denied:
+            client.verify_repository(*args, **kwargs)
+        assert denied.value.code == "CAPABILITY_MISSING"
+    assert calls[0][2] == {"repository_ids": [1462497571], "permissions": requested}

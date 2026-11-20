@@ -42,6 +42,9 @@ class NetworkConfig(Contract):
 
 class ScheduleConfig(Contract):
     enabled: bool = False
+    build_execution: Literal["cloud", "local"] = "cloud"
+    release_publish_mode: Literal["automatic", "manual"] = "automatic"
+    localization_pool_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     discover_interval_seconds: int = Field(default=900, ge=60, le=86400)
     lease_seconds: int = Field(default=120, ge=30, le=3600)
     heartbeat_seconds: int = Field(default=30, ge=5, le=1200)

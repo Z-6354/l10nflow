@@ -1,7 +1,11 @@
 import httpx
 
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.network.resolver import resolve_egresses, validate_destination
+from l10n_platform.network.resolver import (
+    actions_artifact_url,
+    resolve_egresses,
+    validate_destination,
+)
 
 
 class NetworkClient:
@@ -109,3 +113,61 @@ class NetworkClient:
         raise DomainError(
             "NETWORK_UNAVAILABLE", 503, "批准的网络出口连接失败", retryable=True
         ) from None
+
+    def download_actions_blob(self, url, destination, *, size, maximum_bytes, guard):
+        """Stream a signed Actions blob without sending any GitHub credential."""
+        target = actions_artifact_url(url)
+        if type(size) is not int or not 0 < size <= maximum_bytes:
+            raise DomainError("ARTIFACT_MISMATCH", 409, "Actions 归档声明大小无效")
+        for egress in self.egresses():
+            created = completed = False
+            try:
+                guard()
+                with (
+                    self.client_factory(
+                        proxy=egress.proxy,
+                        trust_env=False,
+                        follow_redirects=False,
+                        verify=True,
+                        timeout=httpx.Timeout(egress.timeout, connect=10),
+                    ) as client,
+                    client.stream(
+                        "GET", target, headers={"Accept-Encoding": "identity"}
+                    ) as response,
+                ):
+                    if response.status_code in (408, 429) or response.status_code >= 500:
+                        continue
+                    if response.status_code in (401, 403, 404, 410):
+                        # Retry from the authenticated API to refresh the short-lived signed URL.
+                        break
+                    if (
+                        response.status_code != 200
+                        or response.headers.get("content-encoding", "identity").strip().lower()
+                        != "identity"
+                    ):
+                        raise DomainError("ARTIFACT_MISMATCH", 409, "Actions 归档响应无效")
+                    length = response.headers.get("content-length")
+                    if length is not None and length != str(size):
+                        raise DomainError("ARTIFACT_MISMATCH", 409, "Actions 归档响应大小不一致")
+                    written = 0
+                    with destination.open("xb") as output:
+                        created = True
+                        for chunk in response.iter_raw(1024 * 1024):
+                            guard()
+                            written += len(chunk)
+                            if written > size:
+                                raise DomainError(
+                                    "ARTIFACT_MISMATCH", 409, "Actions 归档超过声明大小"
+                                )
+                            output.write(chunk)
+                        if written != size:
+                            raise DomainError("ARTIFACT_MISMATCH", 409, "Actions 归档大小不一致")
+                    guard()
+                    completed = True
+                    return
+            except httpx.TransportError:
+                continue  # The next approved egress starts a fresh file.
+            finally:
+                if created and not completed:
+                    destination.unlink(missing_ok=True)
+        raise DomainError("NETWORK_UNAVAILABLE", 503, "Actions 制品暂不可下载", retryable=True)

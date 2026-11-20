@@ -114,6 +114,30 @@ export function ProjectDetail({
       setBusy(false);
     }
   }
+  async function changePageVisibility() {
+    const page_visibility =
+      project.page_visibility === "public" ? "private" : "public";
+    if (
+      page_visibility === "public" &&
+      !window.confirm("公开客户项目页及已发布的下载？")
+    )
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      setProject(
+        await api<Project>(`/projects/${project.id}`, {
+          method: "PATCH",
+          revision: project.row_version,
+          body: { page_visibility },
+        }),
+      );
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   const operation = project.operation;
   const ready = operation?.state === "SUCCEEDED";
   const running = operation?.state === "RUNNING";
@@ -158,6 +182,15 @@ export function ProjectDetail({
             .join(" / ")}
         </div>
       </div>
+      <button
+        className="quiet"
+        disabled={busy}
+        onClick={() => void changePageVisibility()}
+      >
+        {project.page_visibility === "public"
+          ? "关闭客户项目页"
+          : "公开客户项目页"}
+      </button>
       <section className="config-body standalone">
         <div className="section-toolbar compact">
           <h2>

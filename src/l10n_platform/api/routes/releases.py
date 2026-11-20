@@ -16,7 +16,7 @@ from l10n_platform.domain.release import (
     ReleaseView,
 )
 from l10n_platform.domain.views import Envelope
-from l10n_platform.release import retention, versioning
+from l10n_platform.release import retention, versioning, windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
     Artifact,
@@ -37,6 +37,7 @@ def release_data(row):
         "state": row.state,
         "source_sha": row.source_sha,
         "created_at": row.created_at,
+        "website_download_only": windows_download.website_only(row),
     }
 
 
@@ -113,6 +114,17 @@ def publish_release(
     actor: Actor,
 ):
     release = versioning.require(db, project_id, version)
+    if windows_download.website_only(release):
+        if body.source_sha not in (None, release.source_sha):
+            raise DomainError("SOURCE_CONFLICT", 409, "Windows 下载发行的上游来源已锁定")
+        windows_download.publish(
+            db,
+            release,
+            body.artifact_ids,
+            actor=actor.id,
+            retention_count=request.app.state.settings.release_retention_count,
+        )
+        return result(request, release_data(release))
     binding = db.scalar(
         select(RepositoryBinding).where(
             RepositoryBinding.project_id == project_id,
@@ -241,6 +253,10 @@ def promote_artifact(
     artifact = db.get(Artifact, artifact_id)
     if artifact is None or artifact.project_id != project_id:
         raise DomainError("NOT_FOUND", 404, "制品不存在")
+    if artifact.release_id:
+        release = db.get(Release, artifact.release_id)
+        if release is not None and windows_download.website_only(release):
+            raise DomainError("PRECONDITION_FAILED", 409, "网页安装包只能由本轮验收和发行提升")
     if artifact.stage == "final" and artifact.visibility == body.visibility:
         return result(request, artifact_data(artifact))
     if artifact.stage == "final" and artifact.visibility == "public":

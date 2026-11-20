@@ -9,7 +9,7 @@ from pydantic import SecretStr
 
 from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
 from l10n_platform.orchestration.scheduler import Scheduler
-from l10n_platform.storage.models import Project, ProjectSchedule
+from l10n_platform.storage.models import Project, ProjectSchedule, UpstreamRelease
 from l10n_platform.storage.transactions import write_transaction
 
 
@@ -53,6 +53,8 @@ def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
             now = db.get(ProjectSchedule, project_id).next_discovery_at
         assert now < next_due
 
+    sha = ["a" * 40]
+    release_id = [42]
     calls = []
     in_flight = []
 
@@ -66,7 +68,11 @@ def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
                     in_flight.append(
                         (row.state, row.wake_pending, row.lease_token, row.next_discovery_at)
                     )
-        return httpx.Response(200, json={"tag_name": "v1", "draft": False, "prerelease": False})
+        if "/commits/" in url:
+            return httpx.Response(200, json={"sha": sha[0]})
+        return httpx.Response(
+            200, json={"id": release_id[0], "tag_name": "v1", "draft": False, "prerelease": False}
+        )
 
     github = SimpleNamespace(
         network_snapshot=lambda db, identity: {},
@@ -76,16 +82,41 @@ def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
     scheduler = Scheduler(app.state.sessions, app.state.settings, discoverer)
     assert scheduler.tick(now=now) == 1
     expected_call = ("GET", "https://api.github.com/repos/pingdotgg/t3code/releases/latest")
-    assert calls == [expected_call]
+    expected_commit = (
+        "GET",
+        "https://api.github.com/repos/pingdotgg/t3code/commits/refs%2Ftags%2Fv1",
+    )
+    assert calls == [expected_call, expected_commit]
     with app.state.sessions() as db:
         row = db.get(ProjectSchedule, project_id)
         assert row.state == "FOUND"
+        assert db.get(UpstreamRelease, (project_id, 42)).commit_sha == sha[0]
         assert row.wake_pending is False
         assert row.next_discovery_at == now + (60 if during_discovery else 900)
     if during_discovery:
         assert in_flight == [("RUNNING", True, 1, now + 900)] * 2
         assert scheduler.tick(now=now + 59) == 0
         assert scheduler.tick(now=now + 60) == 1
-        assert calls == [expected_call, expected_call]
+        assert calls == [expected_call, expected_commit] * 2
         with app.state.sessions() as db:
-            assert db.get(ProjectSchedule, project_id).next_discovery_at == now + 60 + 900
+            row = db.get(ProjectSchedule, project_id)
+            assert row.next_discovery_at == now + 60 + 900
+            assert row.state == "NO_CHANGE"
+    sha[0] = "b" * 40
+    assert scheduler.tick(now=now + 1800) == 1
+    with app.state.sessions() as db:
+        assert db.get(ProjectSchedule, project_id).reason == "SOURCE_CONFLICT"
+        assert db.get(UpstreamRelease, (project_id, 42)).commit_sha == "a" * 40
+
+    release_id[0] = 43  # A deleted and recreated release has a fresh GitHub ID.
+    assert scheduler.tick(now=now + 2700) == 1
+    with app.state.sessions() as db:
+        schedule = db.get(ProjectSchedule, project_id)
+        assert (schedule.state, schedule.reason) == ("CONFIG_BLOCKED", "SOURCE_CONFLICT")
+        assert db.get(UpstreamRelease, (project_id, 43)) is None
+
+    sha[0] = "a" * 40  # Recreating the release at the original commit is not a new delivery.
+    assert scheduler.tick(now=now + 3600) == 1
+    with app.state.sessions() as db:
+        assert db.get(ProjectSchedule, project_id).state == "NO_CHANGE"
+        assert db.get(UpstreamRelease, (project_id, 43)).commit_sha == sha[0]

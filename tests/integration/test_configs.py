@@ -149,6 +149,24 @@ def test_two_concurrent_cas_writers_one_winner(admin, project, app):
         assert len(list(db.scalars(select(ConfigRevision)))) == 1
 
 
+def test_publish_policy_defaults_to_automatic_and_can_be_overridden_per_project(admin, project):
+    base = f"{PREFIX}/configs/schedule/revisions"
+    response = admin.post(
+        base, headers={"If-Match": '"0"'}, json={"schema_version": 1, "content": {}}
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["content"]["release_publish_mode"] == "automatic"
+    project_url = f"{PREFIX}/projects/{project['project_id']}/configs"
+    response = admin.post(
+        f"{project_url}/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"release_publish_mode": "manual"}},
+    )
+    assert response.status_code == 201, response.text
+    effective = admin.get(f"{project_url}/effective").json()["data"]
+    assert effective["schedule"]["content"]["release_publish_mode"] == "manual"
+
+
 def test_network_and_schedule_validation(admin):
     assert (
         admin.post(

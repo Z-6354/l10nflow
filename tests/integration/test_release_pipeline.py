@@ -1,4 +1,6 @@
+import hashlib
 import time
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import func, select
@@ -13,6 +15,9 @@ from l10n_platform.storage.models import (
     Project,
     Release,
     RepositoryBinding,
+    Run,
+    RunStep,
+    new_id,
 )
 from l10n_platform.storage.transactions import write_transaction
 
@@ -1070,3 +1075,161 @@ def test_retention_keeps_channel_referenced_release(app, m3):
     with app.state.sessions() as db:
         assert db.get(Release, created[0][0]).state == "ARCHIVED"
         assert db.get(Artifact, created[0][2]) is None
+
+
+@pytest.mark.parametrize("mode", ["automatic", "manual"])
+def test_scheduled_windows_publication_delivers_website_download_only(app, m3, client, mode):
+    admin, project_id = m3["admin"], m3["project_id"]
+    policy = admin.post(
+        f"{PREFIX}/projects/{project_id}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"release_publish_mode": mode}},
+    )
+    assert policy.status_code == 201, policy.text
+    now = int(time.time())
+    uid = new_id()
+    exe = b"exact verified Windows fixture"
+    candidate, upstream = "b" * 40, "a" * 40
+    dispatch = {"workflow_sha": "d" * 40, "dispatch_id": "e" * 32}
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, project_id)
+        project.enabled = True
+        release = versioning.reserve(db, project_id)
+        release.release_lock = {"delivery_intent": "windows_website"}
+        db.add(
+            RepositoryBinding(
+                project_id=project_id,
+                github_repo_id=999,
+                owner="fixture",
+                name="mirror",
+                url="https://github.com/fixture/mirror",
+                verified_refs={"refs/heads/main": upstream},
+                head_sha=None,
+            )
+        )
+        version = release.version
+        job = app.state.build_service.create(
+            db, project_id, version, "windows", "x64", candidate, "sha256:" + "c" * 64, "installer"
+        )
+        artifact = app.state.artifact_store.put(
+            db,
+            project_id,
+            exe,
+            "installer",
+            stage="unsigned",
+            release_id=release.id,
+            candidate_sha=candidate,
+        )
+        artifact_id = artifact.id
+        job.state = "VERIFIED"
+        entries = [
+            {
+                "artifact_id": artifact_id,
+                "logical_name": f"T3-Code-{version}-x64.exe",
+                "sha256": artifact.sha256,
+                "size": artifact.size,
+            }
+        ]
+        job.result_json = {
+            "actions": {"candidate_sha": candidate, "actions_run_id": 55, **dispatch},
+            "artifacts": entries,
+        }
+        db.add(
+            Run(
+                id=uid,
+                project_id=project_id,
+                state="RUNNING",
+                lease_token=1,
+                lease_expires_at=now + 350,
+                created_at=now,
+                updated_at=now,
+                spec={
+                    "source_head": upstream,
+                    "candidate_destination": ["test"],
+                    "windows_build": {
+                        "job_id": job.id,
+                        "version": version,
+                        "submitted": {"candidate_sha": candidate, "dispatch_plan": dispatch},
+                    },
+                },
+            )
+        )
+        db.flush()
+        db.add(
+            RunStep(
+                run_id=uid,
+                project_id=project_id,
+                name="WINDOWS_BUILD",
+                position=5,
+                state="SUCCEEDED",
+                result={"job_id": job.id, "state": "VERIFIED", "artifacts": entries},
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    app.state.runs.candidate_delivery = Mock()
+    endpoint = f"{PREFIX}/projects/{project_id}"
+    download = f"/downloads/{artifact_id}/T3-Code-{version}-x64.exe"
+    assert client.get(download).status_code == 404
+    promotion = admin.post(
+        f"{endpoint}/artifacts/{artifact_id}/promote", json={"visibility": "public"}
+    )
+    assert promotion.status_code == 409, promotion.text
+    publication = admin.post(
+        f"{endpoint}/releases/{version}/publish",
+        json={"artifact_ids": [artifact_id], "source_sha": candidate},
+    )
+    assert publication.status_code == 409, publication.text
+    assert client.get(download).status_code == 404
+    if mode == "automatic":
+        with pytest.raises(DomainError) as caught:
+            app.state.runs._publish_windows(uid, 1)
+        assert caught.value.code == "CONFIG_BLOCKED"
+    response = admin.patch(
+        endpoint, headers={"If-Match": '"1"'}, json={"page_visibility": "public"}
+    )
+    assert response.status_code == 200, response.text
+    published = app.state.runs._publish_windows(uid, 1)
+    if mode == "manual":
+        assert published["state"] == "AWAITING_APPROVAL"
+        assert client.get(download).status_code == 404
+        response = admin.post(
+            f"{endpoint}/releases/{version}/publish", json={"artifact_ids": [artifact_id]}
+        )
+        assert response.status_code == 200, response.text
+    assert app.state.runs._publish_windows(uid, 1)["state"] == "PUBLISHED"
+    with app.state.sessions() as db:
+        published = versioning.require(db, project_id, version)
+        assert published.release_lock["windows_build_provenance"] == {
+            "candidate_sha": candidate,
+            "actions_run_id": 55,
+            **dispatch,
+        }
+    page = client.get(f"{PUBLIC}/projects/t3code").json()["data"]
+    (published_release,) = page["current_releases"]
+    assert published_release["source_sha"] == upstream
+    (file,) = published_release["files"]
+    assert (file["url"], file["sha256"]) == (download, hashlib.sha256(exe).hexdigest())
+    response = client.get(file["url"])
+    assert response.content == exe
+    assert response.headers["cache-control"] == "no-store"
+    etag = response.headers["etag"]
+    conditional = client.get(download, headers={"If-None-Match": etag})
+    assert conditional.status_code == 304 and conditional.headers["cache-control"] == "no-store"
+    partial = client.get(download, headers={"Range": "bytes=0-1"})
+    assert partial.status_code == 206 and partial.headers["cache-control"] == "no-store"
+    head = client.head(download)
+    assert head.status_code == 200 and head.headers["cache-control"] == "no-store"
+    assert (
+        response.headers["content-disposition"]
+        == f'attachment; filename="T3-Code-{version}-x64.exe"'
+    )
+    with pytest.raises(DomainError) as denied:
+        publish(app, project_id, version, [artifact_id])
+    assert denied.value.code == "PRECONDITION_FAILED"
+    response = admin.patch(
+        endpoint, headers={"If-Match": '"2"'}, json={"page_visibility": "private"}
+    )
+    assert response.status_code == 200, response.text
+    assert client.get(download).status_code == 404
+    assert client.get(download, headers={"If-None-Match": etag}).status_code == 404

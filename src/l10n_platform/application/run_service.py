@@ -7,11 +7,15 @@ from contextlib import contextmanager
 from sqlalchemy import select
 
 from l10n_platform.application import source_workspace
+from l10n_platform.application.candidate_commit import write_candidate
+from l10n_platform.application.config_service import effective_config
 from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.release import windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
+    BuildJob,
     Operation,
     Project,
     RepositoryBinding,
@@ -27,7 +31,14 @@ from l10n_platform.translation.extractor import MissingExtractor
 STEPS = ("EXTRACT", "TRANSLATE", "WRITE")
 ACTIVE = {"PENDING", "RUNNING", "WAITING_RESOURCE", "WAITING_NETWORK", "CONFIG_BLOCKED"}
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
-BLOCKING = {"CAPABILITY_MISSING", "CONFIG_BLOCKED", "CONFIG_INVALID", "CREDENTIAL_REVOKED"}
+BLOCKING = {
+    "CAPABILITY_MISSING",
+    "CONFIG_BLOCKED",
+    "CONFIG_INVALID",
+    "CREDENTIAL_REVOKED",
+    "WINDOWS_BUILD_REPOSITORY_ACCESS",
+    "WINDOWS_RULESETS_UNAVAILABLE",
+}
 TERMINAL_CODES = {"QUALITY_BLOCKED", "SOURCE_INVALID", "SOURCE_CONFLICT", "ARTIFACT_MISMATCH"}
 
 
@@ -50,16 +61,34 @@ class RunService:
         *,
         extractor=None,
         translation_service=None,
+        release_source=None,
+        candidate_delivery=None,
+        scheduled_windows=None,
+        preview_build=None,
     ):
         self.sessions, self.settings = sessions, settings
         self.extractor = extractor or MissingExtractor()
+        self.release_source = release_source
+        self.candidate_delivery = candidate_delivery
+        self.scheduled_windows = scheduled_windows
+        self.preview_build = preview_build
         self.translation_service = translation_service or TranslationService(
             sessions, vault, settings
         )
 
     # -- enqueue / claim -------------------------------------------------
 
-    def enqueue(self, db, actor, project_id, pool_id, locale="zh-CN"):
+    def enqueue(
+        self,
+        db,
+        actor,
+        project_id,
+        pool_id,
+        locale="zh-CN",
+        *,
+        upstream_release=None,
+        platform=None,
+    ):
         project = db.get(Project, project_id)
         if project is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
@@ -71,20 +100,40 @@ class RunService:
         )
         if binding is None or not binding.verified_refs:
             raise DomainError("CAPABILITY_MISSING", 409, "尚未完成建仓，无法开始本地化")
-        head = self._locked_head(db, project_id, binding)
+        if upstream_release is not None and upstream_release.project_id != project_id:
+            raise DomainError("SOURCE_CONFLICT", 409, "发行来源不属于此项目")
+        head = (
+            upstream_release.commit_sha
+            if upstream_release is not None
+            else self._locked_head(db, project_id, binding)
+        )
         if head is None:
             raise DomainError("CAPABILITY_MISSING", 409, "来源锁缺少已核验的默认分支提交")
         pool, _ = selector.pool_revision(db, pool_id)
         if pool.project_id not in (None, project_id):
             raise DomainError("CONFIG_INVALID", 422, "资源池不属于此项目")
-        active = db.scalar(
-            select(Run)
-            .where(Run.project_id == project_id, Run.state.in_(ACTIVE))
-            .order_by(Run.created_at.desc())
-        )
-        if active is not None:
-            raise DomainError("OPERATION_RUNNING", 409, "此项目已有本地化运行正在进行")
+        if platform is not None and (upstream_release is None or platform not in project.platforms):
+            raise DomainError("CONFIG_INVALID", 422, "调度平台未在项目中启用")
+        platforms = [platform] if platform is not None else list(project.platforms)
+        active = db.scalars(select(Run).where(Run.project_id == project_id, Run.state.in_(ACTIVE)))
+        if any(
+            platform is None or other.spec.get("scheduled_platform") in (None, platform)
+            for other in active
+        ):
+            raise DomainError("OPERATION_RUNNING", 409, "已有重叠的本地化运行正在进行")
         now = int(time.time())
+        steps = (*STEPS, "COMMIT") if upstream_release is not None else STEPS
+        policy = effective_config(db, project_id)["schedule"]["content"] or {}
+        execution = policy.get("build_execution", "cloud")
+        if upstream_release is not None:
+            if "windows" in platforms:
+                steps = (
+                    (*steps, "WINDOWS_BUILD", "PUBLISH")
+                    if execution == "cloud"
+                    else (*steps, "WINDOWS_LOCAL_BUILD")
+                )
+            if "android" in platforms:
+                steps = (*steps, "ANDROID_BUILD")
         run = Run(
             project_id=project_id,
             kind="LOCALIZE",
@@ -92,11 +141,22 @@ class RunService:
             phase="QUEUED",
             spec={
                 "pool_id": pool_id,
+                "build_execution": execution,
                 "locale": locale,
-                "platforms": list(project.platforms),
-                "steps": list(STEPS),
+                "platforms": platforms,
+                **({"scheduled_platform": platform} if platform is not None else {}),
+                "steps": list(steps),
                 "source_head": head,
-                "source_digest": binding.source_digest or digest({"head": head}),
+                "source_digest": (
+                    digest({"head": head, "repository": upstream_release.repository})
+                    if upstream_release is not None
+                    else binding.source_digest or digest({"head": head})
+                ),
+                **(
+                    {"upstream_release_id": upstream_release.github_release_id}
+                    if upstream_release is not None
+                    else {}
+                ),
             },
             attempts=0,
             lease_token=0,
@@ -108,7 +168,7 @@ class RunService:
         )
         db.add(run)
         db.flush()
-        for position, name in enumerate(STEPS, start=1):
+        for position, name in enumerate(steps, start=1):
             db.add(
                 RunStep(
                     run_id=run.id,
@@ -216,6 +276,15 @@ class RunService:
                         result = self._translate(run_id, spec, token)
                     elif step.name == "WRITE":
                         result = self._write(run_id, spec, token)
+                    elif step.name == "COMMIT":
+                        result = self._commit(run_id, token)
+                    elif step.name in {"ANDROID_BUILD", "WINDOWS_LOCAL_BUILD"}:
+                        platform = "android" if step.name == "ANDROID_BUILD" else "windows"
+                        result = self._preview(platform, run_id, token)
+                    elif step.name == "WINDOWS_BUILD":
+                        result = self._windows_build(run_id, token)
+                    elif step.name == "PUBLISH":
+                        result = self._publish_windows(run_id, token)
                     else:
                         raise DomainError("CONFIG_INVALID", 422, "未知的运行步骤")
                     self._complete_step(run_id, token, step.id, result)
@@ -237,15 +306,32 @@ class RunService:
             project = db.get(Project, self._project_of(db, run_id))
             platforms = list(spec.get("platforms") or project.platforms)
             source_digest = spec.get("source_digest") or digest({"head": head})
-        mirror = source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
-        sources = self.settings.workspace_root / project.id / "sources"
-        root = source_workspace.materialize(
-            mirror,
-            head,
-            sources,
-            timeout=self.settings.git_timeout_seconds,
-            paths=self.settings.extractor_source_path_list(),
-        )
+
+        def materialize(mirror):
+            return source_workspace.materialize(
+                mirror,
+                head,
+                self.settings.workspace_root / project.id / "sources",
+                timeout=self.settings.git_timeout_seconds,
+                paths=self.settings.extractor_source_path_list(),
+            )
+
+        if "upstream_release_id" in spec:
+            if self.release_source is None:
+                raise DomainError("CAPABILITY_MISSING", 409, "发行源码拉取器尚未配置")
+
+            def guard():
+                with self.sessions() as db:
+                    self._fence(db, run_id, token)
+
+            with self.release_source.open(
+                project.id, spec["upstream_release_id"], head, guard
+            ) as mirror:
+                root = materialize(mirror)
+        else:
+            root = materialize(
+                source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
+            )
         units = self.extractor.extract(
             root,
             source_digest,
@@ -276,6 +362,7 @@ class RunService:
             locale=spec.get("locale", "zh-CN"),
             snapshot_id=snapshot_id,
             run_id=run_id,
+            capture_accepted="upstream_release_id" in spec,
             guard=self._guard(run_id, token),
         )
         state = result.get("state")
@@ -294,6 +381,26 @@ class RunService:
     def _write(self, run_id, spec, token):
         snapshot_id = self._step_result(run_id, "EXTRACT")["snapshot_id"]
         project_id = self._project(run_id)
+        if "upstream_release_id" in spec:
+            with write_transaction(self.sessions) as db:
+                run = self._fence(db, run_id, token)
+                frozen = run.spec.get("frozen_catalogs")
+                if frozen is None:
+                    frozen = self.translation_service.freeze_candidate_catalogs(
+                        db,
+                        project_id,
+                        snapshot_id,
+                        spec["source_head"],
+                        spec["locale"],
+                        run.spec.get("accepted_inputs"),
+                    )
+                    run.spec = {**run.spec, "frozen_catalogs": frozen}
+                return {
+                    "snapshot_id": snapshot_id,
+                    "catalog_count": len(frozen),
+                    "entries": sum(len(catalog) for catalog in frozen.values()),
+                    "digest": digest(frozen),
+                }
         files, skipped = {}, []
         for platform in spec.get("platforms") or []:
             try:
@@ -316,6 +423,97 @@ class RunService:
                 f"请求平台没有可写回译文: {', '.join(sorted(skipped))}",
             )
         return {"files": files, "skipped": []}
+
+    def _commit(self, run_id, token):
+        if self.release_source is None:
+            raise DomainError("CAPABILITY_MISSING", 409, "发行源码拉取器尚未配置")
+        with self.sessions() as db:
+            run = self._fence(db, run_id, token)
+            spec, project_id, timestamp = run.spec, run.project_id, run.created_at
+        frozen = spec.get("frozen_catalogs")
+        if not frozen or digest(frozen) != self._step_result(run_id, "WRITE")["digest"]:
+            raise DomainError("SOURCE_CONFLICT", 409, "发行译文快照摘要不一致")
+
+        def guard():
+            with self.sessions() as db:
+                self._fence(db, run_id, token)
+
+        head = spec["source_head"]
+        with self.release_source.open(project_id, spec["upstream_release_id"], head, guard) as repo:
+            candidate = write_candidate(
+                repo,
+                head,
+                frozen,
+                timestamp,
+                guard=guard,
+                strip_workflows="build_execution" in spec
+                or "WINDOWS_BUILD" in spec.get("steps", ()),
+            )
+            delivery = (
+                self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
+                if self.candidate_delivery is not None
+                else {}
+            )
+        return {**delivery, "candidate_sha": candidate, "source_head": head}
+
+    def _preview(self, platform, run_id, token):
+        if self.preview_build is None:
+            raise DomainError("CONFIG_BLOCKED", 409, "构建执行器未配置")
+        result = self.preview_build.tick(
+            platform,
+            run_id,
+            fence=lambda db: self._fence(db, run_id, token),
+            frozen_digest=self._step_result(run_id, "WRITE")["digest"],
+        )
+        if result["state"] == "WAITING":
+            raise RunDeferred("WAITING_RESOURCE", "KAGGLE_BUILD_PENDING", 90)
+        if result["state"] != "VERIFIED":
+            raise DomainError("BUILD_INVALID", 409, "构建失败")
+        return result
+
+    def _windows_build(self, run_id, token):
+        if self.scheduled_windows is None:
+            raise DomainError("CAPABILITY_MISSING", 409, "独立 Windows 构建仓尚未配置")
+        result = self.scheduled_windows.tick(
+            run_id,
+            fence=lambda db: self._fence(db, run_id, token),
+            commit=self._step_result(run_id, "COMMIT"),
+            frozen_digest=self._step_result(run_id, "WRITE")["digest"],
+        )
+        if result["state"] == "WAITING":
+            raise RunDeferred("WAITING_RESOURCE", "WINDOWS_BUILD_PENDING", 60)
+        if result["state"] != "VERIFIED":
+            raise DomainError("BUILD_INVALID", 409, "Windows 构建未成功")
+        return result
+
+    def _publish_windows(self, run_id, token):
+        built = self._step_result(run_id, "WINDOWS_BUILD")
+        if self.candidate_delivery is None:
+            raise DomainError("CAPABILITY_MISSING", 409, "Windows 发布授权尚未配置")
+        with write_transaction(self.sessions) as db:
+            run = self._fence(db, run_id, token)
+            self.candidate_delivery.authorize_receipt(
+                db, run.project_id, tuple(run.spec.get("candidate_destination") or ())
+            )
+            release, artifact = windows_download.stage(db, run, built)
+            policy = effective_config(db, run.project_id)["schedule"]["content"] or {}
+            if (
+                policy.get("release_publish_mode", "automatic") == "manual"
+                and release.state != "PUBLISHED"
+            ):
+                return {
+                    "state": "AWAITING_APPROVAL",
+                    "version": release.version,
+                    "artifact_id": artifact.id,
+                }
+            windows_download.publish(
+                db,
+                release,
+                [artifact.id],
+                actor="runner",
+                retention_count=self.settings.release_retention_count,
+            )
+            return {"state": "PUBLISHED", "version": release.version, "artifact_id": artifact.id}
 
     # -- state transitions ----------------------------------------------
 
@@ -401,10 +599,22 @@ class RunService:
     def _complete_step(self, run_id, token, step_id, result):
         now = int(time.time())
         with write_transaction(self.sessions) as db:
-            self._fence(db, run_id, token)
+            run = self._fence(db, run_id, token)
             step = db.get(RunStep, step_id)
             if step is None:
                 raise LeaseLost
+            if step.name == "TRANSLATE" and "upstream_release_id" in run.spec:
+                result = dict(result)
+                accepted = result.pop("accepted_inputs", None)
+                if accepted is None:
+                    raise DomainError("QUALITY_BLOCKED", 409, "翻译运行未提供本轮验收的译文集合")
+                run.spec = {**run.spec, "accepted_inputs": accepted}
+            if step.name == "COMMIT" and self.candidate_delivery is not None:
+                result = dict(result)
+                destination = result.pop("_delivery_destination", None)
+                self.candidate_delivery.authorize_receipt(db, run.project_id, destination)
+                if "WINDOWS_BUILD" in run.spec.get("steps", ()):
+                    run.spec = {**run.spec, "candidate_destination": destination}
             step.state, step.result = "SUCCEEDED", result
             step.finished_at, step.updated_at = now, now
 
@@ -413,7 +623,7 @@ class RunService:
         with write_transaction(self.sessions) as db:
             run = self._fence(db, run_id, token)
             run.state, run.phase, run.error_code = "SUCCEEDED", "DONE", None
-            run.result = {"steps": list(STEPS)}
+            run.result = {"steps": list(run.spec.get("steps", STEPS))}
             run.lease_expires_at, run.next_retry_at = 0, 0
             run.updated_at = now
             audit(db, "runner", "LOCALIZATION_RUN_SUCCEEDED", run_id, run.project_id, {})
@@ -462,6 +672,8 @@ class RunService:
             run.lease_expires_at = 0
             run.next_retry_at = now + delay
             run.updated_at = now
+            if state == "FAILED":
+                self._finish_windows_job(db, run, "FAILED", code, now)
             audit(
                 db,
                 "runner",
@@ -470,6 +682,22 @@ class RunService:
                 run.project_id,
                 {"code": code, "state": state},
             )
+
+    @staticmethod
+    def _finish_windows_job(db, run, state, code, now):
+        checkpoint = (run.spec or {}).get("windows_build") or {}
+        job_id = checkpoint.get("job_id")
+        if job_id is None:
+            return
+        job = db.get(BuildJob, job_id)
+        if (
+            job is not None
+            and job.project_id == run.project_id
+            and job.candidate_sha == (checkpoint.get("submitted") or {}).get("candidate_sha")
+            and job.state in {"PENDING", "RUNNING"}
+        ):
+            job.state, job.updated_at = state, now
+            job.result_json = {"error": code}
 
     def cancel(self, run_id, actor="admin"):
         now = int(time.time())
@@ -494,5 +722,6 @@ class RunService:
                 )
             ):
                 job.state, job.updated_at = "CANCELLED", now
+            self._finish_windows_job(db, run, "CANCELLED", "CANCELLED", now)
             audit(db, actor, "LOCALIZATION_RUN_CANCELLED", run_id, run.project_id, {})
             return run

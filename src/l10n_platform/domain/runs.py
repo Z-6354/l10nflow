@@ -25,6 +25,7 @@ class RunView(Contract):
     id: str
     project_id: str
     kind: str
+    scheduled_platform: str | None = None
     state: str
     phase: str
     error_code: str | None

@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release import versioning
+from l10n_platform.release import versioning, windows_download
 from l10n_platform.storage.models import ChannelHead, ChannelManifest
 
 CONTENT_TYPES = {
@@ -182,6 +182,8 @@ class ReleaseService:
         ttl=None,
     ):
         release = versioning.require(db, project_id, release_version)
+        if windows_download.website_only(release):
+            raise DomainError("PRECONDITION_FAILED", 409, "此 Windows 发行仅供网页手动下载")
         if release.state != "PUBLISHED":
             raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
         if not isinstance(compatibility, dict) or set(compatibility) - COMPATIBILITY_KEYS:

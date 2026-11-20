@@ -26,6 +26,23 @@ class Settings(BaseSettings):
     github_webhook_secret: SecretStr | None = None
     github_private_key_file: Path | None = None
     github_callback_url: str | None = None
+    kaggle_executable: str = "kaggle"
+    kaggle_owner: str | None = None
+    kaggle_token_file: Path | None = None
+    kaggle_download_proxy: SecretStr | None = None
+    windows_local_build_command: Path | None = None
+    android_local_build_command: Path | None = None
+    windows_build_repository: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$"
+    )
+    windows_public_acceptance_repo_id: int | None = Field(default=None, gt=0)
+    windows_public_acceptance_project_id: str | None = Field(
+        default=None, pattern=r"^[0-9a-f-]{36}$"
+    )
+    windows_public_acceptance_run_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
+    windows_build_repository_id: int | None = Field(default=None, gt=0)
+    windows_build_installation_id: int | None = Field(default=None, gt=0)
+
     operation_lease_seconds: int = Field(default=900, ge=120, le=3600)
     git_timeout_seconds: int = Field(default=300, ge=10, le=1800)
     signing_key_file: Path = Path.home() / ".local/share/l10nflow/keys/release-signing.pem"
@@ -92,6 +109,30 @@ class Settings(BaseSettings):
         ):
             raise ValueError("public base URL must be absolute HTTPS without credentials")
         return value
+
+    @model_validator(mode="after")
+    def validate_windows_build_target(self):
+        values = (
+            self.windows_build_repository,
+            self.windows_build_repository_id,
+            self.windows_build_installation_id,
+        )
+        if any(value is not None for value in values) and not all(
+            value is not None for value in values
+        ):
+            raise ValueError(
+                "Windows build target needs repository, repository ID and installation ID"
+            )
+        public_acceptance = (
+            self.windows_public_acceptance_repo_id,
+            self.windows_public_acceptance_project_id,
+            self.windows_public_acceptance_run_id,
+        )
+        if any(value is not None for value in public_acceptance) and None in public_acceptance:
+            raise ValueError(
+                "public Windows acceptance requires exact repository, project and run IDs"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_operation_timeouts(self):

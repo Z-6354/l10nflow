@@ -130,7 +130,11 @@ export function PublicProject({ slug }: { slug: string }) {
                       <Download size={18} />
                     </span>
                     <div>
-                      <strong>{kindLabels[file.kind] ?? file.kind}</strong>
+                      <strong>
+                        {file.url.endsWith("-x64.exe")
+                          ? "Windows x64 安装包（手动安装）"
+                          : (kindLabels[file.kind] ?? file.kind)}
+                      </strong>
                       <small className="sha-line">
                         {formatBytes(file.size)} · SHA256{" "}
                         <code>{file.sha256}</code>
@@ -166,7 +170,11 @@ export function PublicProject({ slug }: { slug: string }) {
                         <Download size={16} />
                       </span>
                       <div>
-                        <strong>{kindLabels[file.kind] ?? file.kind}</strong>
+                        <strong>
+                          {file.url.endsWith("-x64.exe")
+                            ? "Windows x64 安装包（手动安装）"
+                            : (kindLabels[file.kind] ?? file.kind)}
+                        </strong>
                         <small className="sha-line">
                           {formatBytes(file.size)} · SHA256{" "}
                           <code>{file.sha256}</code>

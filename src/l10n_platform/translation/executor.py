@@ -49,7 +49,7 @@ class Outcome:
     translated: dict = field(default_factory=dict)
     rejected: dict = field(default_factory=dict)
     rounds: int = 0
-    concurrent_satisfied: int = 0
+    concurrent_texts: dict = field(default_factory=dict)
 
 
 class Executor:
@@ -210,7 +210,7 @@ class Executor:
             reused, _ = memory.resolve(
                 db, ctx.project_id, unit_ids, ctx.locale, ctx.glossary_revision, terms
             )
-        return set(reused)
+        return reused
 
     def _process_batch(self, ctx, batch_units, snapshot_for_provider, expected, guard=None):
         accepted, rejected, candidate = self._call_batch(ctx, batch_units, snapshot_for_provider)
@@ -292,7 +292,7 @@ class Executor:
                         if unit_id in satisfied:
                             pending.pop(unit_id, None)
                             outcome.rejected.pop(unit_id, None)
-                            outcome.concurrent_satisfied += 1
+                            outcome.concurrent_texts[unit_id] = satisfied[unit_id]
                         else:
                             outcome.rejected[unit_id] = ["CONCURRENT_CONFLICT"]
                 outcome.rejected.update(rejected)

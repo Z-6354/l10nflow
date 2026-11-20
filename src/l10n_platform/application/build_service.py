@@ -115,6 +115,103 @@ class BuildService:
             self._fail(job_id, "BUILD_INVALID")
             raise DomainError("BUILD_INVALID", 409, "构建执行失败或结果格式无效") from None
 
+    def ingest_windows_installer(self, job_id, source, installer, receipt, *, authorize):
+        """Record a verified Actions installer privately; this never publishes a release."""
+        actions_run_id, artifact_id = receipt.get("actions_run_id"), receipt.get("artifact_id")
+        archive_digest = receipt.get("archive_digest")
+        name, sha, size = (installer.get(key) for key in ("logical_name", "sha256", "size"))
+        if (
+            type(actions_run_id) is not int
+            or actions_run_id <= 0
+            or type(artifact_id) is not int
+            or artifact_id <= 0
+            or not isinstance(name, str)
+            or not SAFE_NAME.fullmatch(name)
+            or not re.fullmatch(r"T3-Code-[0-9]+\.[0-9]+\.[0-9]+-x64\.exe", name)
+            or not isinstance(archive_digest, str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", archive_digest)
+            or not isinstance(sha, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha)
+            or type(size) is not int
+            or size <= 0
+        ):
+            raise DomainError("BUILD_INVALID", 409, "Windows 制品回执无效")
+        identity = {
+            "actions_run_id": actions_run_id,
+            "actions_artifact_id": artifact_id,
+            "candidate_sha": receipt.get("candidate_sha"),
+            "archive_digest": archive_digest,
+        }
+
+        if "workflow_sha" in receipt:
+            workflow_sha = receipt["workflow_sha"]
+            if not isinstance(workflow_sha, str) or not SHA.fullmatch(workflow_sha):
+                raise DomainError("BUILD_INVALID", 409, "Windows 工作流提交无效")
+            identity["workflow_sha"] = workflow_sha
+
+        if "dispatch_id" in receipt:
+            dispatch_id = receipt["dispatch_id"]
+            if not isinstance(dispatch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", dispatch_id):
+                raise DomainError("BUILD_INVALID", 409, "Windows 构建触发标识无效")
+            identity["dispatch_id"] = dispatch_id
+
+        def check_job(db):
+            row = db.get(BuildJob, job_id)
+            if row is None:
+                raise DomainError("NOT_FOUND", 404, "构建任务不存在")
+            if (
+                (row.platform, row.arch, row.kind) != ("windows", "x64", "installer")
+                or row.release_id is None
+                or receipt.get("state") != "READY"
+                or receipt.get("candidate_sha") != row.candidate_sha
+            ):
+                raise DomainError("BUILD_INVALID", 409, "Windows 制品与锁定构建不一致")
+            authorize(db, row)
+            if row.state == "VERIFIED":
+                previous = row.result_json or {}
+                existing = previous.get("artifacts", [])
+                if (
+                    previous.get("actions") == identity
+                    and len(existing) == 1
+                    and all(
+                        existing[0].get(key) == installer.get(key)
+                        for key in ("logical_name", "sha256", "size")
+                    )
+                ):
+                    return row, {"job_id": row.id, "state": row.state, "artifacts": existing}
+                raise DomainError("ARTIFACT_MISMATCH", 409, "已验收构建的制品不可替换")
+            if row.state not in {"PENDING", "RUNNING"}:
+                raise DomainError("PRECONDITION_FAILED", 409, "构建任务不可接收制品")
+            return row, None
+
+        with write_transaction(self.sessions) as db:
+            _, verified = check_job(db)
+            if verified is not None:
+                return verified
+        with (
+            self.store.prepare_stream(source, (size, sha)) as prepared,
+            write_transaction(self.sessions) as db,
+        ):
+            row, verified = check_job(db)
+            if verified is not None:
+                return verified
+            artifact = self.store.install_prepared(
+                db,
+                prepared,
+                row.project_id,
+                "installer",
+                release_id=row.release_id,
+                visibility="private",
+                stage="unsigned",
+                candidate_sha=row.candidate_sha,
+            )
+            descriptors = [
+                {"artifact_id": artifact.id, "logical_name": name, "sha256": sha, "size": size}
+            ]
+            row.state, row.updated_at = "VERIFIED", int(time.time())
+            row.result_json = {"actions": identity, "artifacts": descriptors}
+            return {"job_id": row.id, "state": row.state, "artifacts": descriptors}
+
     def _verify(self, job, result):
         try:
             valid = (

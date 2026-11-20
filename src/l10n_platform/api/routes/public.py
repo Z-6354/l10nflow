@@ -29,17 +29,24 @@ def release_data(db, release, project):
         # The published set is authoritative; generated feeds are derived later.
         query = query.where(or_(Artifact.id.in_(locked), Artifact.kind == "update_feed"))
     artifacts = list(db.scalars(query))
+    windows = (release.release_lock or {}).get("windows_download") or {}
+
+    def filename(artifact):
+        if artifact.id == windows.get("artifact_id"):
+            return windows["name"]
+        return f"{artifact.kind}-{artifact.sha256[:12]}"
+
     return {
         "version": release.version,
         "source_sha": release.source_sha,
-        "published_at": release.created_at,
+        "published_at": release.published_at or release.created_at,
         "files": [
             {
                 "id": artifact.id,
                 "kind": artifact.kind,
                 "size": artifact.size,
                 "sha256": artifact.sha256,
-                "url": f"/downloads/{artifact.id}/{artifact.kind}-{artifact.sha256[:12]}",
+                "url": f"/downloads/{artifact.id}/{filename(artifact)}",
             }
             for artifact in artifacts
         ],

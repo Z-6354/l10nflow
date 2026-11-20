@@ -31,3 +31,6 @@ def configure_logging(settings):
         )
         root.addHandler(handler)
     root.setLevel(level)
+    # HTTPX can log capability URLs whose path or query authorizes downloads.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)

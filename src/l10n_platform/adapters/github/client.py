@@ -111,8 +111,12 @@ class GithubClient:
             raise DomainError("GITHUB_CONFIG_INVALID", 409, "GitHub App 签名配置不可用") from None
         return token
 
-    def create_installation_token(self, installation_id, app_token, repo_id=None):
+    def create_installation_token(
+        self, installation_id, app_token, repo_id=None, *, permissions=None
+    ):
         body = {"repository_ids": [repo_id]} if repo_id else {}
+        if permissions is not None:
+            body["permissions"] = permissions
         result = self.json(
             "POST", f"/app/installations/{installation_id}/access_tokens", app_token, body=body
         )
@@ -158,7 +162,9 @@ class GithubClient:
     def get_repository(self, owner, name, token):
         return self.json("GET", f"/repos/{owner}/{name}", token, missing_ok=True)
 
-    def create_repository(self, owner, name, owner_type, operation_id, token):
+    def create_repository(
+        self, owner, name, owner_type, operation_id, token, *, initialize=False, private=True
+    ):
         endpoint = "/user/repos" if owner_type == "User" else f"/orgs/{owner}/repos"
         return self.json(
             "POST",
@@ -166,8 +172,8 @@ class GithubClient:
             token,
             body={
                 "name": name,
-                "private": True,
-                "auto_init": False,
+                "private": private,
+                "auto_init": initialize,
                 "description": f"L10nFlow operation:{operation_id}",
                 "has_issues": True,
                 "has_projects": False,
@@ -175,8 +181,23 @@ class GithubClient:
             },
         )
 
-    def verify_repository(self, owner, name, repo_id, installation_id, app_token):
-        issued = self.create_installation_token(installation_id, app_token, repo_id)
+    def verify_repository(
+        self,
+        owner,
+        name,
+        repo_id,
+        installation_id,
+        app_token,
+        *,
+        permissions=None,
+        allow_public=False,
+    ):
+        if permissions is None:
+            issued = self.create_installation_token(installation_id, app_token, repo_id)
+        else:
+            issued = self.create_installation_token(
+                installation_id, app_token, repo_id, permissions=permissions
+            )
         token = issued["token"]
         repository = self.get_repository(owner, name, token)
         # The issued token's permissions are the ceiling for this token.  Only
@@ -184,16 +205,23 @@ class GithubClient:
         # contents field entirely; an explicit contents:read must not be
         # overridden by a stale or misleading repository permissions object.
         issued_permissions = issued.get("permissions") or {}
-        if "contents" in issued_permissions:
-            can_push = issued_permissions.get("contents") == "write"
+        if permissions is not None:
+            authorized = isinstance(issued_permissions, dict) and all(
+                issued_permissions.get(name) == level for name, level in permissions.items()
+            )
+        elif "contents" in issued_permissions:
+            authorized = issued_permissions.get("contents") == "write"
         else:
-            can_push = bool(repository and repository.get("permissions", {}).get("push"))
+            authorized = bool(repository and repository.get("permissions", {}).get("push"))
         if (
             not repository
             or repository.get("id") != repo_id
-            or not repository.get("private")
+            or not (
+                repository.get("private") is True
+                or (allow_public and repository.get("visibility") == "public")
+            )
             or repository.get("full_name", "").casefold() != f"{owner}/{name}".casefold()
-            or not can_push
+            or not authorized
         ):
             raise DomainError("CAPABILITY_MISSING", 409, "新仓库 ID、私有性或安装授权尚未核验通过")
         return token

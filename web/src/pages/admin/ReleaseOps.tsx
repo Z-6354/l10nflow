@@ -200,7 +200,12 @@ export function ReleaseOps({ project }: { project: Project }) {
       () =>
         api(`/projects/${project.id}/releases/${current.version}/publish`, {
           method: "POST",
-          body: { artifact_ids: ids, source_sha: source || undefined },
+          body: {
+            artifact_ids: ids,
+            source_sha: current.website_download_only
+              ? current.source_sha
+              : source || undefined,
+          },
         }),
       "发行版本已发布。",
     );

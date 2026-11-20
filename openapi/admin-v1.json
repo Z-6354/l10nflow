@@ -3007,6 +3007,54 @@
         }
       }
     },
+    "/api/admin/v1/runs/{run_id}/preview/{platform}": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Download Preview",
+        "operationId": "download_preview_api_admin_v1_runs__run_id__preview__platform__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "android",
+                "windows"
+              ],
+              "type": "string",
+              "title": "Platform"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/stats/usage": {
       "get": {
         "tags": [
@@ -5973,6 +6021,21 @@
               }
             ],
             "title": "Enabled"
+          },
+          "page_visibility": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "private",
+                  "public"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Visibility"
           }
         },
         "additionalProperties": false,
@@ -6267,6 +6330,11 @@
           "created_at": {
             "type": "integer",
             "title": "Created At"
+          },
+          "website_download_only": {
+            "type": "boolean",
+            "title": "Website Download Only",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -6555,6 +6623,17 @@
           "kind": {
             "type": "string",
             "title": "Kind"
+          },
+          "scheduled_platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled Platform"
           },
           "state": {
             "type": "string",

@@ -1,10 +1,19 @@
 import time
+from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.orm import aliased
 
+from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.application.config_service import effective_config
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.storage.models import Project, ProjectSchedule
+from l10n_platform.storage.models import (
+    Project,
+    ProjectSchedule,
+    Run,
+    UpstreamPlatformRun,
+    UpstreamRelease,
+)
 from l10n_platform.storage.transactions import write_transaction
 
 DEFAULTS = {"enabled": False, "discover_interval_seconds": 900}
@@ -20,9 +29,10 @@ class MissingDiscoverer:
 class Scheduler:
     """Claims due projects under a short write transaction, then discovers outside it."""
 
-    def __init__(self, sessions, settings, discoverer=None):
+    def __init__(self, sessions, settings, discoverer=None, *, runs=None):
         self.sessions, self.settings = sessions, settings
         self.discoverer = discoverer or MissingDiscoverer()
+        self.runs = runs
 
     def tick(self, now=None):
         use_wall_clock = now is None
@@ -70,8 +80,131 @@ class Scheduler:
                 if row is None or row.lease_token != token:
                     continue  # A later claim owns the schedule; drop this late result.
                 completed_at = int(time.time()) if use_wall_clock else now
+                if state == "FOUND" and result.get("release") is not None:
+                    release = result["release"]
+                    known = db.get(UpstreamRelease, (project_id, release["github_release_id"]))
+                    if known is not None:
+                        if any(getattr(known, key) != value for key, value in release.items()):
+                            state, reason = "CONFIG_BLOCKED", "SOURCE_CONFLICT"
+                        else:
+                            state = "NO_CHANGE"
+                    else:
+                        prior_shas = set(
+                            db.scalars(
+                                select(UpstreamRelease.commit_sha).where(
+                                    UpstreamRelease.project_id == project_id,
+                                    UpstreamRelease.repository == release["repository"],
+                                    UpstreamRelease.tag == release["tag"],
+                                )
+                            )
+                        )
+                        if prior_shas - {release["commit_sha"]}:
+                            state, reason = "CONFIG_BLOCKED", "SOURCE_CONFLICT"
+                        else:
+                            db.add(
+                                UpstreamRelease(
+                                    project_id=project_id, discovered_at=completed_at, **release
+                                )
+                            )
+                            if prior_shas:
+                                state = (
+                                    "NO_CHANGE"  # Same tag/commit recreated with a new GitHub ID.
+                                )
+                if state in {"FOUND", "NO_CHANGE"} and self.runs is not None:
+                    try:
+                        with db.begin_nested():
+                            busy = self._queue_localization(db, project_id)
+                        if busy:
+                            state, reason = "WAITING", "OPERATION_RUNNING"
+                    except DomainError as error:
+                        state = "WAITING" if error.code == "OPERATION_RUNNING" else "CONFIG_BLOCKED"
+                        reason = error.code
                 row.state, row.last_discovery_at, row.reason = state, completed_at, reason
                 if row.wake_pending:
                     row.next_discovery_at = completed_at + WEBHOOK_INTERVAL_SECONDS
                     row.wake_pending = False
         return len(claimed)
+
+    def _queue_localization(self, db, project_id):
+        project = db.get(Project, project_id)
+        if project is None or not project.enabled:
+            return
+        policy = effective_config(db, project_id)["schedule"]["content"] or {}
+        if not policy.get("enabled"):
+            return
+        pool_id = policy.get("localization_pool_id")
+        if not pool_id:
+            return  # Discovery-only schedule; no translation pool has been selected.
+        upstream = repository_name(project.upstream_url)
+        if upstream is None:
+            return
+        # A legacy run can still be active during migration and fail extraction later.
+        # Only clear its dispatch records if it stopped before any platform delivery.
+        legacy_catalog_failures = select(Run.id).where(
+            Run.project_id == project_id,
+            Run.state == "FAILED",
+            Run.error_code == "SOURCE_CATALOG_UNAVAILABLE",
+            Run.spec["scheduled_platform"].as_string().is_(None),
+        )
+        db.execute(
+            delete(UpstreamPlatformRun).where(
+                UpstreamPlatformRun.project_id == project_id,
+                UpstreamPlatformRun.run_id.in_(legacy_catalog_failures),
+            )
+        )
+        linked = aliased(UpstreamRelease)
+        busy = False
+        for platform in dict.fromkeys(project.platforms):
+            has_run = (
+                select(linked.github_release_id)
+                .join(
+                    UpstreamPlatformRun,
+                    (UpstreamPlatformRun.project_id == linked.project_id)
+                    & (UpstreamPlatformRun.github_release_id == linked.github_release_id),
+                )
+                .where(
+                    linked.project_id == UpstreamRelease.project_id,
+                    linked.repository == UpstreamRelease.repository,
+                    linked.tag == UpstreamRelease.tag,
+                    linked.commit_sha == UpstreamRelease.commit_sha,
+                    UpstreamPlatformRun.platform == platform,
+                )
+                .exists()
+            )
+            selected = db.scalar(
+                select(UpstreamRelease)
+                .where(
+                    UpstreamRelease.project_id == project_id,
+                    UpstreamRelease.repository == upstream,
+                    ~has_run,
+                )
+                .order_by(UpstreamRelease.discovered_at, UpstreamRelease.github_release_id)
+                .limit(1)
+            )
+            if selected is None:
+                continue
+            try:
+                run = self.runs.enqueue(
+                    db,
+                    SimpleNamespace(id="scheduler"),
+                    project_id,
+                    pool_id,
+                    upstream_release=selected,
+                    platform=platform,
+                )
+            except DomainError as error:
+                if error.code != "OPERATION_RUNNING":
+                    raise
+                busy = True
+                continue
+            db.add(
+                UpstreamPlatformRun(
+                    project_id=project_id,
+                    github_release_id=selected.github_release_id,
+                    platform=platform,
+                    run_id=run.id,
+                )
+            )
+            if selected.localization_run_id is None:
+                selected.localization_run_id = run.id  # Legacy first-run pointer.
+        return busy

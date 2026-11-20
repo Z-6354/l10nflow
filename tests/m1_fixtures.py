@@ -60,7 +60,14 @@ class FakeGithub:
         if path == "/app/installations/1/access_tokens":
             if not self.installation_access:
                 return httpx.Response(404, json={"message": "Not Found"})
-            return httpx.Response(201, json={"token": "test-installation-token"})
+            payload = json.loads(request.content)
+            return httpx.Response(
+                201,
+                json={
+                    "token": "test-installation-token",
+                    "permissions": payload.get("permissions", {}),
+                },
+            )
         if path == "/user/repos" and request.method == "POST":
             if self.repository:
                 return httpx.Response(422, json={"message": "already exists"})
@@ -69,6 +76,7 @@ class FakeGithub:
                 "id": 999,
                 "full_name": f"test-owner/{body['name']}",
                 "private": body["private"],
+                "visibility": "private" if body["private"] else "public",
                 "description": body["description"],
                 "permissions": {"push": True, "admin": True},
                 "default_branch": "main",

@@ -2,6 +2,7 @@ import logging
 import threading
 
 from l10n_platform.application.github_service import GithubService
+from l10n_platform.application.run_service import RunService
 from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
 from l10n_platform.orchestration.scheduler import Scheduler
 from l10n_platform.security.secrets import SecretVault
@@ -19,7 +20,10 @@ def scheduler(settings, *, once=False, stop=None):
         vault = SecretVault(settings.master_key_file)
         github = GithubService(sessions, vault, settings)
         service = Scheduler(
-            sessions, settings, discoverer=GithubReleaseDiscoverer(sessions, github)
+            sessions,
+            settings,
+            discoverer=GithubReleaseDiscoverer(sessions, github),
+            runs=RunService(sessions, vault, settings),
         )
         while not stop.is_set():
             try:

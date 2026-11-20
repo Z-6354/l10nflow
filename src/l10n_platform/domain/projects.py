@@ -55,3 +55,4 @@ class ProjectInput(Contract):
 class ProjectPatch(Contract):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     enabled: bool | None = None
+    page_visibility: Literal["private", "public"] | None = None

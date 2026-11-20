@@ -953,6 +953,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/runs/{run_id}/preview/{platform}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Preview */
+        get: operations["download_preview_api_admin_v1_runs__run_id__preview__platform__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/stats/usage": {
         parameters: {
             query?: never;
@@ -1929,6 +1946,8 @@ export interface components {
             name?: string | null;
             /** Enabled */
             enabled?: boolean | null;
+            /** Page Visibility */
+            page_visibility?: ("private" | "public") | null;
         };
         /** ProjectView */
         ProjectView: {
@@ -2030,6 +2049,11 @@ export interface components {
             source_sha: string | null;
             /** Created At */
             created_at: number;
+            /**
+             * Website Download Only
+             * @default false
+             */
+            website_download_only: boolean;
         };
         /** RepositorySetupInput */
         RepositorySetupInput: {
@@ -2118,6 +2142,8 @@ export interface components {
             project_id: string;
             /** Kind */
             kind: string;
+            /** Scheduled Platform */
+            scheduled_platform?: string | null;
             /** State */
             state: string;
             /** Phase */
@@ -4280,6 +4306,36 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Envelope_RunView_"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_preview_api_admin_v1_runs__run_id__preview__platform__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                platform: "android" | "windows";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

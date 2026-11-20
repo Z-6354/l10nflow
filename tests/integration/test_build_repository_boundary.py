@@ -1,0 +1,189 @@
+import base64
+import hashlib
+from unittest.mock import Mock
+
+import pytest
+
+from l10n_platform.adapters.github.build_repository import (
+    check_build_repository,
+    register_dispatch_workflow,
+)
+from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW, WORKFLOW_PATH
+from l10n_platform.domain.errors import DomainError
+
+
+@pytest.fixture
+def repository():
+    client = Mock()
+    info = {
+        "id": 23,
+        "full_name": "owner/builds",
+        "private": True,
+        "archived": False,
+        "disabled": False,
+        "default_branch": "main",
+    }
+    listing = {"total_count": 1, "workflows": [{"path": WORKFLOW_PATH, "id": 8, "state": "active"}]}
+    client.json.side_effect = [info, {"sha": "a" * 40}, None, listing]
+    return client, info, listing
+
+
+def check(client, *, source_ids=(4, 5)):
+    return check_build_repository(
+        client, "Owner/Builds", "test-token", repository_id=23, source_repository_ids=source_ids
+    )
+
+
+def test_dedicated_build_repository_is_locked_to_observed_default_commit(repository):
+    client, _, _ = repository
+    assert check(client) == {"repository_id": 23, "default_branch_sha": "a" * 40, "workflow_id": 8}
+    assert (
+        client.json.call_args_list[1].args[1] == "/repos/owner/builds/commits/refs%2Fheads%2Fmain"
+    )
+    assert client.json.call_args_list[2].args[1] == (
+        "/repos/owner/builds/contents/.github/workflows?ref=" + "a" * 40
+    )
+
+
+def test_localization_mirror_is_not_a_build_repository(repository):
+    client, _, _ = repository
+    with pytest.raises(DomainError) as denied:
+        check(client, source_ids=(23,))
+    assert denied.value.code == "CONFIG_INVALID"
+    client.json.assert_not_called()
+
+
+@pytest.mark.parametrize("where", ["default", "registered", "public", "replaced", "candidate_main"])
+def test_build_repository_rejects_untrusted_workflows_or_identity(repository, where):
+    client, info, listing = repository
+    if where == "default":
+        client.json.side_effect = [info, {"sha": "a" * 40}, [{"name": "release.yml"}]]
+    elif where == "registered":
+        listing["workflows"] = [{"path": ".github/workflows/release.yml", "state": "active"}]
+    elif where == "public":
+        info["private"] = False
+    elif where == "replaced":
+        info["id"] = 99
+    elif where == "candidate_main":
+        info["default_branch"] = "l10nflow/candidate/example"
+    with pytest.raises(DomainError) as denied:
+        check(client)
+    assert denied.value.code == "CONFIG_BLOCKED"
+
+
+@pytest.mark.parametrize(
+    "total,rows",
+    [
+        (0, []),
+        (2, []),
+        (True, [{"path": WORKFLOW_PATH, "id": 8, "state": "active"}]),
+        (2, [{"path": WORKFLOW_PATH, "id": 8, "state": "active"}] * 2),
+    ],
+)
+def test_repository_preflight_requires_a_complete_unambiguous_workflow_listing(
+    repository, total, rows
+):
+    client, _, listing = repository
+    listing.update(total_count=total, workflows=rows)
+    if total == 0:
+        assert check(client)["repository_id"] == 23
+    else:
+        with pytest.raises(DomainError) as denied:
+            check(client)
+        assert denied.value.code == "CONFIG_BLOCKED"
+    assert (
+        client.json.call_args.args[1] == "/repos/owner/builds/actions/workflows?per_page=100&page=1"
+    )
+
+
+def test_dispatch_bootstrap_accepts_only_its_exact_blob_and_never_overwrites(repository):
+    client, info, listing = repository
+    content = DISPATCH_WORKFLOW.encode()
+    sha = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+    entry = {"type": "file", "sha": sha, "path": WORKFLOW_PATH}
+
+    def preflight(paths):
+        client.json.side_effect = [info, {"sha": "a" * 40}, paths, listing]
+        return check_build_repository(
+            client,
+            "owner/builds",
+            "test-token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+        )
+
+    previous = {**entry, "sha": "b961ee73db54237265a7013b64afd46a9ddd99fe"}
+    assert preflight([previous])["dispatch_registered"] is False
+    previous["sha"] = "ffb33c3c97ff2e507a9d4ffe8fabf885442e3c41"
+    assert preflight([previous])["dispatch_registered"] is False
+    previous["sha"] = "8dd6604ceb533cd1e14c1dc4f01efbe038358d85"
+    assert preflight([previous])["dispatch_registered"] is False
+    previous["sha"] = "d4351c57ce1a69d539509011c6cea96cfd1f4d85"
+    assert preflight([previous])["dispatch_upgrade_allowed"] is True
+    assert DISPATCH_WORKFLOW.count("working-directory: ${{ env.L10NFLOW_BUILD_ROOT }}") == 2
+    assert "Apply locked acceptance payload limit" not in DISPATCH_WORKFLOW
+    assert "Set-Location -LiteralPath $root" in DISPATCH_WORKFLOW
+    assert "$path = Join-Path $env:L10NFLOW_BUILD_ROOT" in DISPATCH_WORKFLOW
+    assert "actions/checkout" not in DISPATCH_WORKFLOW
+    assert "checkout --detach --no-recurse-submodules FETCH_HEAD" in DISPATCH_WORKFLOW
+    assert DISPATCH_WORKFLOW.index("core.longpaths") < DISPATCH_WORKFLOW.index("git checkout")
+    ready = preflight([entry])
+    assert ready["dispatch_registered"] is True
+    client.reset_mock()
+    guard = Mock()
+    register_dispatch_workflow(client, "owner/builds", "test-token", ready, guard=guard)
+    client.json.assert_not_called()
+    with pytest.raises(DomainError):
+        preflight([{**entry, "sha": "b" * 40}])
+    pending = preflight(None)
+    assert not pending["dispatch_registered"]
+    stale = {"errors": [{"type": "STALE_DATA"}], "data": {"createCommitOnBranch": None}}
+    client.json.side_effect = [
+        stale,
+        {"data": {"createCommitOnBranch": {"commit": {"oid": "c" * 40}}}},
+    ]
+    with pytest.raises(DomainError) as denied:
+        register_dispatch_workflow(client, "owner/builds", "test-token", pending, guard=guard)
+    assert denied.value.code == "CONFIG_BLOCKED"
+    assert (
+        register_dispatch_workflow(client, "owner/builds", "test-token", pending, guard=guard)
+        == "c" * 40
+    )
+    request = client.json.call_args
+    assert request.args == ("POST", "/graphql", "test-token")
+    mutation = request.kwargs["body"]["variables"]["input"]
+    assert mutation["branch"] == {"repositoryNameWithOwner": "owner/builds", "branchName": "main"}
+    assert mutation["expectedHeadOid"] == "a" * 40
+    (file,) = mutation["fileChanges"]["additions"]
+    assert file["path"] == WORKFLOW_PATH
+    assert base64.b64decode(file["contents"]) == content
+    assert guard.call_count == 4
+
+
+def test_public_acceptance_requires_explicit_override_and_cannot_be_a_source_repo(repository):
+    client, info, listing = repository
+    info.update(private=False, visibility="public")
+    with pytest.raises(DomainError):
+        check(client)
+    client.json.side_effect = [info, {"sha": "a" * 40}, None, listing]
+    with pytest.raises(DomainError):
+        check_build_repository(
+            client,
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={23},
+            allow_public=True,
+        )
+    assert (
+        check_build_repository(
+            client,
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_public=True,
+        )["workflow_id"]
+        == 8
+    )

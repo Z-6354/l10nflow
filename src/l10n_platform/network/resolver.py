@@ -1,6 +1,8 @@
+import re
 from dataclasses import dataclass
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote_to_bytes, urlsplit, urlunsplit
 
+import httpx
 from sqlalchemy import select
 
 from l10n_platform.domain.errors import DomainError
@@ -71,14 +73,48 @@ def resolve_egresses(db, vault, snapshot: dict) -> list[Egress]:
     return results
 
 
-def validate_destination(url: str, purpose: str = "github", allowed_hosts=None):
-    parsed = urlsplit(url)
+def actions_artifact_url(url: str) -> httpx.URL:
+    denied = DomainError("DESTINATION_DENIED", 422, "Actions 制品地址不在批准范围内")
+    if not isinstance(url, str) or any(ord(c) < 32 or c.isspace() for c in url):
+        raise denied
+    try:
+        # Reject malformed ports in the supplied string, then validate the URL HTTPX will send.
+        port = urlsplit(url).port
+        parsed = httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):
+        raise denied from None
     if (
         parsed.scheme != "https"
-        or parsed.username
-        or parsed.password
-        or parsed.port not in (None, 443)
+        or parsed.userinfo
+        or port not in (None, 443)
+        or not re.fullmatch(r"productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net", parsed.host)
+        or not parsed.query
+        or "#" in url
     ):
+        raise denied
+    path = parsed.raw_path.partition(b"?")[0]
+    if not path.startswith(b"/actions-results/"):
+        raise denied
+    # Azure or an intermediary may decode escaped path bytes. Reject delimiters
+    # and dot segments even if the client itself would preserve their escapes.
+    for segment in path.split(b"/"):
+        decoded = unquote_to_bytes(segment)
+        if decoded in (b".", b"..") or any(
+            byte in b"/\\%" or byte < 32 or byte == 127 for byte in decoded
+        ):
+            raise denied
+    return parsed
+
+
+def validate_destination(url: str, purpose: str = "github", allowed_hosts=None):
+    if purpose == "github_actions_artifact":
+        return actions_artifact_url(url)
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        raise DomainError("DESTINATION_DENIED", 422, "目的地址无效") from None
+    if parsed.scheme != "https" or parsed.username or parsed.password or port not in (None, 443):
         raise DomainError("DESTINATION_DENIED", 422, "目的地址不在批准范围内")
     if purpose == "models":
         if not allowed_hosts or parsed.hostname not in allowed_hosts:

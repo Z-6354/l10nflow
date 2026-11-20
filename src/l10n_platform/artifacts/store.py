@@ -5,7 +5,9 @@ import re
 import shutil
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import Artifact
@@ -82,42 +84,20 @@ class ArtifactStore:
         release_id=None,
         stage="final",
         candidate_sha=None,
+        expected=None,
     ):
         """Stream a file-like object to content-addressed storage without loading it."""
-        if self.min_free_bytes:
-            try:
-                free = shutil.disk_usage(self.root).free
-            except OSError:
-                raise DomainError(
-                    "STORAGE_UNAVAILABLE", 503, "制品存储不可用", retryable=True
-                ) from None
-            if free < self.min_free_bytes:
-                raise DomainError(
-                    "STORAGE_UNAVAILABLE", 503, "制品存储空间低于安全水位", retryable=True
-                )
-        if self.root.is_symlink():
-            raise DomainError("STORAGE_INVALID", 409, "制品目录包含不允许的链接")
+        maximum = self._stream_limit(expected)
+        self._check_space()
         staging = self.root / ".staging"
         if staging.is_symlink():
             raise DomainError("STORAGE_INVALID", 409, "制品暂存目录包含不允许的链接")
         staging.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = staging / f"{uuid.uuid4().hex}.tmp"
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        digest = hashlib.sha256()
-        size = 0
         try:
             with os.fdopen(descriptor, "wb") as handle:
-                while chunk := source.read(CHUNK):
-                    size += len(chunk)
-                    if size > MAX_ARTIFACT:
-                        raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
-                    digest.update(chunk)
-                    handle.write(chunk)
-                if size == 0:
-                    raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
-                handle.flush()
-                os.fsync(handle.fileno())
-            hexdigest = digest.hexdigest()
+                size, hexdigest = self._copy_verified(source, handle, expected, maximum)
             target = self._path(hexdigest)
             if target.parent.is_symlink():
                 raise DomainError("STORAGE_INVALID", 409, "制品目录包含不允许的链接")
@@ -147,6 +127,81 @@ class ArtifactStore:
             stage=stage,
             candidate_sha=candidate_sha,
         )
+
+    @staticmethod
+    def _stream_limit(expected):
+        if expected is None:
+            return MAX_ARTIFACT
+        size, sha256 = expected
+        if (
+            type(size) is not int
+            or not 0 < size <= MAX_ARTIFACT
+            or not isinstance(sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha256)
+        ):
+            raise DomainError("ARTIFACT_INVALID", 422, "制品声明大小或摘要无效")
+        return size
+
+    def _check_space(self):
+        if self.min_free_bytes:
+            try:
+                free = shutil.disk_usage(self.root).free
+            except OSError:
+                raise DomainError(
+                    "STORAGE_UNAVAILABLE", 503, "制品存储不可用", retryable=True
+                ) from None
+            if free < self.min_free_bytes:
+                raise DomainError(
+                    "STORAGE_UNAVAILABLE", 503, "制品存储空间低于安全水位", retryable=True
+                )
+        if self.root.is_symlink():
+            raise DomainError("STORAGE_INVALID", 409, "制品目录包含不允许的链接")
+
+    @staticmethod
+    def _copy_verified(source, handle, expected, maximum):
+        digest = hashlib.sha256()
+        size = 0
+        # Read at most one byte past the declared limit to detect overrun.
+        while chunk := source.read(min(CHUNK, maximum - size + 1)):
+            size += len(chunk)
+            if size > maximum:
+                code = "ARTIFACT_MISMATCH" if expected else "ARTIFACT_INVALID"
+                raise DomainError(code, 409 if expected else 422, "制品超过允许大小")
+            digest.update(chunk)
+            handle.write(chunk)
+        if not size:
+            raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
+        hexdigest = digest.hexdigest()
+        if expected is not None and (size, hexdigest) != expected:
+            raise DomainError("ARTIFACT_MISMATCH", 409, "制品入库时摘要或大小不一致")
+        handle.flush()
+        os.fsync(handle.fileno())
+        return size, hexdigest
+
+    @contextmanager
+    def prepare_stream(self, source, expected):
+        """Stage a verified stream on the CAS filesystem, outside the SQL writer lock."""
+        maximum = self._stream_limit(expected)
+        self._check_space()
+        # Prune scans .staging and sha256, not these private per-ingestion directories.
+        with TemporaryDirectory(prefix=".incoming-", dir=self.root) as directory:
+            path = Path(directory) / "verified"
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as handle:
+                size, sha256 = self._copy_verified(source, handle, expected, maximum)
+            yield path, size, sha256
+
+    def install_prepared(self, db, prepared, project_id, kind, **metadata):
+        """Atomically install already-verified bytes and register them under the writer lock."""
+        temporary, size, sha256 = prepared
+        target = self._path(sha256)
+        if target.parent.is_symlink():
+            raise DomainError("STORAGE_INVALID", 409, "制品目录包含不允许的链接")
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Replacing with verified identical content is safe for readers with the old inode open
+        # and avoids hashing an existing large file while holding SQLite's writer lock.
+        os.replace(temporary, target)
+        return self.record(db, project_id, sha256, size, kind, **metadata)
 
     def record(
         self,

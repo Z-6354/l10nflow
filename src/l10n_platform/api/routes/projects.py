@@ -106,6 +106,8 @@ def patch_project(
         project.name = body.name.strip()
     if body.enabled is not None:
         project.enabled = body.enabled
+    if body.page_visibility is not None:
+        project.page_visibility = body.page_visibility
     project.row_version += 1
     audit(db, actor.id, "PROJECT_UPDATED", project_id, project_id)
     return result(request, project_data(project))

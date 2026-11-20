@@ -1,4 +1,7 @@
+from typing import Literal
+
 from fastapi import APIRouter, Query, Request
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor
@@ -6,7 +9,7 @@ from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.runs import RunInput, RunView
 from l10n_platform.domain.views import Envelope
-from l10n_platform.storage.models import Project, Run, RunStep
+from l10n_platform.storage.models import Artifact, Project, Run, RunStep
 
 router = APIRouter(prefix="/api/admin/v1", tags=["runs"])
 
@@ -19,6 +22,7 @@ def run_data(db, run):
         "id": run.id,
         "project_id": run.project_id,
         "kind": run.kind,
+        "scheduled_platform": (run.spec or {}).get("scheduled_platform"),
         "state": run.state,
         "phase": run.phase,
         "error_code": run.error_code,
@@ -59,7 +63,10 @@ def list_runs(
     if db.get(Project, project_id) is None:
         raise DomainError("NOT_FOUND", 404, "项目不存在")
     rows = db.scalars(
-        select(Run).where(Run.project_id == project_id).order_by(Run.created_at.desc()).limit(limit)
+        select(Run)
+        .where(Run.project_id == project_id)
+        .order_by(Run.created_at.desc(), Run.id.desc())
+        .limit(limit)
     )
     return result(request, [run_data(db, row) for row in rows])
 
@@ -81,3 +88,38 @@ def cancel_run(run_id: str, request: Request, db: DB, actor: Actor):
         if run is None:
             raise DomainError("NOT_FOUND", 404, "运行不存在")
         return result(request, run_data(fresh, run))
+
+
+@router.get("/runs/{run_id}/preview/{platform}", response_class=StreamingResponse)
+def download_preview(
+    run_id: str, platform: Literal["android", "windows"], request: Request, db: DB, actor: Actor
+):
+    run = db.get(Run, run_id)
+    result = (run.spec.get(f"{platform}_preview_build") or {}) if run else {}
+    artifact_id = result.get("artifact_id")
+    artifact = db.get(Artifact, artifact_id) if artifact_id else None
+    if (
+        artifact is None
+        or artifact.project_id != run.project_id
+        or artifact.visibility != "private"
+        or artifact.kind != "installer"
+        or artifact.sha256 != result.get("sha256")
+    ):
+        raise DomainError("NOT_FOUND", 404, "预览安装包不存在")
+    handle = request.app.state.artifact_store.open_verified(artifact)
+
+    def content():
+        with handle:
+            while chunk := handle.read(1024 * 1024):
+                yield chunk
+
+    filename = "app-release.apk" if platform == "android" else "installer.exe"
+    return StreamingResponse(
+        content(),
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(artifact.size),
+        },
+    )

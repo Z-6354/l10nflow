@@ -2,7 +2,11 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from l10n_platform.domain.catalog import ExtractorResult
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.translation.extractor import ExtractorBridge
 
 BRIDGE = Path(__file__).resolve().parents[2] / "adapters" / "extractor" / "extractor.v1.mjs"
 
@@ -82,16 +86,11 @@ def test_bridge_blocks_missing_requested_platform(tmp_path):
         {"743bb98558dcdddf": "T3 Code failed to start"},
     )
     result = run_bridge(tmp_path, ["windows", "android"])
-    assert result.returncode == 3
+    assert result.returncode == 4
     assert "android" in result.stderr
 
 
 def test_extractor_bridge_rejects_partial_platform_coverage(tmp_path):
-    import pytest
-
-    from l10n_platform.domain.errors import DomainError
-    from l10n_platform.translation.extractor import ExtractorBridge
-
     bridge = tmp_path / "bridge.mjs"
     bridge.write_text("", encoding="utf-8")
     payload = (
@@ -116,7 +115,7 @@ def test_bridge_blocks_when_no_catalog_matches(tmp_path):
         {"743bb98558dcdddf": "T3 Code failed to start"},
     )
     result = run_bridge(tmp_path, ["android"])
-    assert result.returncode == 3
+    assert result.returncode == 4
     assert "required catalog missing" in result.stderr
 
 
@@ -127,8 +126,10 @@ def test_bridge_requires_web_and_desktop_for_windows(tmp_path):
         {"97665653aa9129ac": "Web hello"},
     )
     result = run_bridge(tmp_path, ["windows"])
-    assert result.returncode == 3
+    assert result.returncode == 4
     assert "apps/desktop/src/i18n/translations/en.json" in result.stderr
+    with pytest.raises(DomainError, match="SOURCE_CATALOG_UNAVAILABLE"):
+        ExtractorBridge(BRIDGE).extract(tmp_path, "sha256:" + "0" * 64, ["windows"])
 
 
 def test_bridge_blocks_required_catalog_without_usable_entries(tmp_path):
@@ -143,6 +144,6 @@ def test_bridge_blocks_required_catalog_without_usable_entries(tmp_path):
         {"not-a-hash": "ignored"},
     )
     result = run_bridge(tmp_path, ["windows"])
-    assert result.returncode == 3
+    assert result.returncode == 4
     assert "apps/desktop/src/i18n/translations/en.json" in result.stderr
     assert "no usable entries" in result.stderr

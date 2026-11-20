@@ -114,6 +114,7 @@ class TranslationService:
         snapshot_id=None,
         run_id=None,
         guard=None,
+        capture_accepted=False,
     ):
         config = self._config(project_id)
         terms = [entry.get("term") for entry in (glossary_entries or []) if entry.get("term")]
@@ -146,6 +147,25 @@ class TranslationService:
                 raise DomainError("CONFIG_INVALID", 422, "资源池不属于此项目")
             units = planner.plan(db, project_id, missing)
             revision_number = revision.revision
+
+        def accepted_inputs(texts):
+            if not capture_accepted:
+                return {}
+            return {
+                "accepted_inputs": {
+                    "snapshot_id": snapshot_id,
+                    "locale": locale,
+                    "policy": {
+                        "glossary": glossary_revision,
+                        "validator": VALIDATION_REVISION,
+                        "prompt": PROMPT_VERSION,
+                        "pool": pool_id,
+                        "pool_revision": revision_number,
+                    },
+                    "texts": texts,
+                }
+            }
+
         if not missing:
             return {
                 "state": "NO_CHANGE",
@@ -155,6 +175,7 @@ class TranslationService:
                 "job_id": None,
                 "rounds": 0,
                 "snapshot_id": snapshot_id,
+                **accepted_inputs(reused),
             }
         request_hash = digest(
             {
@@ -253,15 +274,21 @@ class TranslationService:
             )
             raise
         self._finish(job_id, "SUCCEEDED", guard)
+        captured = (
+            accepted_inputs({**reused, **outcome.concurrent_texts, **outcome.translated})
+            if capture_accepted
+            else {}
+        )
         return {
             "state": "SUCCEEDED",
             "reused": len(reused),
             "translated": len(outcome.translated),
-            "concurrent_satisfied": outcome.concurrent_satisfied,
+            "concurrent_satisfied": len(outcome.concurrent_texts),
             "rejected": outcome.rejected,
             "job_id": job_id,
             "rounds": outcome.rounds,
             "snapshot_id": snapshot_id,
+            **captured,
         }
 
     def _finish(self, job_id, state, guard=None):
@@ -274,6 +301,40 @@ class TranslationService:
             job = db.get(TranslationJob, job_id)
             if job:
                 job.state, job.updated_at = state, int(time.time())
+
+    def freeze_candidate_catalogs(self, db, project_id, snapshot_id, source_sha, locale, accepted):
+        from l10n_platform.application.candidate_commit import CATALOGS
+
+        snapshot = self._snapshot(db, project_id, snapshot_id)
+        if snapshot.source_lock_id != source_sha or locale != "zh-CN":
+            raise DomainError("SOURCE_CONFLICT", 409, "译文快照与本轮发行锁不匹配")
+        if (
+            not accepted
+            or accepted.get("snapshot_id") != snapshot_id
+            or accepted.get("locale") != locale
+        ):
+            raise DomainError("QUALITY_BLOCKED", 409, "缺少本轮已验收的译文集合")
+        texts = accepted["texts"]
+        rows = db.execute(
+            select(Occurrence.path, Occurrence.runtime_key, Occurrence.unit_id).where(
+                Occurrence.project_id == project_id, Occurrence.snapshot_id == snapshot_id
+            )
+        )
+        catalogs = {}
+        seen_units = set()
+        for path, key, unit_id in rows:
+            seen_units.add(unit_id)
+            translated = texts.get(unit_id)
+            if path not in CATALOGS:
+                raise DomainError("SOURCE_INVALID", 409, "发行目录不在适配器允许范围内")
+            if not isinstance(translated, str) or not translated.strip():
+                raise DomainError("QUALITY_BLOCKED", 409, "发行快照还有未验收的译文")
+            previous = catalogs.setdefault(path, {}).setdefault(key, translated)
+            if previous != translated:
+                raise DomainError("SOURCE_CONFLICT", 409, "同一目录的运行时 key 对应不同译文")
+        if not catalogs or seen_units != texts.keys():
+            raise DomainError("QUALITY_BLOCKED", 409, "已验收译文集合与发行快照不一致")
+        return catalogs
 
     def write_files(self, project_id, platform, locale="zh-CN", snapshot_id=None, *, guard=None):
         with self.sessions() as db:

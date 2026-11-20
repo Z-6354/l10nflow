@@ -130,6 +130,25 @@ class GitHttpsSource:
                     raise
         raise last or DomainError("NETWORK_UNAVAILABLE", 503, "无可用 Git 出口", retryable=True)
 
+    def fetch_release(self, directory, upstream_url, tag, expected_sha):
+        """Fetch one tag into a fresh directory and reject a moved or non-commit tag."""
+        if not REPOSITORY.fullmatch(upstream_url) or not SHA.fullmatch(expected_sha):
+            raise DomainError("SOURCE_INVALID", 409, "发行来源锁无效")
+        ref = f"refs/tags/{tag}"
+        self.parse_refs(f"{expected_sha} {ref}")
+        try:
+            self.run(["check-ref-format", ref], cwd=directory)
+        except DomainError as error:
+            if error.code == "GIT_OPERATION_FAILED":
+                raise DomainError("SOURCE_INVALID", 409, "Git 发行标签无效") from None
+            raise
+        self.run(["init", "--bare"], cwd=directory)
+        self.run(["fetch", "--no-tags", "--", upstream_url, ref], cwd=directory)
+        actual = self.run(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd=directory).strip()
+        if actual != expected_sha:
+            raise DomainError("SOURCE_CONFLICT", 409, "拉取的发行标签与锁定提交不一致")
+        return self.inspect_snapshot(directory, {"refs": {ref: expected_sha}, "head": ref})
+
     @staticmethod
     def parse_refs(text):
         result = {}
@@ -278,6 +297,55 @@ class GitHttpsSource:
         raise last_error or DomainError(
             "NETWORK_UNAVAILABLE", 503, "批准的来源均未能恢复锁定对象", retryable=True
         )
+
+    def push_candidate(self, directory, target, token, run_id, sha):
+        if (
+            not REPOSITORY.fullmatch(target)
+            or not re.fullmatch(r"[0-9a-f-]{36}", run_id)
+            or not SHA.fullmatch(sha)
+            or not token
+        ):
+            raise DomainError("DESTINATION_DENIED", 422, "构建提交的 Git 目的地无效")
+        ref = f"refs/heads/l10nflow/candidate/{run_id}"
+
+        def remote_sha():
+            refs = self.parse_refs(
+                self.run(["ls-remote", "--refs", "--", target, ref], token=token, target=target)
+            )
+            return refs.get(ref)
+
+        existing = remote_sha()
+        if existing is None:
+            try:
+                self.run(
+                    [
+                        "push",
+                        "--porcelain",
+                        f"--force-with-lease={ref}:",
+                        "--",
+                        target,
+                        f"{sha}:{ref}",
+                    ],
+                    cwd=directory,
+                    token=token,
+                    target=target,
+                )
+            except DomainError as error:
+                if error.code not in {"GIT_OPERATION_FAILED", "NETWORK_UNAVAILABLE"}:
+                    raise
+                actual = remote_sha()
+                if actual is None:
+                    raise
+                existing = actual
+            else:
+                existing = remote_sha()
+        if existing is None:
+            raise DomainError(
+                "NETWORK_UNAVAILABLE", 503, "尚未读回候选分支，等待重试确认", retryable=True
+            )
+        if existing != sha:
+            raise DomainError("SOURCE_CONFLICT", 409, "候选分支不是本轮锁定提交，禁止覆盖")
+        return ref
 
     def import_and_verify(self, directory, target, token, snapshot):
         if not REPOSITORY.fullmatch(target):

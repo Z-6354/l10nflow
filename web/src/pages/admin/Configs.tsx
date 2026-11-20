@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Check, Globe2, Languages } from "lucide-react";
 import { api, ApiError, errorText } from "../../api/client";
-import type { Config, EffectiveItem, Kind, Project } from "../../api/client";
+import type {
+  Config,
+  EffectiveItem,
+  Kind,
+  Project,
+  ResourcePool,
+} from "../../api/client";
 import { Message } from "../../components/Message";
 const kindNames: Record<Kind, string> = {
   translation: "翻译规则",
@@ -30,6 +36,23 @@ export function ConfigEditor({ project }: { project: Project | null }) {
   const [loading, setLoading] = useState(true);
   const [conflict, setConflict] = useState(false);
   const [history, setHistory] = useState<Config[]>([]);
+  const [pools, setPools] = useState<ResourcePool[]>([]);
+  useEffect(() => {
+    if (kind !== "schedule") return;
+    const controller = new AbortController();
+    api<ResourcePool[]>("/resource-pools", { signal: controller.signal })
+      .then((rows) =>
+        setPools(
+          rows.filter(
+            (row) => row.project_id === null || row.project_id === project?.id,
+          ),
+        ),
+      )
+      .catch((error) => {
+        if (!controller.signal.aborted) setError(errorText(error));
+      });
+    return () => controller.abort();
+  }, [kind, project?.id]);
   const historyRequest = useRef<AbortController | null>(null);
   async function loadHistory() {
     historyRequest.current?.abort();
@@ -319,6 +342,62 @@ export function ConfigEditor({ project }: { project: Project | null }) {
                 启用自动发现策略
               </label>
               <div className="form-grid">
+                <label>
+                  自动翻译资源池
+                  <select
+                    value={String(values.localization_pool_id ?? "")}
+                    onChange={(e) =>
+                      setValues((v) => ({
+                        ...v,
+                        localization_pool_id: e.target.value || null,
+                      }))
+                    }
+                  >
+                    <option value="">仅发现，不自动翻译</option>
+                    {pools.map((pool) => (
+                      <option key={pool.id} value={pool.id}>
+                        {pool.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  构建位置
+                  <select
+                    value={String(values.build_execution ?? "cloud")}
+                    onChange={(e) =>
+                      setValues((v) => ({
+                        ...v,
+                        build_execution: e.target.value,
+                      }))
+                    }
+                  >
+                    <option value="cloud">云端（默认）</option>
+                    <option value="local">本地 runner</option>
+                  </select>
+                  <small>
+                    云端 Windows 使用 GitHub Actions，Android 使用 Kaggle。
+                  </small>
+                </label>
+                <label>
+                  发布方式
+                  <select
+                    value={String(values.release_publish_mode ?? "automatic")}
+                    onChange={(e) =>
+                      setValues((v) => ({
+                        ...v,
+                        release_publish_mode: e.target.value,
+                      }))
+                    }
+                  >
+                    <option value="automatic">自动发布（默认）</option>
+                    <option value="manual">手动审核后发布</option>
+                  </select>
+                  <small>
+                    手动审核控制 Windows 客户页的发布时间。公开构建仓的 Actions
+                    制品在构建完成后可由已登录 GitHub 的用户下载。
+                  </small>
+                </label>
                 {numberField(
                   "discover_interval_seconds",
                   "上游检查间隔（秒）",
@@ -335,7 +414,8 @@ export function ConfigEditor({ project }: { project: Project | null }) {
                 )}
               </div>
               <p className="muted">
-                此处保存调度策略。控制器在后续阶段接入，当前不会创建后台定时任务。
+                调度器按此间隔检查 GitHub
+                最新稳定发行。发布方式不会切换客户端自动更新渠道。
               </p>
             </>
           )}

@@ -1,0 +1,215 @@
+"""Windows build handoff against an explicitly configured dedicated repository."""
+
+from dataclasses import dataclass
+from uuid import uuid4
+
+from l10n_platform.adapters.github.actions import GithubWindowsActions
+from l10n_platform.adapters.github.build_repository import (
+    check_build_repository,
+    register_dispatch_workflow,
+)
+from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
+from l10n_platform.adapters.sources.git_https import GitHttpsSource
+from l10n_platform.application.candidate_commit import write_candidate
+from l10n_platform.domain.errors import DomainError
+
+REVIEWED_PACKAGER_POLICY = "reviewed-packager-v1"
+
+
+@dataclass(frozen=True)
+class WindowsBuildRepository:
+    owner: str
+    name: str
+    repository_id: int
+    installation_id: int
+    public: bool = False
+
+
+class WindowsBuild:
+    def __init__(self, client, settings, target, collection, *, source_factory=GitHttpsSource):
+        self.client, self.settings, self.target = client, settings, target
+        self.collection, self.source_factory = collection, source_factory
+        self.public_scope = None
+
+    def _authorize(self, source_repository_ids, guard, *, submitting, dispatch=False):
+        guard()
+        target = self.target
+        if target.repository_id in source_repository_ids:
+            raise DomainError("CONFIG_INVALID", 409, "Windows 构建仓不可复用源码或镜像仓")
+        permissions = {"contents": "read", "actions": "read"}
+        if submitting:
+            permissions.update(contents="write", workflows="write")
+        if submitting and dispatch:
+            permissions.update(actions="write", administration="write")
+        approved_repository = getattr(self.settings, "windows_public_acceptance_repo_id", None)
+        acceptance = approved_repository == target.repository_id
+        allow_public = target.public or acceptance
+        if acceptance:
+            approved_scope = (
+                getattr(self.settings, "windows_public_acceptance_project_id", None),
+                getattr(self.settings, "windows_public_acceptance_run_id", None),
+            )
+            if None in approved_scope or self.public_scope != approved_scope:
+                raise DomainError("DESTINATION_DENIED", 409, "公开构建仓仅允许已批准的验收运行")
+        token = self.client.verify_repository(
+            target.owner,
+            target.name,
+            target.repository_id,
+            target.installation_id,
+            self.client.installation_token(self.settings),
+            permissions=permissions,
+            **({"allow_public": True} if allow_public else {}),
+        )
+        repo = f"{target.owner}/{target.name}"
+        preflight = check_build_repository(
+            self.client,
+            repo,
+            token,
+            repository_id=target.repository_id,
+            source_repository_ids=source_repository_ids,
+            allow_dispatch=dispatch,
+            allow_public=allow_public,
+            require_public=target.public,
+        )
+        guard()
+        return repo, token, preflight
+
+    def prepare_dispatch(self, source_ids, guard):
+        repo, token, preflight = self._authorize(source_ids, guard, submitting=True, dispatch=True)
+        if not preflight["dispatch_registered"]:
+            register_dispatch_workflow(self.client, repo, token, preflight, guard=guard)
+            return None  # Read back the reviewed template and workflow ID on a fresh tick.
+        if not preflight.get("workflow_id"):
+            return None
+        head = preflight["default_branch_sha"]
+        tag = trusted_workflow_tag(self.client, repo, token, head, create=True, guard=guard)
+        return {
+            "ref": tag,
+            "workflow_sha": head,
+            "workflow_id": preflight["workflow_id"],
+            "dispatch_id": uuid4().hex,
+        }
+
+    def dispatch(self, submitted, plan, source_ids, guard, *, authorize_send, rejected):
+        repo, token, preflight = self._authorize(source_ids, guard, submitting=True, dispatch=True)
+        if (
+            not preflight["dispatch_registered"]
+            or preflight.get("workflow_id") != plan["workflow_id"]
+        ):
+            raise DomainError("SOURCE_CONFLICT", 409, "受信 Windows 工作流已变化")
+        tag = trusted_workflow_tag(
+            self.client, repo, token, plan["workflow_sha"], create=False, guard=guard
+        )
+        if tag != plan["ref"]:
+            raise DomainError("SOURCE_CONFLICT", 409, "受信 Windows 工作流标签已变化")
+        guard()
+        authorize_send()
+        response = self.client.network.request(
+            "POST",
+            f"https://api.github.com/repos/{repo}/actions/workflows/{plan['workflow_id']}/dispatches",
+            token=token,
+            json={
+                "ref": plan["ref"],
+                "inputs": {
+                    "candidate_sha": submitted["candidate_sha"],
+                    "installer_version": submitted["installer_version"],
+                    "dispatch_id": plan["dispatch_id"],
+                },
+            },
+        )
+        try:
+            self.client.check(response)
+        except DomainError as error:
+            if error.code == "RATE_LIMITED":
+                rejected()
+            raise
+        guard()
+
+    def submit(
+        self,
+        directory,
+        head,
+        catalogs,
+        timestamp,
+        *,
+        version,
+        run_id,
+        source_ids,
+        guard,
+        explicit_dispatch=False,
+        candidate_policy=None,
+    ):
+        if candidate_policy not in (None, REVIEWED_PACKAGER_POLICY):
+            raise DomainError("CONFIG_INVALID", 409, "Windows 候选生成规则不可用")
+        repo, token, preflight = self._authorize(
+            source_ids, guard, submitting=True, dispatch=explicit_dispatch
+        )
+        candidate = write_candidate(
+            directory,
+            head,
+            catalogs,
+            timestamp,
+            guard=guard,
+            windows_version=None if explicit_dispatch else version,
+            strip_workflows=explicit_dispatch,
+            windows_compatibility=explicit_dispatch
+            and candidate_policy == REVIEWED_PACKAGER_POLICY,
+        )
+        source = self.source_factory(
+            self.settings.workspace_root,
+            self.client.network,
+            timeout=self.settings.git_timeout_seconds,
+            guard=guard,
+        )
+        if self.public_scope is not None and self.public_scope[1] != run_id:
+            raise DomainError("DESTINATION_DENIED", 409, "公开验收候选运行身份不符")
+        ref = source.push_candidate(
+            directory, f"https://github.com/{repo}.git", token, run_id, candidate
+        )
+        guard()
+        return {
+            "repository_id": self.target.repository_id,
+            "candidate_sha": candidate,
+            "candidate_ref": ref,
+            "installer_version": version,
+            "workflow_id": preflight.get("workflow_id"),
+            **({"trigger": "dispatch"} if explicit_dispatch else {}),
+        }
+
+    def collect(self, submitted, *, job_id, source_ids, guard, authorize):
+        if submitted.get("repository_id") != self.target.repository_id:
+            raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建仓库与提交回执不一致")
+        plan = submitted.get("dispatch_plan")
+        _, token, preflight = self._authorize(
+            source_ids, guard, submitting=False, dispatch=plan is not None
+        )
+        pinned = plan["workflow_id"] if plan else submitted.get("workflow_id")
+        if plan and not (
+            preflight["dispatch_registered"] or preflight.get("dispatch_upgrade_allowed")
+        ):
+            raise DomainError("SOURCE_CONFLICT", 409, "受信 Windows 工作流引用已变化")
+        observed = preflight.get("workflow_id")
+        if pinned is None:
+            # The worker must persist the first observed ID before looking up a run.
+            return {"state": "WAITING", **({"workflow_id": observed} if observed else {})}
+        if type(pinned) is not int or pinned != observed:
+            raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建工作流身份已变化")
+        target = self.target
+        actions = GithubWindowsActions(
+            self.client,
+            target.owner,
+            target.name,
+            target.repository_id,
+            pinned,
+            token,
+            dispatch={**plan, "version": submitted["installer_version"]} if plan else None,
+        )
+        return self.collection.collect(
+            actions,
+            job_id=job_id,
+            ref=submitted["candidate_ref"],
+            candidate_sha=submitted["candidate_sha"],
+            version=submitted["installer_version"],
+            guard=guard,
+            authorize=authorize,
+        )

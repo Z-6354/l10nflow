@@ -6,6 +6,37 @@
       "title": "Enabled",
       "type": "boolean"
     },
+    "build_execution": {
+      "default": "cloud",
+      "enum": [
+        "cloud",
+        "local"
+      ],
+      "title": "Build Execution",
+      "type": "string"
+    },
+    "release_publish_mode": {
+      "default": "automatic",
+      "enum": [
+        "automatic",
+        "manual"
+      ],
+      "title": "Release Publish Mode",
+      "type": "string"
+    },
+    "localization_pool_id": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f-]{36}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Localization Pool Id"
+    },
     "discover_interval_seconds": {
       "default": 900,
       "maximum": 86400,
