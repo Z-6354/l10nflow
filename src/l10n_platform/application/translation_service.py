@@ -273,6 +273,9 @@ class TranslationService:
                 guard,
             )
             raise
+        except Exception:
+            self._finish(job_id, "FAILED", guard)
+            raise
         self._finish(job_id, "SUCCEEDED", guard)
         captured = (
             accepted_inputs({**reused, **outcome.concurrent_texts, **outcome.translated})

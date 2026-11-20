@@ -12,6 +12,7 @@ from l10n_platform.application.config_service import effective_config
 from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
 from l10n_platform.release import windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
@@ -295,8 +296,13 @@ class RunService:
                 self._defer(run_id, token, deferred)
             except DomainError as error:
                 self._fail(run_id, token, error.code, error.retryable, error.retry_after)
-            except Exception:
-                self._fail(run_id, token, "INTERNAL_ERROR", False, None)
+            except Exception as error:
+                diagnostic = (
+                    error.diagnostic()
+                    if isinstance(error, UnexpectedBatches)
+                    else safe_failure(error)
+                )
+                self._fail(run_id, token, "INTERNAL_ERROR", False, None, diagnostic=diagnostic)
 
     def _extract(self, run_id, spec, token):
         head = spec.get("source_head")
@@ -648,7 +654,7 @@ class RunService:
             run.next_retry_at = now + max(30, int(deferred.retry_after or 300))
             run.updated_at = now
 
-    def _fail(self, run_id, token, code, retryable, retry_after):
+    def _fail(self, run_id, token, code, retryable, retry_after, *, diagnostic=None):
         now = int(time.time())
         with write_transaction(self.sessions) as db:
             run = self._fence(db, run_id, token)
@@ -680,7 +686,15 @@ class RunService:
                 "LOCALIZATION_RUN_FAILED",
                 run_id,
                 run.project_id,
-                {"code": code, "state": state},
+                {
+                    "code": code,
+                    "state": state,
+                    **(
+                        {"step": step.name if step else None, "diagnostic": diagnostic}
+                        if diagnostic
+                        else {}
+                    ),
+                },
             )
 
     @staticmethod

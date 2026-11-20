@@ -24,6 +24,7 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
 from l10n_platform.orchestration.scheduler import Scheduler
 from l10n_platform.storage.models import (
+    AuditEvent,
     CatalogSnapshot,
     Project,
     ProjectSchedule,
@@ -165,6 +166,38 @@ def test_run_extracts_translates_and_writes(app, m2, tmp_path):
     assert (generated / "locales" / "zh-CN.json").is_file()
     with app.state.sessions() as db:
         assert db.scalar(select(func.count()).select_from(Translation)) == 2
+
+
+def test_unexpected_run_error_records_safe_diagnostic(app, m2, tmp_path, monkeypatch):
+    project_id = m2["project_id"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head)
+    app.state.runs.extractor = FixtureExtractor([unit("Save", "button", "save")])
+
+    def crash(*args, **kwargs):
+        raise ValueError("secret-provider-response")
+
+    monkeypatch.setattr(app.state.runs.translation_service.executor, "run", crash)
+    run_id = start(m2["admin"], project_id, m2["pool"]["id"]).json()["data"]["id"]
+    assert app.state.runs.tick() == 1
+    assert get(m2["admin"], run_id)["error_code"] == "INTERNAL_ERROR"
+    with app.state.sessions() as db:
+        event = db.scalar(
+            select(AuditEvent).where(
+                AuditEvent.target == run_id, AuditEvent.event == "LOCALIZATION_RUN_FAILED"
+            )
+        )
+        assert event.redacted_json["step"] == "TRANSLATE"
+        details = event.redacted_json["diagnostic"]
+        assert details["type"] == "ValueError"
+        assert any(frame["call"] == "translate" for frame in details["frames"])
+        assert "secret-provider-response" not in json.dumps(event.redacted_json)
+        from l10n_platform.storage.models import TranslationJob
+
+        assert (
+            db.scalar(select(TranslationJob).where(TranslationJob.run_id == run_id)).state
+            == "FAILED"
+        )
 
 
 @pytest.mark.parametrize("moved_tag,full_website", [(False, False), (True, False), (False, True)])

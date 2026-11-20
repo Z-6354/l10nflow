@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 
 from l10n_platform.adapters.transports.base import TransportError, build_transport
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.domain.failure import UnexpectedBatches
 from l10n_platform.network.client import NetworkClient
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.translation import health, memory, selector, usage
@@ -249,21 +250,22 @@ class Executor:
                 for batch in plan
             ]
             workers = max(1, min(ctx.concurrency, len(work)))
-            results, error = [], None
+            results, failures = [], []
             if workers == 1:
-                for batch_units, batch_expected in work:
-                    results.append(
-                        self._process_batch(
-                            ctx,
-                            batch_units,
-                            snapshot_for_provider,
-                            batch_expected,
-                            guard,
+                for index, (batch_units, batch_expected) in enumerate(work, 1):
+                    try:
+                        results.append(
+                            self._process_batch(
+                                ctx, batch_units, snapshot_for_provider, batch_expected, guard
+                            )
                         )
-                    )
+                    except (DomainError, ResourceExhausted):
+                        raise
+                    except Exception as error:
+                        raise UnexpectedBatches(round_index, [(index, error)]) from error
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    futures = [
+                    futures = {
                         pool.submit(
                             self._process_batch,
                             ctx,
@@ -271,16 +273,24 @@ class Executor:
                             snapshot_for_provider,
                             batch_expected,
                             guard,
-                        )
-                        for batch_units, batch_expected in work
-                    ]
+                        ): index
+                        for index, (batch_units, batch_expected) in enumerate(work, 1)
+                    }
                     for future in as_completed(futures):
                         try:
                             results.append(future.result())
-                        except Exception as exc:  # Accepted work in other batches stays persisted.
-                            error = error or exc
-                if error is not None:
-                    raise error
+                        except Exception as error:
+                            failures.append((futures[future], error))
+                failures.sort(key=lambda failure: failure[0])
+                unexpected = [
+                    (index, error)
+                    for index, error in failures
+                    if not isinstance(error, (DomainError, ResourceExhausted))
+                ]
+                if unexpected:
+                    raise UnexpectedBatches(round_index, unexpected) from unexpected[0][1]
+                if failures:
+                    raise failures[0][1]
             for persisted, rejected, conflicts in results:
                 outcome.translated.update(persisted)
                 for unit_id in persisted:
