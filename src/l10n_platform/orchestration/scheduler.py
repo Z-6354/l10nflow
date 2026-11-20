@@ -152,6 +152,15 @@ class Scheduler:
                 UpstreamPlatformRun.run_id.in_(legacy_catalog_failures),
             )
         )
+        pinned = (
+            self.settings.nightly_tag if self.settings.nightly_project_id == project_id else None
+        )
+        # The nightly tag namespace also identifies rows registered before this filter.
+        channel = (
+            UpstreamRelease.tag == pinned
+            if pinned is not None
+            else ~UpstreamRelease.tag.contains("-nightly.")
+        )
         linked = aliased(UpstreamRelease)
         busy = False
         for platform in dict.fromkeys(project.platforms):
@@ -176,6 +185,7 @@ class Scheduler:
                 .where(
                     UpstreamRelease.project_id == project_id,
                     UpstreamRelease.repository == upstream,
+                    channel,
                     ~has_run,
                 )
                 .order_by(UpstreamRelease.discovered_at, UpstreamRelease.github_release_id)

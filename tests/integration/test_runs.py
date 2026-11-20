@@ -780,6 +780,57 @@ def test_busy_scheduler_recovers_older_release_even_after_latest_advances(app, m
         assert db.scalar(select(func.count()).select_from(Run)) == 3
 
 
+def test_scheduler_filters_backlog_when_switching_from_pinned_nightly_to_stable(app, m2):
+    project_id, pool_id = m2["project_id"], m2["pool"]["id"]
+    head = "a" * 40
+    bind(app, project_id, head)
+    pinned = "v0.1.11-nightly.20261119.4954"
+    admin = m2["admin"]
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, project_id)
+        project.enabled = True
+        project.platforms = ["web"]
+        for identity, tag in [(200, "v0.1.10-nightly.1"), (201, "v0.1.10"), (202, pinned)]:
+            db.add(
+                UpstreamRelease(
+                    project_id=project_id,
+                    github_release_id=identity,
+                    repository="pingdotgg/t3code",
+                    tag=tag,
+                    commit_sha=head,
+                    discovered_at=identity,
+                )
+            )
+    response = admin.post(
+        f"{PREFIX}/projects/{project_id}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"enabled": True, "localization_pool_id": pool_id}},
+    )
+    assert response.status_code == 201, response.text
+    settings = app.state.settings.model_copy(
+        update={"nightly_project_id": project_id, "nightly_tag": pinned}
+    )
+    discoverer = SimpleNamespace(discover=lambda identity: {"state": "NO_CHANGE"})
+    scheduler = Scheduler(app.state.sessions, settings, discoverer, runs=app.state.runs)
+    assert scheduler.tick(now=1000) == 1
+    with app.state.sessions() as db:
+        (row,) = db.scalars(select(UpstreamPlatformRun)).all()
+        assert row.github_release_id == 202
+        nightly_run_id = row.run_id
+    assert admin.post(f"{PREFIX}/runs/{nightly_run_id}/cancel").status_code == 200
+
+    scheduler = Scheduler(app.state.sessions, app.state.settings, discoverer, runs=app.state.runs)
+    assert scheduler.tick(now=1900) == 1
+    with app.state.sessions() as db:
+        rows = db.scalars(select(UpstreamPlatformRun)).all()
+        assert {row.github_release_id for row in rows} == {201, 202}
+        stable_run_id = next(row.run_id for row in rows if row.github_release_id == 201)
+    assert admin.post(f"{PREFIX}/runs/{stable_run_id}/cancel").status_code == 200
+    assert scheduler.tick(now=2800) == 1
+    with app.state.sessions() as db:
+        assert db.get(UpstreamPlatformRun, (project_id, 200, "web")) is None
+
+
 def test_missing_extractor_blocks_then_resumes(app, m2, tmp_path):
     project_id = m2["project_id"]
     mirror, head = make_mirror(tmp_path, app.state.settings, project_id)
