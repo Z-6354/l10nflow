@@ -82,6 +82,126 @@ def test_validator_accepts_faithful_translation():
     assert rejected == {}
 
 
+def test_icu_branch_text_can_be_translated_without_changing_structure():
+    source = (
+        "{count, plural, offset:1 =0 {No files} one {{name} and # file} other {{name} and # files}}"
+    )
+    chinese = (
+        "{count, plural, offset:1 other {{name} 和 # 个文件} "
+        "=0 {没有文件} one {{name} 和 # 个文件}}"
+    )
+    accepted, rejected = validate([item("x", source, fmt="icu")], payload(("x", chinese)))
+    assert accepted == {"x": chinese} and rejected == {}
+
+
+@pytest.mark.parametrize("changed", ["selector", "offset", "move_argument", "pound", "nested"])
+def test_icu_translation_rejects_structural_changes(changed):
+    source = (
+        "{count, plural, offset:1 =0 {{count} none} "
+        "other {{term, select, one {# {name}} other {#}}}}"
+    )
+    edits = {
+        "selector": ("=0", "=1"),
+        "offset": ("offset:1", "offset:2"),
+        "move_argument": ("one {# {name}} other {#}", "one {#} other {# {name}}"),
+        "pound": ("# {name}", "{name}"),
+        "nested": ("select", "plural"),
+    }
+    invalid = source.replace(*edits[changed])
+    accepted, rejected = validate([item("x", source, fmt="icu")], payload(("x", invalid)))
+    assert accepted == {} and "PLACEHOLDER_MISMATCH" in rejected["x"]
+
+
+@pytest.mark.parametrize("fmt", ["plain", "icu"])
+def test_validator_preserves_a_url_containing_template_arguments(fmt):
+    if fmt == "icu":
+        source = "{n, plural, one {Open https://example.test/{id}/download} other {No link}}"
+    else:
+        source = "Open https://example.test/{id}/download"
+    translated = source.replace("Open", "打开").replace("No link", "没有链接")
+    accepted, rejected = validate([item("a", source, fmt=fmt)], payload(("a", translated)))
+    assert accepted == {"a": translated} and rejected == {}
+    accepted, rejected = validate(
+        [item("a", source, fmt=fmt)], payload(("a", translated.replace("download", "other")))
+    )
+    assert not accepted and "TOKEN_LOST" in rejected["a"]
+
+
+@pytest.mark.parametrize("suffix", ["help", "{id}/download"])
+def test_validator_preserves_urls_in_the_rendered_icu_branch(suffix):
+    url = f"https://example.test/{suffix}"
+    source = f"{{n, plural, one {{See {url}}} other {{Several}}}}"
+    valid = f"{{n, plural, one {{查看 {url}}} other {{多项}}}}"
+    moved = f"{{n, plural, one {{一项}} other {{多项 {url}}}}}"
+    assert validate([item("a", source, fmt="icu")], payload(("a", valid))) == ({"a": valid}, {})
+    accepted, rejected = validate([item("a", source, fmt="icu")], payload(("a", moved)))
+    assert not accepted and "PLACEHOLDER_MISMATCH" in rejected["a"]
+
+
+def test_validator_preserves_printf_in_each_icu_branch():
+    source = "{n, plural, one {Use %s} other {Several}}"
+    translated = "{n, plural, one {一项} other {多项 %s}}"
+    accepted, rejected = validate([item("a", source, fmt="icu")], payload(("a", translated)))
+    assert not accepted and "PLACEHOLDER_MISMATCH" in rejected["a"]
+
+
+def test_icu_quoted_pound_does_not_become_plural_argument():
+    source = "{n, plural, other {Merge '#'{number} ({kind, select, other {{n} requests}})}}"
+    translated = "{n, plural, other {合并 '#'{number}（{kind, select, other {{n} 个请求}}）}}"
+    assert validate([item("a", source, fmt="icu")], payload(("a", translated))) == (
+        {"a": translated},
+        {},
+    )
+    unquoted = translated.replace("'#'", "#")
+    assert validate([item("a", source, fmt="icu")], payload(("a", unquoted))) == (
+        {},
+        {"a": ["PLACEHOLDER_MISMATCH"]},
+    )
+
+
+def test_icu_quote_can_contain_a_literal_brace():
+    source = "{n, plural, one {One file} other {Many files}}"
+    translated = "{n, plural, one {一个文件} other {多个文件 '{'}}"
+    assert validate([item("a", source, fmt="icu")], payload(("a", translated))) == (
+        {"a": translated},
+        {},
+    )
+
+
+@pytest.mark.parametrize(
+    "source,translated",
+    [
+        ("{used}% used", "已使用 {used}%"),
+        ("Open https://gateway.example.ts.net:4700.", "打开 https://gateway.example.ts.net:4700。"),
+        ("Address without https://, or ID", "不含 https:// 的地址或 ID"),
+    ],
+)
+def test_prose_percent_and_origin_punctuation_are_not_runtime_tokens(source, translated):
+    accepted, rejected = validate([item("x", source, fmt="icu")], payload(("x", translated)))
+    assert accepted == {"x": translated} and rejected == {}
+
+
+@pytest.mark.parametrize(
+    ("source", "translation", "error"),
+    [
+        ("Output %02dms", "输出毫秒", "PLACEHOLDER_MISMATCH"),
+        (
+            "{n, plural, one {Output %02dms} other {No value}}",
+            "{n, plural, one {输出毫秒} other {无值}}",
+            "PLACEHOLDER_MISMATCH",
+        ),
+        (
+            "Open https://gateway.example.ts.net.",
+            "打开 https://gateway.example.ts.net.evil.test。",
+            "TOKEN_LOST",
+        ),
+    ],
+)
+def test_format_width_and_complete_url_identity_remain_protected(source, translation, error):
+    accepted, rejected = validate([item("x", source, fmt="icu")], payload(("x", translation)))
+    assert not accepted and error in rejected["x"]
+
+
 def test_same_english_different_context_is_not_shared(app, project):
     pid = project["project_id"]
     units = [

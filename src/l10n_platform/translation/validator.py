@@ -1,9 +1,18 @@
 import re
 
-from l10n_platform.domain.catalog import ICU, TOKENS, placeholders, tag_sequence
+from l10n_platform.domain.catalog import ICU, placeholders, tag_sequence
+from l10n_platform.translation.icu_structure import (
+    COMPLEX,
+    ICU_URL,
+    PRINTF,
+    protected_token,
+    same_complex_structure,
+)
 
 VALIDATION_REVISION = "validator-2"
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+PROTECTED_TEXT = re.compile(r"`[^`]+`|https?://[^\s<>]*")
+ICU_PROTECTED_TEXT = re.compile(r"`[^`]+`|" + ICU_URL.pattern)
 
 
 def _rules(item, text):
@@ -12,20 +21,31 @@ def _rules(item, text):
         return ["EMPTY"]
     if CONTROL.search(text):
         codes.append("CONTROL_CHAR")
-    if placeholders(text) != placeholders(item.source):
+    complex_icu = item.format == "icu" and COMPLEX.search(item.source)
+    structure = same_complex_structure(item.source, text) if complex_icu else None
+
+    def fallback_tokens(value):
+        tokens = placeholders(value)
+        if item.format != "icu":
+            return tokens
+        # The legacy catalog tokenizer treats prose such as "% used" as a printf directive.
+        return sorted([part for part in tokens if not part.startswith("%")] + PRINTF.findall(value))
+
+    if structure is False or (
+        structure is None and fallback_tokens(text) != fallback_tokens(item.source)
+    ):
         codes.append("PLACEHOLDER_MISMATCH")
     if tag_sequence(text) != tag_sequence(item.source):
         codes.append("TAG_MISMATCH")
-    source_tokens = {
-        token
-        for token in TOKENS.findall(item.source)
-        if token.startswith(("`", "http://", "https://"))
-    }
-    if any(token not in text for token in source_tokens):
+    protected = ICU_PROTECTED_TEXT if structure is not None else PROTECTED_TEXT
+
+    source_tokens = {protected_token(token) for token in protected.findall(item.source)}
+    translated_tokens = {protected_token(token) for token in protected.findall(text)}
+    if not source_tokens <= translated_tokens:
         codes.append("TOKEN_LOST")
     if text.count("\n") != item.source.count("\n"):
         codes.append("NEWLINE_MISMATCH")
-    if text.count("{") != text.count("}"):
+    if structure is None and text.count("{") != text.count("}"):
         codes.append("ICU_UNBALANCED")
     if item.format == "icu" and not ICU.search(item.source) and ICU.search(text):
         codes.append("ICU_ADDED")
