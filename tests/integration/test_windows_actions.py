@@ -309,6 +309,8 @@ def test_windows_collection_joins_reconciliation_download_verification_and_priva
     builds = app.state.build_service
     with write_transaction(app.state.sessions) as db:
         release = reserve(db, project_id)
+        release.version = "1.2.3"
+        db.flush()
         job_id = builds.create(
             db,
             project_id,

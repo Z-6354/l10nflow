@@ -142,6 +142,12 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 
 当前稳定版缺少必要语言目录时，提取会阻断该发行。Windows runner 启动失败或超时后，平台会重新触发一次。对于 GitHub 是否接收请求无法确认的情况，平台会继续查询原请求对应的运行。
 
+### Web 与 Linux 自动发行
+
+迁移 `0020_cloud_build_repositories` 保存每个项目独立的 Web 与 Linux 构建仓身份。新调度的云端运行会在 Git 写回后进入对应的 Actions 构建、回收和客户页发布。之前已结束的本地化运行保留原有步骤。Linux 使用 Ubuntu 24.04 的 `libsecret-1-dev`、`pkg-config` 和 ImageMagick，产出 x64 AppImage。Web 与 Linux 构建仓默认公开，候选和 Actions 制品采用与 Windows 相同的公开范围。
+
+为经过审核的 Web 项目配置 `L10NFLOW_WEB_AUTODEPLOY_PROJECT_ID`，并预建 `$L10NFLOW_DEPLOY_ROOT/<项目 UUID>` 和其 `versions` 目录。runner 要有写入权限，nginx 用户须能遍历部署父目录并读取新版本文件。nginx 的 `/l10nflow-nightly/` 路由指向该项目的 `current/`，保留该入口下的 SPA 回退。管理端手动批准后，runner 会从 `WEB_DEPLOY` 继续。部署目标缺失时会保留检查点并显示配置阻断，配置后继续。Web 模板使用该固定路由前缀，适用于受支持的 T3 Code Web 源码树。
+
 ### 构建位置与 Android 预览
 
 在项目「运行调度」中设置构建位置。默认云端，Windows 使用 GitHub Actions，Android 使用私有 Kaggle Notebook。每次运行在排队时固定构建位置。Android 预览从公开 T3 Code 的锁定提交构建，使用测试签名。预览包通过管理端运行详情下载。

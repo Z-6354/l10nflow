@@ -34,7 +34,7 @@ class PlatformReleaseService:
         with self.sessions() as db:
             release = versioning.require(db, project_id, release_version)
             if windows_download.website_only(release):
-                raise DomainError("PRECONDITION_FAILED", 409, "此 Windows 发行仅供网页手动下载")
+                raise DomainError("PRECONDITION_FAILED", 409, "此发行仅供网页下载")
             if release.state != "PUBLISHED":
                 raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
             artifact = db.get(Artifact, artifact_id)

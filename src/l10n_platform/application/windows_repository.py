@@ -9,8 +9,10 @@ from l10n_platform.storage.transactions import write_transaction
 
 
 class WindowsRepositoryProvisioner:
-    def __init__(self, sessions, github, delivery):
+    def __init__(self, sessions, github, delivery, *, platform="windows"):
         self.sessions, self.github, self.delivery = sessions, github, delivery
+        self.field = f"{platform}_repository"
+        self.name_suffix = "build" if platform == "windows" else f"build-{platform}"
 
     def resolve(self, project_id, destination, *, fence):
         _, owner, _, source_repo_id, _, connection_id, installation_id = destination
@@ -23,8 +25,8 @@ class WindowsRepositoryProvisioner:
 
         with write_transaction(self.sessions) as db:
             _, project = authorize(db)
-            existing = project.windows_repository
-            proposed = f"{project.slug[:60]}-l10nflow-build-{project.id[:12]}"
+            existing = getattr(project, self.field)
+            proposed = f"{project.slug[:60]}-l10nflow-{self.name_suffix}-{project.id[:12]}"
             if existing is None or not existing.get("installation_verified"):
                 snapshot = self.github.network_snapshot(db, project_id)
         if existing is not None and (
@@ -60,9 +62,9 @@ class WindowsRepositoryProvisioner:
             }
             with write_transaction(self.sessions) as db:
                 _, project = authorize(db)
-                if project.windows_repository is not None:
+                if getattr(project, self.field) is not None:
                     raise DomainError("SOURCE_CONFLICT", 409, "专用构建仓创建意图已变化")
-                project.windows_repository = intent
+                setattr(project, self.field, intent)
             existing = intent
         public = existing.get("public") is True
         if repository is None:
@@ -71,7 +73,7 @@ class WindowsRepositoryProvisioner:
                 raise DomainError("CAPABILITY_MISSING", 409, "GitHub 授权不足，无法创建专用构建仓")
             with write_transaction(self.sessions) as db:
                 _, project = authorize(db)
-                if project.windows_repository != existing:
+                if getattr(project, self.field) != existing:
                     raise DomainError("SOURCE_CONFLICT", 409, "专用构建仓创建意图已变化")
             try:
                 repository = client.create_repository(
@@ -107,10 +109,10 @@ class WindowsRepositoryProvisioner:
         # Once the repository ID is confirmed, never re-create by name if it disappears.
         with write_transaction(self.sessions) as db:
             _, project = authorize(db)
-            if project.windows_repository != existing:
+            if getattr(project, self.field) != existing:
                 raise DomainError("SOURCE_CONFLICT", 409, "专用构建仓创建意图已变化")
             existing = {**existing, **asdict(target)}
-            project.windows_repository = existing
+            setattr(project, self.field, existing)
         self._verify_installation(project_id, destination, fence, existing, target, snapshot)
         return target
 
@@ -138,6 +140,6 @@ class WindowsRepositoryProvisioner:
             fence(db)
             self.delivery.authorize_receipt(db, project_id, destination)
             project = db.get(Project, project_id)
-            if project.windows_repository != expected:
+            if getattr(project, self.field) != expected:
                 raise DomainError("SOURCE_CONFLICT", 409, "专用构建仓身份已变化")
-            project.windows_repository = {**expected, "installation_verified": True}
+            setattr(project, self.field, {**expected, "installation_verified": True})

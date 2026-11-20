@@ -568,7 +568,7 @@ def test_windows_actions_ingestion_is_private_fenced_and_idempotent(app, m3):
         ).id
     payload = b"verified fixture installer"
     installer = {
-        "logical_name": "T3-Code-1.2.3-x64.exe",
+        "logical_name": f"T3-Code-{version}-x64.exe",
         "sha256": hashlib.sha256(payload).hexdigest(),
         "size": len(payload),
     }

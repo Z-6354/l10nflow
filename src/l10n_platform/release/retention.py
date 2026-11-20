@@ -20,6 +20,7 @@ from l10n_platform.storage.models import (
     Deployment,
     DownloadEvent,
     Release,
+    Run,
 )
 
 ACTIVE_BUILD_STATES = ("PENDING", "RUNNING")
@@ -117,6 +118,11 @@ def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> 
     for release in releases[keep:]:
         if release.id in protect:
             continue
+        web_run_id = (release.release_lock or {}).get("web_deploy_run_id")
+        if web_run_id:
+            web_run = db.get(Run, web_run_id)
+            if web_run is not None and web_run.state not in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+                continue
         artifacts = list(db.scalars(select(Artifact).where(Artifact.release_id == release.id)))
         if any(artifact.id in protected for artifact in artifacts):
             continue

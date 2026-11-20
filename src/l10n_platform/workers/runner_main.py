@@ -4,7 +4,9 @@ import threading
 from l10n_platform.adapters.kaggle import KaggleRunner
 from l10n_platform.application.build_service import BuildService
 from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
+from l10n_platform.application.deploy_service import DeployService
 from l10n_platform.application.github_service import GithubService
+from l10n_platform.application.hosted_collection import HostedCollection
 from l10n_platform.application.preview_build import PreviewBuild
 from l10n_platform.application.run_service import RunService
 from l10n_platform.application.scheduled_windows import ScheduledWindows
@@ -53,6 +55,20 @@ def runner(settings, *, once=False, stop=None):
             release_source=release_source,
             candidate_delivery=delivery,
             scheduled_windows=scheduled_windows,
+            hosted_builds={
+                platform: ScheduledWindows(
+                    sessions,
+                    settings,
+                    github,
+                    delivery,
+                    release_source,
+                    builds,
+                    HostedCollection(builds, settings.workspace_root, platform),
+                    platform=platform,
+                )
+                for platform in ("web", "linux")
+            },
+            deploy_service=DeployService(sessions, settings, store),
             preview_build=PreviewBuild(
                 sessions,
                 settings,

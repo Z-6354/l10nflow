@@ -29,6 +29,8 @@ def check_build_repository(
     allow_dispatch=False,
     allow_public=False,
     require_public=False,
+    workflow=DISPATCH_WORKFLOW,
+    previous_blobs=PREVIOUS_DISPATCH_BLOBS,
 ):
     """Reject the localization mirror and default-branch or registered foreign workflows.
 
@@ -73,7 +75,7 @@ def check_build_repository(
     paths = client.json("GET", f"{base}/contents/.github/workflows?{query}", token, missing_ok=True)
     registered = upgrade_allowed = False
     if paths is not None and paths != []:
-        content = DISPATCH_WORKFLOW.encode()
+        content = workflow.encode()
         blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
         if (
             not allow_dispatch
@@ -82,7 +84,7 @@ def check_build_repository(
             or not isinstance(paths[0], dict)
             or paths[0].get("path") != WORKFLOW_PATH
             or paths[0].get("type") != "file"
-            or paths[0].get("sha") not in {blob, *PREVIOUS_DISPATCH_BLOBS}
+            or paths[0].get("sha") not in {blob, *previous_blobs}
         ):
             raise DomainError("CONFIG_BLOCKED", 409, "构建仓默认分支含未批准的工作流")
         registered = paths[0]["sha"] == blob
@@ -120,7 +122,9 @@ mutation RegisterWorkflow($input: CreateCommitOnBranchInput!) {
 """
 
 
-def register_dispatch_workflow(client, repository, token, preflight, *, guard):
+def register_dispatch_workflow(
+    client, repository, token, preflight, *, guard, workflow=DISPATCH_WORKFLOW
+):
     """Add the workflow only if the branch still points to its audited commit."""
     if preflight["dispatch_registered"]:
         return
@@ -141,14 +145,12 @@ def register_dispatch_workflow(client, repository, token, preflight, *, guard):
                         "branchName": preflight["default_branch"],
                     },
                     "expectedHeadOid": expected,
-                    "message": {"headline": "Register trusted L10nFlow Windows dispatch workflow"},
+                    "message": {"headline": "Register trusted L10nFlow dispatch workflow"},
                     "fileChanges": {
                         "additions": [
                             {
                                 "path": WORKFLOW_PATH,
-                                "contents": base64.b64encode(DISPATCH_WORKFLOW.encode()).decode(
-                                    "ascii"
-                                ),
+                                "contents": base64.b64encode(workflow.encode()).decode("ascii"),
                             }
                         ]
                     },

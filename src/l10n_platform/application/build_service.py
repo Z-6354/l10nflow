@@ -2,9 +2,14 @@ import hashlib
 import re
 import time
 
+from l10n_platform.adapters.github.trusted_hosted_workflow import (
+    BUILD_ARCHES,
+    BUILD_KINDS,
+    output_name,
+)
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
-from l10n_platform.storage.models import BuildJob, Project
+from l10n_platform.storage.models import BuildJob, Project, Release
 from l10n_platform.storage.transactions import write_transaction
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -116,6 +121,11 @@ class BuildService:
             raise DomainError("BUILD_INVALID", 409, "构建执行失败或结果格式无效") from None
 
     def ingest_windows_installer(self, job_id, source, installer, receipt, *, authorize):
+        return self.ingest_actions_output(
+            job_id, source, installer, receipt, platform="windows", authorize=authorize
+        )
+
+    def ingest_actions_output(self, job_id, source, installer, receipt, *, platform, authorize):
         """Record a verified Actions installer privately; this never publishes a release."""
         actions_run_id, artifact_id = receipt.get("actions_run_id"), receipt.get("artifact_id")
         archive_digest = receipt.get("archive_digest")
@@ -127,7 +137,6 @@ class BuildService:
             or artifact_id <= 0
             or not isinstance(name, str)
             or not SAFE_NAME.fullmatch(name)
-            or not re.fullmatch(r"T3-Code-[0-9]+\.[0-9]+\.[0-9]+-x64\.exe", name)
             or not isinstance(archive_digest, str)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", archive_digest)
             or not isinstance(sha, str)
@@ -160,13 +169,17 @@ class BuildService:
             if row is None:
                 raise DomainError("NOT_FOUND", 404, "构建任务不存在")
             if (
-                (row.platform, row.arch, row.kind) != ("windows", "x64", "installer")
+                (row.platform, row.arch, row.kind)
+                != (platform, BUILD_ARCHES[platform], BUILD_KINDS[platform])
                 or row.release_id is None
                 or receipt.get("state") != "READY"
                 or receipt.get("candidate_sha") != row.candidate_sha
             ):
                 raise DomainError("BUILD_INVALID", 409, "Windows 制品与锁定构建不一致")
             authorize(db, row)
+            release = db.get(Release, row.release_id)
+            if release is None or name != output_name(platform, release.version):
+                raise DomainError("BUILD_INVALID", 409, "构建制品文件名与发行版本不一致")
             if row.state == "VERIFIED":
                 previous = row.result_json or {}
                 existing = previous.get("artifacts", [])
@@ -199,7 +212,7 @@ class BuildService:
                 db,
                 prepared,
                 row.project_id,
-                "installer",
+                BUILD_KINDS[platform],
                 release_id=row.release_id,
                 visibility="private",
                 stage="unsigned",

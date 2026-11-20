@@ -4,7 +4,12 @@ import time
 from dataclasses import asdict
 
 from l10n_platform.adapters.github.repository import repository_name
-from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW
+from l10n_platform.adapters.github.trusted_hosted_workflow import (
+    BUILD_ARCHES,
+    BUILD_KINDS,
+    WORKFLOWS,
+    output_name,
+)
 from l10n_platform.application.windows_build import (
     REVIEWED_PACKAGER_POLICY,
     WindowsBuild,
@@ -19,12 +24,25 @@ from l10n_platform.storage.transactions import write_transaction
 
 
 class ScheduledWindows:
-    def __init__(self, sessions, settings, github, delivery, release_source, builds, collection):
+    def __init__(
+        self,
+        sessions,
+        settings,
+        github,
+        delivery,
+        release_source,
+        builds,
+        collection,
+        *,
+        platform="windows",
+    ):
         self.sessions, self.settings, self.github = sessions, settings, github
         self.delivery, self.release_source, self.builds = delivery, release_source, builds
         self.collection = collection
+        self.platform = platform
+        self.checkpoint_key = f"{platform}_build"
         self.override = None
-        if settings.windows_build_repository:
+        if platform == "windows" and settings.windows_build_repository:
             owner, name = settings.windows_build_repository.split("/", 1)
             self.override = WindowsBuildRepository(
                 owner,
@@ -32,7 +50,9 @@ class ScheduledWindows:
                 settings.windows_build_repository_id,
                 settings.windows_build_installation_id,
             )
-        self.provisioner = WindowsRepositoryProvisioner(sessions, github, delivery)
+        self.provisioner = WindowsRepositoryProvisioner(
+            sessions, github, delivery, platform=platform
+        )
 
     def tick(self, run_id, *, fence, commit, frozen_digest):
         now = int(time.time())
@@ -44,7 +64,7 @@ class ScheduledWindows:
             if destination is None or destination[3] != commit.get("github_repo_id"):
                 raise DomainError("SOURCE_CONFLICT", 409, "缺少本轮 Git 交付授权回执")
             self.delivery.authorize_receipt(db, project_id, tuple(destination))
-            checkpoint = spec.get("windows_build")
+            checkpoint = spec.get(self.checkpoint_key)
             if checkpoint is not None:
                 if self.override is not None:
                     if WindowsBuildRepository(**checkpoint["target"]) != self.override:
@@ -52,7 +72,7 @@ class ScheduledWindows:
                 else:
                     # Never provision or reauthorize another repository for an in-flight build.
                     project = db.get(Project, project_id)
-                    saved = project.windows_repository or {}
+                    saved = getattr(project, f"{self.platform}_repository") or {}
                     locked = WindowsBuildRepository(**checkpoint["target"])
                     if (
                         not saved.get("installation_verified")
@@ -81,17 +101,19 @@ class ScheduledWindows:
             upstream = repository_name(project.upstream_url)
             if upstream is None or f"{selected.owner}/{selected.name}".casefold() == upstream:
                 raise DomainError("CONFIG_INVALID", 409, "Windows 构建仓不可使用上游仓库")
-            checkpoint = spec.get("windows_build")
+            checkpoint = spec.get(self.checkpoint_key)
             if checkpoint is None:
                 release = versioning.reserve(db, project_id)
-                release.release_lock = {"delivery_intent": "windows_website"}
+                release.release_lock = {"delivery_intent": f"{self.platform}_website"}
                 checkpoint = {
                     "target": target,
                     "version": release.version,
                     "expires_at": now + 7200,
-                    "candidate_policy": REVIEWED_PACKAGER_POLICY,
+                    "candidate_policy": REVIEWED_PACKAGER_POLICY
+                    if self.platform == "windows"
+                    else None,
                 }
-                run.spec = {**spec, "windows_build": checkpoint}
+                run.spec = {**spec, self.checkpoint_key: checkpoint}
             if WindowsBuildRepository(**checkpoint["target"]) != selected:
                 raise DomainError("SOURCE_CONFLICT", 409, "本轮 Windows 构建仓配置已变更")
             if "job_id" in checkpoint:
@@ -105,7 +127,7 @@ class ScheduledWindows:
             with self.sessions() as db:
                 current = fence(db)
                 self.delivery.authorize_receipt(db, project_id, tuple(destination))
-                if current.spec.get("windows_build") != checkpoint:
+                if current.spec.get(self.checkpoint_key) != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                 self._check_deadline(checkpoint)
 
@@ -113,7 +135,7 @@ class ScheduledWindows:
             current = fence(db)
             self.delivery.authorize_receipt(db, project_id, tuple(destination))
             if (
-                current.spec.get("windows_build") != checkpoint
+                current.spec.get(self.checkpoint_key) != checkpoint
                 or job.id != checkpoint.get("job_id")
                 or job.project_id != project_id
             ):
@@ -121,7 +143,11 @@ class ScheduledWindows:
             self._check_deadline(checkpoint)
 
         service = WindowsBuild(
-            self.github.client(snapshot), self.settings, selected, self.collection
+            self.github.client(snapshot),
+            self.settings,
+            selected,
+            self.collection,
+            **({"platform": self.platform} if self.platform != "windows" else {}),
         )
         if getattr(self.settings, "windows_public_acceptance_repo_id", None) is not None:
             service.public_scope = (project_id, run_id)
@@ -150,22 +176,22 @@ class ScheduledWindows:
                 current = fence(db)
                 self.delivery.authorize_receipt(db, project_id, tuple(destination))
                 self._check_deadline(checkpoint)
-                if current.spec["windows_build"] != checkpoint:
+                if current.spec[self.checkpoint_key] != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                 job = self.builds.create(
                     db,
                     project_id,
                     version,
-                    "windows",
-                    "x64",
+                    self.platform,
+                    BUILD_ARCHES[self.platform],
                     submitted["candidate_sha"],
-                    digest({"workflow": DISPATCH_WORKFLOW}),
-                    "installer",
+                    digest({"workflow": WORKFLOWS[self.platform]}),
+                    BUILD_KINDS[self.platform],
                 )
                 job.state = "RUNNING"  # The generic manual build endpoint cannot take this job.
                 current.spec = {
                     **current.spec,
-                    "windows_build": {
+                    self.checkpoint_key: {
                         **checkpoint,
                         "submitted": submitted,
                         "job_id": job.id,
@@ -186,20 +212,20 @@ class ScheduledWindows:
                     current = fence(db)
                     self.delivery.authorize_receipt(db, project_id, tuple(destination))
                     self._check_deadline(checkpoint)
-                    if current.spec["windows_build"] != original:
+                    if current.spec[self.checkpoint_key] != original:
                         raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                     sent = {**plan, "send_started_at": int(time.time())}
                     submitted = {**submitted, "dispatch_plan": sent}
                     checkpoint = {**original, "submitted": submitted}
-                    current.spec = {**current.spec, "windows_build": checkpoint}
+                    current.spec = {**current.spec, self.checkpoint_key: checkpoint}
 
             def rejected():
                 with write_transaction(self.sessions) as db:
                     current = fence(db)
                     self.delivery.authorize_receipt(db, project_id, tuple(destination))
-                    if current.spec["windows_build"] != checkpoint:
+                    if current.spec[self.checkpoint_key] != checkpoint:
                         raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
-                    current.spec = {**current.spec, "windows_build": original}
+                    current.spec = {**current.spec, self.checkpoint_key: original}
 
             service.dispatch(
                 submitted, plan, source_ids, guard, authorize_send=authorize_send, rejected=rejected
@@ -224,13 +250,13 @@ class ScheduledWindows:
                 current = fence(db)
                 self.delivery.authorize_receipt(db, project_id, tuple(destination))
                 self._check_deadline(checkpoint)
-                if current.spec["windows_build"] != checkpoint:
+                if current.spec[self.checkpoint_key] != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                 pending = dict(submitted)
                 pending.pop("dispatch_plan")
                 current.spec = {
                     **current.spec,
-                    "windows_build": {
+                    self.checkpoint_key: {
                         **checkpoint,
                         "submitted": pending,
                         "retry_of": result["actions_run_id"],
@@ -243,13 +269,13 @@ class ScheduledWindows:
                 self.delivery.authorize_receipt(db, project_id, tuple(destination))
                 self._check_deadline(checkpoint)
                 if (
-                    current.spec["windows_build"] != checkpoint
+                    current.spec[self.checkpoint_key] != checkpoint
                     or submitted.get("workflow_id") is not None
                 ):
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建工作流身份已锁定")
                 current.spec = {
                     **current.spec,
-                    "windows_build": {
+                    self.checkpoint_key: {
                         **checkpoint,
                         "submitted": {**submitted, "workflow_id": result["workflow_id"]},
                     },
@@ -261,8 +287,7 @@ class ScheduledWindows:
         if checkpoint["expires_at"] <= int(time.time()):
             raise DomainError("BUILD_INVALID", 409, "Windows 构建等待已超时")
 
-    @staticmethod
-    def _recover_verified(db, project_id, checkpoint):
+    def _recover_verified(self, db, project_id, checkpoint):
         job = db.get(BuildJob, checkpoint["job_id"])
         submitted = checkpoint["submitted"]
         release = versioning.require(db, project_id, checkpoint["version"])
@@ -272,7 +297,8 @@ class ScheduledWindows:
             or job.project_id != project_id
             or job.release_id != release.id
             or job.candidate_sha != candidate_sha
-            or (job.platform, job.arch, job.kind) != ("windows", "x64", "installer")
+            or (job.platform, job.arch, job.kind)
+            != (self.platform, BUILD_ARCHES[self.platform], BUILD_KINDS[self.platform])
         ):
             raise DomainError("SOURCE_CONFLICT", 409, "已保存的 Windows 构建与本轮不一致")
         if job.state != "VERIFIED":
@@ -299,9 +325,9 @@ class ScheduledWindows:
             or artifact.project_id != project_id
             or artifact.release_id != release.id
             or artifact.candidate_sha != candidate_sha
-            or artifact.kind != "installer"
+            or artifact.kind != BUILD_KINDS[self.platform]
             or (artifact.sha256, artifact.size) != (entry.get("sha256"), entry.get("size"))
-            or entry.get("logical_name") != f"T3-Code-{checkpoint['version']}-x64.exe"
+            or entry.get("logical_name") != output_name(self.platform, checkpoint["version"])
         ):
             raise DomainError("ARTIFACT_MISMATCH", 409, "本地 Windows 构建制品与回执不一致")
         return {"job_id": job.id, "state": "VERIFIED", "artifacts": entries}

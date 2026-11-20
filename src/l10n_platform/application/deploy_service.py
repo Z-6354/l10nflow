@@ -1,5 +1,8 @@
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
+
+from sqlalchemy import select
 
 from l10n_platform.adapters.deploy.web_atomic import WebAtomicDeployer
 from l10n_platform.domain.config import digest
@@ -28,7 +31,7 @@ class DeployService:
             "at": int(time.time()),
         }
 
-    def _pending(self, db, project_id, release_id, artifact, entry):
+    def _pending(self, db, project_id, release_id, artifact, entry, operation_id):
         """Persist the artifact reference before any external filesystem action.
 
         Retention treats any deployment row as a live reference, so the row must
@@ -36,6 +39,8 @@ class DeployService:
         publish could delete the artifact mid-deploy.
         """
         receipt = self._receipt(project_id, release_id, artifact, entry)
+        if operation_id is not None:
+            receipt["operation_id"] = operation_id
         row = Deployment(
             project_id=project_id,
             release_id=release_id,
@@ -73,8 +78,19 @@ class DeployService:
         db.flush()
         return row
 
-    def deploy(self, project_id, release_version, artifact_id, entry="index.html"):
+    def deploy(
+        self,
+        project_id,
+        release_version,
+        artifact_id,
+        entry="index.html",
+        *,
+        authorize=None,
+        operation_id=None,
+    ):
         with write_transaction(self.sessions) as db:
+            if authorize is not None:
+                authorize(db)
             release = versioning.require(db, project_id, release_version)
             if release.state != "PUBLISHED":
                 raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
@@ -88,16 +104,50 @@ class DeployService:
             ):
                 raise DomainError("ARTIFACT_MISMATCH", 409, "部署制品不属于本次发行")
             release_id = release.id
-            pending_id = self._pending(db, project_id, release_id, artifact, entry)
+            existing = None
+            if operation_id is not None:
+                existing = db.scalar(
+                    select(Deployment).where(
+                        Deployment.project_id == project_id,
+                        Deployment.receipt["operation_id"].as_string() == operation_id,
+                    )
+                )
+                if existing is not None and (
+                    existing.release_id != release_id
+                    or existing.artifact_id != artifact_id
+                    or existing.receipt.get("entry") != entry
+                    or existing.target_ref != str(self.settings.deploy_root / project_id)
+                ):
+                    raise DomainError("SOURCE_CONFLICT", 409, "部署任务与保存的回执不一致")
+                if existing is not None and existing.state == "DEPLOYED":
+                    return existing
+            pending_id = (
+                existing.id
+                if existing is not None
+                else self._pending(db, project_id, release_id, artifact, entry, operation_id)
+            )
             snapshot = SimpleNamespace(
                 id=artifact.id,
                 sha256=artifact.sha256,
                 size=artifact.size,
                 kind=artifact.kind,
             )
+
+        @contextmanager
+        def switch_authority():
+            with write_transaction(self.sessions) as db:
+                authorize(db)
+                yield
+
         try:
             with self.store.open_verified(snapshot) as handle:
-                result = self.deployer.deploy(project_id, snapshot, handle, entry)
+                result = self.deployer.deploy(
+                    project_id,
+                    snapshot,
+                    handle,
+                    entry,
+                    **({"switch_authority": switch_authority} if authorize is not None else {}),
+                )
         except DomainError as error:
             state = getattr(error, "deploy_state", None)
             if state is None:

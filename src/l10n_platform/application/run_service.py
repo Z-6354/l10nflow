@@ -13,7 +13,7 @@ from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
-from l10n_platform.release import windows_download
+from l10n_platform.release import versioning, windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
     BuildJob,
@@ -65,6 +65,8 @@ class RunService:
         release_source=None,
         candidate_delivery=None,
         scheduled_windows=None,
+        hosted_builds=None,
+        deploy_service=None,
         preview_build=None,
     ):
         self.sessions, self.settings = sessions, settings
@@ -72,6 +74,8 @@ class RunService:
         self.release_source = release_source
         self.candidate_delivery = candidate_delivery
         self.scheduled_windows = scheduled_windows
+        self.hosted_builds = hosted_builds or {}
+        self.deploy_service = deploy_service
         self.preview_build = preview_build
         self.translation_service = translation_service or TranslationService(
             sessions, vault, settings
@@ -133,6 +137,10 @@ class RunService:
                     if execution == "cloud"
                     else (*steps, "WINDOWS_LOCAL_BUILD")
                 )
+            if execution == "cloud" and platform in ("linux", "web"):
+                steps = (*steps, f"{platform.upper()}_BUILD", "PUBLISH")
+                if platform == "web":
+                    steps = (*steps, "WEB_DEPLOY")
             if "android" in platforms:
                 steps = (*steps, "ANDROID_BUILD")
         run = Run(
@@ -284,8 +292,17 @@ class RunService:
                         result = self._preview(platform, run_id, token)
                     elif step.name == "WINDOWS_BUILD":
                         result = self._windows_build(run_id, token)
+                    elif step.name in {"WEB_BUILD", "LINUX_BUILD"}:
+                        result = self._actions_build(run_id, token, step.name.split("_")[0].lower())
                     elif step.name == "PUBLISH":
-                        result = self._publish_windows(run_id, token)
+                        platform = spec.get("scheduled_platform")
+                        result = self._publish_windows(
+                            run_id,
+                            token,
+                            platform=platform if platform in {"web", "linux"} else "windows",
+                        )
+                    elif step.name == "WEB_DEPLOY":
+                        result = self._deploy_web(run_id, token)
                     else:
                         raise DomainError("CONFIG_INVALID", 422, "未知的运行步骤")
                     self._complete_step(run_id, token, step.id, result)
@@ -485,22 +502,28 @@ class RunService:
         return result
 
     def _windows_build(self, run_id, token):
-        if self.scheduled_windows is None:
-            raise DomainError("CAPABILITY_MISSING", 409, "独立 Windows 构建仓尚未配置")
-        result = self.scheduled_windows.tick(
+        return self._actions_build(run_id, token, "windows")
+
+    def _actions_build(self, run_id, token, platform):
+        service = (
+            self.scheduled_windows if platform == "windows" else self.hosted_builds.get(platform)
+        )
+        if service is None:
+            raise DomainError("CAPABILITY_MISSING", 409, "独立 Actions 构建仓尚未配置")
+        result = service.tick(
             run_id,
             fence=lambda db: self._fence(db, run_id, token),
             commit=self._step_result(run_id, "COMMIT"),
             frozen_digest=self._step_result(run_id, "WRITE")["digest"],
         )
         if result["state"] == "WAITING":
-            raise RunDeferred("WAITING_RESOURCE", "WINDOWS_BUILD_PENDING", 60)
+            raise RunDeferred("WAITING_RESOURCE", f"{platform.upper()}_BUILD_PENDING", 60)
         if result["state"] != "VERIFIED":
             raise DomainError("BUILD_INVALID", 409, "Windows 构建未成功")
         return result
 
-    def _publish_windows(self, run_id, token):
-        built = self._step_result(run_id, "WINDOWS_BUILD")
+    def _publish_windows(self, run_id, token, *, platform="windows"):
+        built = self._step_result(run_id, f"{platform.upper()}_BUILD")
         if self.candidate_delivery is None:
             raise DomainError("CAPABILITY_MISSING", 409, "Windows 发布授权尚未配置")
         with write_transaction(self.sessions) as db:
@@ -508,7 +531,7 @@ class RunService:
             self.candidate_delivery.authorize_receipt(
                 db, run.project_id, tuple(run.spec.get("candidate_destination") or ())
             )
-            release, artifact = windows_download.stage(db, run, built)
+            release, artifact = windows_download.stage(db, run, built, platform=platform)
             policy = effective_config(db, run.project_id)["schedule"]["content"] or {}
             if (
                 policy.get("release_publish_mode", "automatic") == "manual"
@@ -527,6 +550,35 @@ class RunService:
                 retention_count=self.settings.release_retention_count,
             )
             return {"state": "PUBLISHED", "version": release.version, "artifact_id": artifact.id}
+
+    def _deploy_web(self, run_id, token):
+        published = self._step_result(run_id, "PUBLISH")
+        project_id = self._project(run_id)
+        if self.deploy_service is None or self.settings.web_autodeploy_project_id != project_id:
+            raise DomainError("CONFIG_BLOCKED", 409, "尚未配置此项目的 Web 自动部署目标")
+
+        def authorize(db):
+            run = self._fence(db, run_id, token)
+            self.candidate_delivery.authorize_receipt(
+                db, project_id, tuple(run.spec["candidate_destination"])
+            )
+            project = db.get(Project, project_id)
+            if project.page_visibility != "public":
+                raise DomainError("CONFIG_BLOCKED", 409, "请先公开客户项目页")
+
+        with self.sessions() as db:
+            authorize(db)
+            release = versioning.require(db, project_id, published["version"])
+            if release.state == "RESERVED":
+                raise RunDeferred("WAITING_RESOURCE", "WEB_APPROVAL_PENDING", 60)
+        row = self.deploy_service.deploy(
+            project_id,
+            published["version"],
+            published["artifact_id"],
+            authorize=authorize,
+            operation_id=run_id,
+        )
+        return {"state": row.state, "deployment_id": row.id, "version": published["version"]}
 
     # -- state transitions ----------------------------------------------
 
@@ -626,7 +678,9 @@ class RunService:
                 result = dict(result)
                 destination = result.pop("_delivery_destination", None)
                 self.candidate_delivery.authorize_receipt(db, run.project_id, destination)
-                if "WINDOWS_BUILD" in run.spec.get("steps", ()):
+                if {"WINDOWS_BUILD", "WEB_BUILD", "LINUX_BUILD"}.intersection(
+                    run.spec.get("steps", ())
+                ):
                     run.spec = {**run.spec, "candidate_destination": destination}
             step.state, step.result = "SUCCEEDED", result
             step.finished_at, step.updated_at = now, now
@@ -706,7 +760,9 @@ class RunService:
 
     @staticmethod
     def _finish_windows_job(db, run, state, code, now):
-        checkpoint = (run.spec or {}).get("windows_build") or {}
+        platform = (run.spec or {}).get("scheduled_platform")
+        key = f"{platform}_build" if platform in {"web", "linux"} else "windows_build"
+        checkpoint = (run.spec or {}).get(key) or {}
         job_id = checkpoint.get("job_id")
         if job_id is None:
             return

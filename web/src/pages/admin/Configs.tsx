@@ -376,7 +376,8 @@ export function ConfigEditor({ project }: { project: Project | null }) {
                     <option value="local">本地 runner</option>
                   </select>
                   <small>
-                    云端 Windows 使用 GitHub Actions，Android 使用 Kaggle。
+                    云端 Windows、Web 和 Linux 使用 GitHub Actions，Android 使用
+                    Kaggle。
                   </small>
                 </label>
                 <label>
@@ -394,7 +395,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
                     <option value="manual">手动审核后发布</option>
                   </select>
                   <small>
-                    手动审核控制 Windows 客户页的发布时间。公开构建仓的 Actions
+                    手动审核控制客户页发布时间及 Web 部署。公开构建仓的 Actions
                     制品在构建完成后可由已登录 GitHub 的用户下载。
                   </small>
                 </label>

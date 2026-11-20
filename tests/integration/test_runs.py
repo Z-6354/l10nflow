@@ -15,8 +15,10 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import func, select
 
+from l10n_platform.adapters.github.trusted_hosted_workflow import output_name
 from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
 from l10n_platform.application import run_service, scheduled_windows, source_workspace
+from l10n_platform.application.hosted_collection import HostedCollection
 from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
 from l10n_platform.application.windows_collection import WindowsCollection
 from l10n_platform.domain.catalog import ExtractedUnit, OccurrenceInput
@@ -242,7 +244,10 @@ def test_diagnostic_exception_does_not_block_failed_run(app, m2, tmp_path, monke
         }
 
 
-@pytest.mark.parametrize("moved_tag,full_website", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize(
+    "moved_tag,full_website",
+    [(False, None), (True, None), (False, "windows"), (False, "linux"), (False, "web")],
+)
 def test_scheduler_queues_the_locked_release_for_translation(
     app, m2, tmp_path, moved_tag, full_website, monkeypatch, client
 ):
@@ -263,7 +268,7 @@ def test_scheduler_queues_the_locked_release_for_translation(
         project = db.get(Project, project_id)
         project.enabled = True
         if full_website:
-            project.platforms = ["windows"]
+            project.platforms = [full_website]
             project.page_visibility = "public"
     if full_website:
         settings = app.state.settings
@@ -271,12 +276,18 @@ def test_scheduler_queues_the_locked_release_for_translation(
         settings.windows_build_repository_id = 1000
         settings.windows_build_installation_id = 41
         settings.github_webhook_secret = SecretStr("fixture-release-webhook")
+        settings.web_autodeploy_project_id = project_id
     response = m2["admin"].post(
         f"{PREFIX}/projects/{project_id}/configs/schedule/revisions",
         headers={"If-Match": '"0"'},
         json={
             "schema_version": 1,
-            "content": {"enabled": True, "localization_pool_id": m2["pool"]["id"]},
+            "content": {
+                "enabled": True,
+                "localization_pool_id": m2["pool"]["id"],
+                "build_execution": "cloud" if full_website else "local",
+                "release_publish_mode": "manual" if full_website == "web" else "automatic",
+            },
         },
     )
     assert response.status_code == 201, response.text
@@ -315,9 +326,7 @@ def test_scheduler_queues_the_locked_release_for_translation(
         context="nav",
         format="plain",
         occurrences=[
-            OccurrenceInput(
-                platform="windows" if full_website else "web", path=catalog, runtime_key="aaaaaaaa"
-            )
+            OccurrenceInput(platform=full_website or "web", path=catalog, runtime_key="aaaaaaaa")
         ],
     )
     extractor = FixtureExtractor([entry])
@@ -380,18 +389,29 @@ def test_scheduler_queues_the_locked_release_for_translation(
         return {"candidate_ref": f"refs/heads/l10nflow/candidate/{identity}", "github_repo_id": 999}
 
     def push(*args):
-        return {**delivery(*args), "_delivery_destination": ["binding", "fixture", "mirror", 999]}
+        return {
+            **delivery(*args),
+            "_delivery_destination": ["binding", "fixture", "mirror", 999, "url", "connection", 41],
+        }
 
     app.state.runs.candidate_delivery = SimpleNamespace(
         push=push, authorize_receipt=lambda db, project, destination: None
     )
     payload = b"unattended Windows test bytes"
+    if full_website == "linux":
+        payload = b"\x7fELF\x02\x01\x01\x00AI\x02" + b"\x00" * 7 + b"\x3e\x00"
+    if full_website == "web":
+        web = io.BytesIO()
+        with zipfile.ZipFile(web, "w") as archive:
+            archive.writestr("index.html", "<html>Web release</html>")
+        payload = web.getvalue()
     if full_website:
         from l10n_platform.application.candidate_commit import write_candidate
 
         class FixtureWindowsBuild:
-            def __init__(self, client, settings, target, collection):
+            def __init__(self, client, settings, target, collection, *, platform="windows"):
                 self.collection = collection
+                self.platform = platform
 
             def submit(
                 self,
@@ -416,15 +436,31 @@ def test_scheduler_queues_the_locked_release_for_translation(
                     "candidate_ref": f"refs/heads/l10nflow/candidate/{run_id}",
                     "workflow_id": None,
                     "installer_version": version,
+                    **({"trigger": "dispatch"} if self.platform != "windows" else {}),
                 }
 
+            def prepare_dispatch(self, source_ids, guard):
+                guard()
+                return {
+                    "ref": "trusted",
+                    "workflow_sha": "a" * 40,
+                    "workflow_id": 8,
+                    "dispatch_id": "b" * 32,
+                }
+
+            def dispatch(self, submitted, plan, source_ids, guard, *, authorize_send, rejected):
+                guard()
+                authorize_send()
+                guard()
+
             def collect(self, submitted, *, job_id, source_ids, guard, authorize):
-                if submitted["workflow_id"] is None:
+                plan = submitted.get("dispatch_plan")
+                if plan is None and submitted["workflow_id"] is None:
                     return {"state": "WAITING", "workflow_id": 8}
                 bundle = io.BytesIO()
                 version = submitted["installer_version"]
                 with zipfile.ZipFile(bundle, "w") as archive:
-                    archive.writestr(f"T3-Code-{version}-x64.exe", payload)
+                    archive.writestr(output_name(full_website, version), payload)
                 raw = bundle.getvalue()
                 receipt = {
                     "state": "READY",
@@ -433,6 +469,7 @@ def test_scheduler_queues_the_locked_release_for_translation(
                     "candidate_sha": submitted["candidate_sha"],
                     "archive_size": len(raw),
                     "archive_digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                    **({key: plan[key] for key in ("dispatch_id", "workflow_sha")} if plan else {}),
                 }
                 actions = SimpleNamespace(
                     reconcile=lambda ref, sha: receipt,
@@ -450,7 +487,7 @@ def test_scheduler_queues_the_locked_release_for_translation(
 
         monkeypatch.setattr(scheduled_windows, "WindowsBuild", FixtureWindowsBuild)
         builds = app.state.build_service
-        app.state.runs.scheduled_windows = scheduled_windows.ScheduledWindows(
+        service = scheduled_windows.ScheduledWindows(
             app.state.sessions,
             app.state.settings,
             github,
@@ -461,8 +498,35 @@ def test_scheduler_queues_the_locked_release_for_translation(
                 builds,
                 tmp_path,
                 verify_binary=lambda path, version, **kw: path.read_bytes() == payload,
-            ),
+            )
+            if full_website == "windows"
+            else HostedCollection(builds, tmp_path, full_website),
+            platform=full_website,
         )
+        if full_website == "windows":
+            app.state.runs.scheduled_windows = service
+        else:
+            target = scheduled_windows.WindowsBuildRepository("fixture", "builds", 1000, 41)
+
+            def resolve(*args, **kwargs):
+                with write_transaction(app.state.sessions) as db:
+                    project = db.get(Project, project_id)
+                    setattr(
+                        project,
+                        f"{full_website}_repository",
+                        {
+                            "owner": target.owner,
+                            "name": target.name,
+                            "repository_id": target.repository_id,
+                            "installation_id": target.installation_id,
+                            "installation_verified": True,
+                        },
+                    )
+                return target
+
+            monkeypatch.setattr(service.provisioner, "resolve", resolve)
+            app.state.runs.hosted_builds[full_website] = service
+            app.state.runs.deploy_service = app.state.deploy_service
     write = app.state.runs._write
     accepted_before_head_change = {}
 
@@ -494,6 +558,22 @@ def test_scheduler_queues_the_locked_release_for_translation(
             with write_transaction(app.state.sessions) as db:
                 db.get(Run, run_id).next_retry_at = 0
             assert app.state.runs.tick() == 1
+        if full_website == "web":
+            waiting = get(m2["admin"], run_id)
+            assert waiting["error_code"] == "WEB_APPROVAL_PENDING"
+            assert not (app.state.settings.deploy_root / project_id / "current").exists()
+            pending = next(step["result"] for step in waiting["steps"] if step["name"] == "PUBLISH")
+            response = m2["admin"].post(
+                f"{PREFIX}/projects/{project_id}/releases/{pending['version']}/publish",
+                json={"artifact_ids": [pending["artifact_id"]]},
+            )
+            assert response.status_code == 200, response.text
+            with write_transaction(app.state.sessions) as db:
+                db.get(Run, run_id).next_retry_at = 0
+            assert app.state.runs.tick() == 1
+            assert (
+                app.state.settings.deploy_root / project_id / "current/index.html"
+            ).read_text() == "<html>Web release</html>"
         page = client.get("/api/public/v1/projects/t3code")
         assert page.status_code == 200, page.text
         (record,) = page.json()["data"]["current_releases"]

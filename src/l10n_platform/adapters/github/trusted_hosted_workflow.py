@@ -1,0 +1,110 @@
+"""Reviewed Web and Linux workflow variants, each in a dedicated repository."""
+
+from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW
+
+CHECKOUT = """      - name: Check out the locked candidate
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$L10NFLOW_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BUILD_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]
+          git init source
+          credential=$(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 -w0)
+          printf '::add-mask::%s\\n' "$credential"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \\
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $credential" \\
+            git -C source fetch --depth=1 --no-tags --no-recurse-submodules \\
+              "https://github.com/$GITHUB_REPOSITORY.git" "$L10NFLOW_CANDIDATE_SHA"
+          git -C source checkout --detach --no-recurse-submodules FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$L10NFLOW_CANDIDATE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26.13.1'
+      - name: Install locked dependencies
+        working-directory: source
+        run: |
+          curl -fsS --max-time 15 https://registry.npmjs.org/pnpm/12.14.0 -o /dev/null
+          npm install -g pnpm@12.14.0
+          pnpm install --frozen-lockfile
+"""
+
+WEB = """      - name: Build the localized Web bundle
+        working-directory: source
+        env:
+          T3CODE_WEB_SOURCEMAP: 'false'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('apps/web/src/router.ts')
+          text = path.read_text()
+          assert text.count('    routeTree,') == 1
+          route = '    routeTree,'
+          prefix = '    basepath: import.meta.env.BASE_URL,'
+          path.write_text(text.replace(route, route + chr(10) + prefix))
+          PY
+          pnpm --filter @t3tools/web build --base=/l10nflow-nightly/
+          cd apps/web/dist
+          test -s index.html
+          zip -q -r "$RUNNER_TEMP/web-bundle.zip" .
+"""
+
+LINUX = """      - name: Install Linux packaging prerequisites
+        run: |
+          curl -fsS --max-time 15 https://archive.ubuntu.com/ubuntu/dists/noble/Release -o /dev/null
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev pkg-config imagemagick
+      - name: Build the Linux x64 AppImage
+        working-directory: source
+        run: |
+          unset GITHUB_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
+          T3CODE_DESKTOP_VERSION="$BUILD_VERSION" T3CODE_DESKTOP_SIGNED=false \\
+            T3CODE_DESKTOP_MOCK_UPDATES=false pnpm run dist:desktop:linux
+          mapfile -t files < <(find release -maxdepth 1 -type f -name '*.AppImage')
+          test "${#files[@]}" = 1
+          cp "${files[0]}" "$RUNNER_TEMP/T3-Code-$BUILD_VERSION-x64.AppImage"
+"""
+
+ARTIFACT_NAMES = {"web": "l10nflow-web", "linux": "l10nflow-linux-x64"}
+BUILD_KINDS = {"windows": "installer", "linux": "installer", "web": "web_bundle"}
+BUILD_ARCHES = {"windows": "x64", "linux": "x64", "web": "any"}
+
+
+def output_name(platform, version):
+    if platform == "web":
+        return "web-bundle.zip"
+    suffix = "exe" if platform == "windows" else "AppImage"
+    return f"T3-Code-{version}-x64.{suffix}"
+
+
+def _workflow(platform, build, filename):
+    header = DISPATCH_WORKFLOW.split("jobs:\n", 1)[0].replace("Windows installer", platform)
+    return (
+        header
+        + """jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_VERSION: ${{ inputs.installer_version }}
+      L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
+"""
+        + CHECKOUT
+        + build
+        + f"""      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: {ARTIFACT_NAMES[platform]}
+          path: ${{{{ runner.temp }}}}/{filename}
+          if-no-files-found: error
+"""
+    )
+
+
+WORKFLOWS = {
+    "windows": DISPATCH_WORKFLOW,
+    "web": _workflow("web", WEB, "web-bundle.zip"),
+    "linux": _workflow("linux", LINUX, "T3-Code-${{ env.BUILD_VERSION }}-x64.AppImage"),
+}

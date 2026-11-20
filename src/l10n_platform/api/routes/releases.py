@@ -116,7 +116,7 @@ def publish_release(
     release = versioning.require(db, project_id, version)
     if windows_download.website_only(release):
         if body.source_sha not in (None, release.source_sha):
-            raise DomainError("SOURCE_CONFLICT", 409, "Windows 下载发行的上游来源已锁定")
+            raise DomainError("SOURCE_CONFLICT", 409, "网页下载发行的上游来源已锁定")
         windows_download.publish(
             db,
             release,

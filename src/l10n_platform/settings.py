@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     artifact_root: Path = Path("state/artifacts")
     artifact_min_free_bytes: int = Field(default=0, ge=0)
     deploy_root: Path = Path("state/deploy")
+    web_autodeploy_project_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     public_base_url: str | None = None
     channel_ttl_seconds: int = Field(default=86400, ge=300, le=2592000)
     release_retention_count: int = Field(default=5, ge=0, le=1000)

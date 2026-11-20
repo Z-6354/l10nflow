@@ -15,8 +15,20 @@ BRANCH = re.compile(r"l10nflow/candidate/[0-9a-f-]{36}")
 
 
 class GithubWindowsActions:
-    def __init__(self, client, owner, name, repo_id, workflow_id, token, *, dispatch=None):
+    def __init__(
+        self,
+        client,
+        owner,
+        name,
+        repo_id,
+        workflow_id,
+        token,
+        *,
+        dispatch=None,
+        artifact_name=ARTIFACT_NAME,
+    ):
         self.client, self.token = client, token
+        self.artifact_name = artifact_name
         self.repo_id, self.workflow_id, self.dispatch = repo_id, workflow_id, dispatch
         repo = f"{owner}/{name}"
         if repository_name(f"https://github.com/{repo}") != repo.casefold() or any(
@@ -122,7 +134,7 @@ class GithubWindowsActions:
         artifact = artifacts[0]
         artifact_id, size, digest = (artifact.get(k) for k in ("id", "size_in_bytes", "digest"))
         if (
-            artifact.get("name") != ARTIFACT_NAME
+            artifact.get("name") != self.artifact_name
             or artifact.get("expired") is not False
             or type(artifact_id) is not int
             or artifact_id <= 0

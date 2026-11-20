@@ -55,6 +55,10 @@ def verify_installer_archive(archive, destination, receipt, version, *, guard=la
     if not match or any(int(v) > 65535 for v in match.groups()):
         raise DomainError("BUILD_INVALID", 409, "Windows 安装包版本无效")
     expected = f"T3-Code-{version}-x64.exe"
+    return verify_single_file_archive(archive, destination, receipt, expected, guard=guard)
+
+
+def verify_single_file_archive(archive, destination, receipt, expected, *, guard):
     if not 0 < archive.stat().st_size == receipt["archive_size"] <= ARTIFACT_LIMIT:
         raise DomainError("ARTIFACT_MISMATCH", 409, "Actions 归档大小不一致")
     archive_hash = hashlib.sha256()

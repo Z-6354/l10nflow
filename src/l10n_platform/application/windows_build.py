@@ -5,9 +5,11 @@ from uuid import uuid4
 
 from l10n_platform.adapters.github.actions import GithubWindowsActions
 from l10n_platform.adapters.github.build_repository import (
+    PREVIOUS_DISPATCH_BLOBS,
     check_build_repository,
     register_dispatch_workflow,
 )
+from l10n_platform.adapters.github.trusted_hosted_workflow import ARTIFACT_NAMES, WORKFLOWS
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.application.candidate_commit import write_candidate
@@ -26,10 +28,20 @@ class WindowsBuildRepository:
 
 
 class WindowsBuild:
-    def __init__(self, client, settings, target, collection, *, source_factory=GitHttpsSource):
+    def __init__(
+        self,
+        client,
+        settings,
+        target,
+        collection,
+        *,
+        source_factory=GitHttpsSource,
+        platform="windows",
+    ):
         self.client, self.settings, self.target = client, settings, target
         self.collection, self.source_factory = collection, source_factory
         self.public_scope = None
+        self.platform = platform
 
     def _authorize(self, source_repository_ids, guard, *, submitting, dispatch=False):
         guard()
@@ -70,6 +82,8 @@ class WindowsBuild:
             allow_dispatch=dispatch,
             allow_public=allow_public,
             require_public=target.public,
+            workflow=WORKFLOWS[self.platform],
+            previous_blobs=PREVIOUS_DISPATCH_BLOBS if self.platform == "windows" else (),
         )
         guard()
         return repo, token, preflight
@@ -77,7 +91,9 @@ class WindowsBuild:
     def prepare_dispatch(self, source_ids, guard):
         repo, token, preflight = self._authorize(source_ids, guard, submitting=True, dispatch=True)
         if not preflight["dispatch_registered"]:
-            register_dispatch_workflow(self.client, repo, token, preflight, guard=guard)
+            register_dispatch_workflow(
+                self.client, repo, token, preflight, guard=guard, workflow=WORKFLOWS[self.platform]
+            )
             return None  # Read back the reviewed template and workflow ID on a fresh tick.
         if not preflight.get("workflow_id"):
             return None
@@ -203,6 +219,11 @@ class WindowsBuild:
             pinned,
             token,
             dispatch={**plan, "version": submitted["installer_version"]} if plan else None,
+            **(
+                {"artifact_name": ARTIFACT_NAMES[self.platform]}
+                if self.platform != "windows"
+                else {}
+            ),
         )
         return self.collection.collect(
             actions,

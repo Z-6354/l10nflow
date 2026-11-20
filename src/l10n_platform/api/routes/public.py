@@ -6,6 +6,7 @@ from l10n_platform.api.pagination import apply_release_cursor, release_page
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release.service import ReleaseService
+from l10n_platform.release.windows_download import download_record
 from l10n_platform.storage.models import Artifact, Project, Release, RepositoryBinding
 
 router = APIRouter(prefix="/api/public/v1", tags=["public"])
@@ -29,11 +30,11 @@ def release_data(db, release, project):
         # The published set is authoritative; generated feeds are derived later.
         query = query.where(or_(Artifact.id.in_(locked), Artifact.kind == "update_feed"))
     artifacts = list(db.scalars(query))
-    windows = (release.release_lock or {}).get("windows_download") or {}
+    download = download_record(release) or {}
 
     def filename(artifact):
-        if artifact.id == windows.get("artifact_id"):
-            return windows["name"]
+        if artifact.id == download.get("artifact_id"):
+            return download["name"]
         return f"{artifact.kind}-{artifact.sha256[:12]}"
 
     return {

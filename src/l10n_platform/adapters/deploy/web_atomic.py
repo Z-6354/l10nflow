@@ -3,7 +3,7 @@ import os
 import shutil
 import uuid
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from l10n_platform.domain.errors import DomainError
@@ -75,14 +75,22 @@ class WebAtomicDeployer:
         current = target / "current"
         return os.readlink(current) if current.is_symlink() else None
 
-    def deploy(self, project_id: str, artifact, source, entry: str = "index.html"):
+    def deploy(
+        self,
+        project_id: str,
+        artifact,
+        source,
+        entry: str = "index.html",
+        *,
+        switch_authority=nullcontext,
+    ):
         if not _safe_name(entry):
             raise DomainError("CONFIG_INVALID", 422, "部署入口路径无效")
         target = (self.root / project_id).resolve()
         target.mkdir(parents=True, exist_ok=True, mode=0o700)
         versions = target / "versions"
         versions.mkdir(exist_ok=True, mode=0o700)
-        version = versions / artifact.sha256[:16]
+        version = versions / artifact.sha256
         if not version.exists():
             temporary = versions / f".{artifact.sha256[:16]}.{uuid.uuid4().hex}.tmp"
             temporary.mkdir()
@@ -91,11 +99,17 @@ class WebAtomicDeployer:
                 page = temporary / entry
                 if not page.is_file() or page.stat().st_size == 0:
                     raise DomainError("DEPLOY_INVALID", 409, "构建包缺少部署入口")
-                os.replace(temporary, version)
+                try:
+                    os.rename(temporary, version)
+                except OSError:
+                    # A parallel deploy of the same verified digest may have won the rename.
+                    if not version.is_dir():
+                        raise
+                    shutil.rmtree(temporary)
             except BaseException:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise
-        with project_lock(target):
+        with project_lock(target), switch_authority():
             current = target / "current"
             previous = os.readlink(current) if current.is_symlink() else None
             link = target / f".current.{uuid.uuid4().hex}"

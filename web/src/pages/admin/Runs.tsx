@@ -30,6 +30,9 @@ const stepLabels: Record<string, string> = {
   COMMIT: "生成汉化提交",
   ANDROID_BUILD: "Android APK 构建",
   WINDOWS_LOCAL_BUILD: "本地 Windows 构建",
+  WEB_BUILD: "Web 构建与制品回收",
+  LINUX_BUILD: "Linux AppImage 构建与制品回收",
+  WEB_DEPLOY: "Web 原子部署",
   WINDOWS_BUILD: "Windows 打包与制品回收",
   PUBLISH: "发布到客户项目页",
 };
@@ -52,6 +55,9 @@ const codes: Record<string, string> = {
     "GitHub 构建仓未提供 Rulesets 访问权限。请检查仓库套餐和 GitHub App 的管理权限。",
   KAGGLE_BUILD_PENDING: "正在等待 Kaggle 构建。",
   KAGGLE_UNAVAILABLE: "Kaggle 请求失败，系统将查询原任务。",
+  WEB_BUILD_PENDING: "Web 构建尚未完成，系统会自动重试回收。",
+  LINUX_BUILD_PENDING: "Linux 构建尚未完成，系统会自动重试回收。",
+  WEB_APPROVAL_PENDING: "请在发行管理批准 Web 制品后部署。",
   WINDOWS_BUILD_PENDING: "Windows 构建尚未完成，系统会自动重试回收。",
   BUILD_INVALID: "Windows 构建失败或制品未通过核验。",
 };
