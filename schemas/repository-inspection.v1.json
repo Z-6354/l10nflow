@@ -20,6 +20,18 @@
       ],
       "title": "Latest Tag"
     },
+    "github_release_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Github Release Id"
+    },
     "source_sha": {
       "title": "Source Sha",
       "type": "string"

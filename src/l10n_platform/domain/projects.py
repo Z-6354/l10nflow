@@ -68,6 +68,7 @@ class RepositoryInspection(Contract):
     repository: str
     default_branch: str
     latest_tag: str | None
+    github_release_id: int | None = None
     source_sha: str
     adapter_id: Literal["t3code", "generic"]
     catalogs: list[str]

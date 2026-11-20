@@ -15,9 +15,10 @@ from l10n_platform.storage.models import Operation, Project, ResourcePool
 PREFIX = "/api/admin/v1"
 
 
+@pytest.mark.parametrize("tagged", [False, True])
 @pytest.mark.parametrize("public", [False, True])
 def test_onboard_runs_controller_scheduler_and_catalog_publication(
-    app, admin, m1, m2, monkeypatch, public
+    app, admin, m1, m2, monkeypatch, public, tagged
 ):
     git = m1["git"]
     path = m1["source"] / "locales/en.json"
@@ -26,7 +27,11 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
     git("add", ".")
     git("commit", "-m", "Add locale")
     head = git("rev-parse", "HEAD")
-    # No release means discovery follows the verified default branch commit.
+    if tagged:
+        git("tag", "v2.0.0")
+    latest_sha = head
+    latest_id = 201
+    discovery_reads = []
     fake = m1["fake"]
     original = fake.handle
     base = "/repos/example/catalog"
@@ -38,9 +43,20 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
                 json={"full_name": "example/catalog", "private": False, "default_branch": "main"},
             )
         if request.url.path == base + "/releases/latest":
+            discovery_reads.append(request.url.path)
+            if tagged:
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": latest_id,
+                        "tag_name": f"v{latest_id - 199}.0.0",
+                        "draft": False,
+                        "prerelease": False,
+                    },
+                )
             return httpx.Response(404, json={})
         if request.url.path.startswith(base + "/commits/"):
-            return httpx.Response(200, json={"sha": head})
+            return httpx.Response(200, json={"sha": latest_sha})
         if request.url.path == base + f"/git/trees/{head}":
             return httpx.Response(
                 200,
@@ -94,6 +110,15 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
             **options,
         )
 
+    # The branch or latest release advances before the controller imports history.
+    path.write_text('{"actions": {"other": "Other"}}')
+    git("add", ".")
+    git("commit", "-m", "Advance upstream during onboarding")
+    latest_sha = git("rev-parse", "HEAD")
+    latest_id = 202
+    if tagged:
+        git("tag", "v3.0.0")
+
     source_factory = partial(GitHttpsSource, runner=local_git)
     app.state.project_service.source_factory = source_factory
     assert app.state.project_service.step(data["operation_id"])
@@ -111,14 +136,18 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
     )
     runs.artifact_store = app.state.artifact_store
     scheduler = Scheduler(sessions, settings, GithubReleaseDiscoverer(sessions, service), runs=runs)
-    assert scheduler.tick() == 1
+    assert scheduler.tick(now=1000) == 1
+    assert len(discovery_reads) == 1
     assert runs.tick() == 1
     (run,) = admin.get(f"{PREFIX}/projects/{pid}/runs").json()["data"]
     assert run["state"] == "SUCCEEDED", run
     receipt = next(step["result"] for step in run["steps"] if step["name"] == "COMMIT")
-    assert git(
+    assert receipt["source_head"] == head != latest_sha
+    assert git("--git-dir", str(m1["target"]), "rev-parse", f"{receipt['candidate_ref']}^") == head
+    catalog = git(
         "--git-dir", str(m1["target"]), "show", f"{receipt['candidate_ref']}:locales/zh-CN.json"
     )
+    assert '"save"' in catalog and '"other"' not in catalog
     page = admin.get(f"/api/public/v1/projects/{slug}")
     if public:
         (release,) = page.json()["data"]["current_releases"]
@@ -130,3 +159,6 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
     else:
         assert page.status_code == 404
         assert run["steps"][-1]["result"]["state"] == "AWAITING_APPROVAL"
+
+    assert scheduler.tick(now=1900) == 1
+    assert len(discovery_reads) == 2

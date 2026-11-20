@@ -12,6 +12,7 @@ from sqlalchemy.orm import aliased
 from l10n_platform.application import source_workspace
 from l10n_platform.application.candidate_commit import write_candidate
 from l10n_platform.application.config_service import effective_config
+from l10n_platform.application.onboarding import pending_initial_release
 from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
@@ -112,6 +113,12 @@ class RunService:
             raise DomainError("CAPABILITY_MISSING", 409, "尚未完成建仓，无法开始本地化")
         if upstream_release is not None and upstream_release.project_id != project_id:
             raise DomainError("SOURCE_CONFLICT", 409, "发行来源不属于此项目")
+        initial = pending_initial_release(db, project)
+        if initial is not None and (
+            upstream_release is None
+            or upstream_release.github_release_id != initial.github_release_id
+        ):
+            raise DomainError("OPERATION_RUNNING", 409, "首轮本地化正在等待探测提交派发")
         head = (
             upstream_release.commit_sha
             if upstream_release is not None

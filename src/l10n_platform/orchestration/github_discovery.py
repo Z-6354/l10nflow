@@ -90,16 +90,17 @@ class GithubReleaseDiscoverer:
         sha = commit.get("sha") if isinstance(commit, dict) else None
         if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise DomainError("SOURCE_INVALID", 409, "默认分支提交无效")
-        # Negative IDs distinguish branch snapshots from GitHub release IDs.
-        identity = -(
-            int(hashlib.sha256(f"{upstream}:{branch}:{sha}".encode()).hexdigest()[:15], 16) + 1
-        )
-        return {
-            "state": "FOUND",
-            "release": {
-                "github_release_id": identity,
-                "repository": upstream,
-                "tag": f"branch:{branch}:{sha}",
-                "commit_sha": sha,
-            },
-        }
+        return {"state": "FOUND", "release": branch_release(upstream, branch, sha)}
+
+
+def branch_release(upstream, branch, sha):
+    # Negative IDs distinguish branch snapshots from GitHub release IDs.
+    identity = -(
+        int(hashlib.sha256(f"{upstream}:{branch}:{sha}".encode()).hexdigest()[:15], 16) + 1
+    )
+    return {
+        "github_release_id": identity,
+        "repository": upstream,
+        "tag": f"branch:{branch}:{sha}",
+        "commit_sha": sha,
+    }

@@ -7094,6 +7094,17 @@
             ],
             "title": "Latest Tag"
           },
+          "github_release_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github Release Id"
+          },
           "source_sha": {
             "type": "string",
             "title": "Source Sha"

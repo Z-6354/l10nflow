@@ -7,6 +7,7 @@ from sqlalchemy.orm import aliased
 
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.application.config_service import effective_config
+from l10n_platform.application.onboarding import pending_initial_release
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import (
     Project,
@@ -94,7 +95,16 @@ class Scheduler:
 
     def execute(self, project_id, token, now, use_wall_clock):
         try:
-            result = self.discoverer.discover(project_id) or {}
+            with self.sessions() as db:
+                project = db.get(Project, project_id)
+                initial_pending = (
+                    project is not None and pending_initial_release(db, project) is not None
+                )
+            result = (
+                {"state": "NO_CHANGE"}
+                if initial_pending
+                else self.discoverer.discover(project_id) or {}
+            )
             state = result.get("state", "NO_CHANGE")
             if state not in ("NO_CHANGE", "FOUND"):
                 state = "FAILED"
@@ -181,12 +191,15 @@ class Scheduler:
         pinned = (
             self.settings.nightly_tag if self.settings.nightly_project_id == project_id else None
         )
+        initial = pending_initial_release(db, project)
         # The nightly tag namespace also identifies rows registered before this filter.
         channel = (
             UpstreamRelease.tag == pinned
             if pinned is not None
             else ~UpstreamRelease.tag.contains("-nightly.")
         )
+        if initial is not None:
+            channel = UpstreamRelease.github_release_id == initial.github_release_id
         linked = aliased(UpstreamRelease)
         busy = False
         for platform in dict.fromkeys(project.platforms):

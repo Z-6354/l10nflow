@@ -2248,6 +2248,8 @@ export interface components {
             default_branch: string;
             /** Latest Tag */
             latest_tag: string | null;
+            /** Github Release Id */
+            github_release_id?: number | null;
             /** Source Sha */
             source_sha: string;
             /**

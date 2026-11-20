@@ -13,8 +13,16 @@ from l10n_platform.application.candidate_commit import CATALOGS
 from l10n_platform.application.config_service import append_revision, effective_config
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.projects import RepositoryInspection
+from l10n_platform.orchestration.github_discovery import branch_release
 from l10n_platform.security.auth import audit
-from l10n_platform.storage.models import GithubConnection, Operation, Project, ResourcePool
+from l10n_platform.storage.models import (
+    GithubConnection,
+    Operation,
+    Project,
+    ResourcePool,
+    UpstreamPlatformRun,
+    UpstreamRelease,
+)
 from l10n_platform.translation.generic_catalog import MAX_CATALOG_BYTES, MAX_CATALOGS, target_path
 
 
@@ -46,11 +54,14 @@ def inspect_repository(client, repo):
     ):
         raise DomainError("SOURCE_INVALID", 409, "上游必须是所请求的公开 GitHub 仓库")
     release = read("/releases/latest", optional=True)
-    tag = None
+    tag = release_id = None
     if release is not None:
         tag = release.get("tag_name")
+        release_id = release.get("id")
         if (
-            not isinstance(tag, str)
+            type(release_id) is not int
+            or not 0 < release_id < 2**63
+            or not isinstance(tag, str)
             or not tag
             or len(tag) > 255
             or (release.get("draft") is not False or release.get("prerelease") is not False)
@@ -96,6 +107,7 @@ def inspect_repository(client, repo):
         repository=repo,
         default_branch=branch,
         latest_tag=tag,
+        github_release_id=release_id,
         source_sha=sha,
         adapter_id=adapter,
         catalogs=paths,
@@ -134,6 +146,16 @@ def queue_onboarding(db, actor, inspection, body, service):
     if db.scalar(select(Project.id).where(Project.slug == slug)):
         raise DomainError("PROJECT_CONFLICT", 409, "该上游仓库已自动登记")
     build_platforms = inspection.platforms if body.public and inspection.latest_tag else []
+    initial = (
+        {
+            "github_release_id": inspection.github_release_id,
+            "repository": repo,
+            "tag": inspection.latest_tag,
+            "commit_sha": inspection.source_sha,
+        }
+        if inspection.latest_tag is not None
+        else branch_release(repo, inspection.default_branch, inspection.source_sha)
+    )
     project = Project(
         name=repo,
         slug=slug,
@@ -149,10 +171,12 @@ def queue_onboarding(db, actor, inspection, body, service):
             "locale": body.locale,
             "public_builds": bool(build_platforms),
             "catalogs": inspection.catalogs,
+            "initial_release": initial,
         },
     )
     db.add(project)
     db.flush()
+    db.add(UpstreamRelease(project_id=project.id, discovered_at=int(time.time()), **initial))
     operation = Operation(project_id=project.id, created_at=int(time.time()))
     db.add(operation)
     db.flush()
@@ -178,3 +202,24 @@ def queue_onboarding(db, actor, inspection, body, service):
         {"source_sha": inspection.source_sha, "public": body.public},
     )
     return {"project_id": project.id, "operation_id": operation.id, "state": operation.state}
+
+
+def pending_initial_release(db, project):
+    initial = (project.onboarding or {}).get("initial_release")
+    if initial is None:
+        return None
+    release_id = initial["github_release_id"]
+    dispatched = set(
+        db.scalars(
+            select(UpstreamPlatformRun.platform).where(
+                UpstreamPlatformRun.project_id == project.id,
+                UpstreamPlatformRun.github_release_id == release_id,
+            )
+        )
+    )
+    if set(project.platforms) <= dispatched:
+        return None
+    release = db.get(UpstreamRelease, (project.id, release_id))
+    if release is None or any(getattr(release, field) != value for field, value in initial.items()):
+        raise DomainError("SOURCE_CONFLICT", 409, "自动接入首轮发行与探测记录不一致")
+    return release
