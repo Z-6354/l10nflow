@@ -14,6 +14,7 @@ from l10n_platform.storage.transactions import write_transaction
 router = APIRouter(tags=["downloads"])
 CONTENT_TYPES = {
     "web_bundle": "application/zip",
+    "language_pack_zip": "application/zip",
     "language_pack": "application/json",
     "installer": "application/octet-stream",
 }

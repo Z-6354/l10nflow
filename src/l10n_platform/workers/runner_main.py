@@ -55,6 +55,7 @@ def runner(settings, *, once=False, stop=None):
             extractor=extractor,
             release_source=release_source,
             candidate_delivery=delivery,
+            artifact_store=store,
             scheduled_windows=scheduled_windows,
             hosted_builds={
                 platform: ScheduledWindows(

@@ -55,10 +55,19 @@ class ScheduledWindows:
         )
 
     def tick(self, run_id, *, fence, commit, frozen_digest):
+        def authorize_run(db):
+            current = fence(db)
+            project = db.get(Project, current.project_id)
+            if project.onboarding and (
+                not project.onboarding.get("public_builds") or project.page_visibility != "public"
+            ):
+                raise DomainError("CONFIG_BLOCKED", 409, "项目未授权公开构建")
+            return current
+
         now = int(time.time())
         selected = self.override
         with write_transaction(self.sessions) as db:
-            run = fence(db)
+            run = authorize_run(db)
             spec, project_id, timestamp = run.spec, run.project_id, run.created_at
             destination = spec.get("candidate_destination")
             if destination is None or destination[3] != commit.get("github_repo_id"):
@@ -91,10 +100,10 @@ class ScheduledWindows:
                         raise DomainError("SOURCE_CONFLICT", 409, "本轮 Windows 构建仓安装已变更")
                     selected = locked
         if selected is None:
-            selected = self.provisioner.resolve(project_id, tuple(destination), fence=fence)
+            selected = self.provisioner.resolve(project_id, tuple(destination), fence=authorize_run)
         target = asdict(selected)
         with write_transaction(self.sessions) as db:
-            run = fence(db)
+            run = authorize_run(db)
             self.delivery.authorize_receipt(db, project_id, tuple(destination))
             spec = run.spec
             project = db.get(Project, project_id)
@@ -125,14 +134,14 @@ class ScheduledWindows:
 
         def guard():
             with self.sessions() as db:
-                current = fence(db)
+                current = authorize_run(db)
                 self.delivery.authorize_receipt(db, project_id, tuple(destination))
                 if current.spec.get(self.checkpoint_key) != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                 self._check_deadline(checkpoint)
 
         def authorize(db, job):
-            current = fence(db)
+            current = authorize_run(db)
             self.delivery.authorize_receipt(db, project_id, tuple(destination))
             if (
                 current.spec.get(self.checkpoint_key) != checkpoint
@@ -173,7 +182,7 @@ class ScheduledWindows:
                     candidate_policy=checkpoint.get("candidate_policy"),
                 )
             with write_transaction(self.sessions) as db:
-                current = fence(db)
+                current = authorize_run(db)
                 self.delivery.authorize_receipt(db, project_id, tuple(destination))
                 self._check_deadline(checkpoint)
                 if current.spec[self.checkpoint_key] != checkpoint:
@@ -209,7 +218,7 @@ class ScheduledWindows:
             def authorize_send():
                 nonlocal checkpoint, submitted
                 with write_transaction(self.sessions) as db:
-                    current = fence(db)
+                    current = authorize_run(db)
                     self.delivery.authorize_receipt(db, project_id, tuple(destination))
                     self._check_deadline(checkpoint)
                     if current.spec[self.checkpoint_key] != original:
@@ -221,7 +230,7 @@ class ScheduledWindows:
 
             def rejected():
                 with write_transaction(self.sessions) as db:
-                    current = fence(db)
+                    current = authorize_run(db)
                     self.delivery.authorize_receipt(db, project_id, tuple(destination))
                     if current.spec[self.checkpoint_key] != checkpoint:
                         raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
@@ -247,7 +256,7 @@ class ScheduledWindows:
             # The prior runner is terminal. A new dispatch ID distinguishes the retry
             # even when the commit, workflow and version all remain the same.
             with write_transaction(self.sessions) as db:
-                current = fence(db)
+                current = authorize_run(db)
                 self.delivery.authorize_receipt(db, project_id, tuple(destination))
                 self._check_deadline(checkpoint)
                 if current.spec[self.checkpoint_key] != checkpoint:
@@ -265,7 +274,7 @@ class ScheduledWindows:
             return {"state": "WAITING"}
         if result["state"] == "WAITING" and result.get("workflow_id") is not None:
             with write_transaction(self.sessions) as db:
-                current = fence(db)
+                current = authorize_run(db)
                 self.delivery.authorize_receipt(db, project_id, tuple(destination))
                 self._check_deadline(checkpoint)
                 if (

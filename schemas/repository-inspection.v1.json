@@ -1,0 +1,61 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "repository": {
+      "title": "Repository",
+      "type": "string"
+    },
+    "default_branch": {
+      "title": "Default Branch",
+      "type": "string"
+    },
+    "latest_tag": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Latest Tag"
+    },
+    "source_sha": {
+      "title": "Source Sha",
+      "type": "string"
+    },
+    "adapter_id": {
+      "enum": [
+        "t3code",
+        "generic"
+      ],
+      "title": "Adapter Id",
+      "type": "string"
+    },
+    "catalogs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Catalogs",
+      "type": "array"
+    },
+    "platforms": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Platforms",
+      "type": "array"
+    }
+  },
+  "required": [
+    "repository",
+    "default_branch",
+    "latest_tag",
+    "source_sha",
+    "adapter_id",
+    "catalogs",
+    "platforms"
+  ],
+  "title": "RepositoryInspection",
+  "type": "object"
+}

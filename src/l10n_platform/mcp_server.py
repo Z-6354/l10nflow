@@ -11,7 +11,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from l10n_platform.domain.projects import ProjectInput
+from l10n_platform.domain.projects import OnboardInput, ProjectInput
 from l10n_platform.security.auth import COOKIE_NAME
 
 Limit = Annotated[int, Field(ge=1, le=100)]
@@ -109,6 +109,21 @@ def create_server(admin):
         return await admin.call(
             "POST",
             "/projects",
+            json=project.model_dump(mode="json"),
+            headers={"Idempotency-Key": str(idempotency_key)},
+        )
+
+    @server.tool()
+    async def inspect_repository(repository: str) -> dict[str, Any]:
+        """Inspect a public GitHub repository for supported catalogs and build platforms."""
+        return await admin.call("GET", "/projects/inspect", params={"source": repository})
+
+    @server.tool()
+    async def onboard_repository(project: OnboardInput, idempotency_key: UUID) -> dict[str, Any]:
+        """Queue automatic repository setup and localization. Public delivery defaults to false."""
+        return await admin.call(
+            "POST",
+            "/projects/onboard",
             json=project.model_dump(mode="json"),
             headers={"Idempotency-Key": str(idempotency_key)},
         )

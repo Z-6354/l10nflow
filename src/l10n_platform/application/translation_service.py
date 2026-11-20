@@ -347,7 +347,9 @@ class TranslationService:
             if job:
                 job.state, job.updated_at = state, int(time.time())
 
-    def freeze_candidate_catalogs(self, db, project_id, snapshot_id, source_sha, locale, accepted):
+    def freeze_candidate_catalogs(
+        self, db, project_id, snapshot_id, source_sha, locale, accepted, *, allowed_paths=None
+    ):
         from l10n_platform.application.candidate_commit import CATALOGS
 
         snapshot = self._snapshot(db, project_id, snapshot_id)
@@ -370,7 +372,7 @@ class TranslationService:
         for path, key, unit_id in rows:
             seen_units.add(unit_id)
             translated = texts.get(unit_id)
-            if path not in CATALOGS:
+            if path not in (CATALOGS if allowed_paths is None else allowed_paths):
                 raise DomainError("SOURCE_INVALID", 409, "发行目录不在适配器允许范围内")
             if not isinstance(translated, str) or not translated.strip():
                 raise DomainError("QUALITY_BLOCKED", 409, "发行快照还有未验收的译文")

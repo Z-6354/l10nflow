@@ -29,6 +29,9 @@ class UpstreamReleaseSource:
                 raise DomainError("SOURCE_CONFLICT", 409, "项目与发行来源锁不匹配")
             upstream = f"https://github.com/{release.repository}.git"
             tag = release.tag
+            branch = bool(release_id < 0 and project.onboarding and tag.startswith("branch:"))
+            if branch:
+                tag = tag.removeprefix("branch:").rsplit(":", 1)[0]
             allowed = (
                 T3_REFERENCE_GITLINKS
                 if project.adapter_id == "t3code" and release.repository == "pingdotgg/t3code"
@@ -47,6 +50,8 @@ class UpstreamReleaseSource:
         )
         with TemporaryDirectory(prefix="upstream-release-", dir=workspace) as temporary:
             directory = Path(temporary)
-            source.fetch_release(directory, upstream, tag, sha)
+            source.fetch_release(
+                directory, upstream, tag, sha, **({"branch": True} if branch else {})
+            )
             guard()
             yield directory

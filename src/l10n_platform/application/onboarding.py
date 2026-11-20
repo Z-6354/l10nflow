@@ -1,0 +1,180 @@
+"""Inspect public GitHub sources and queue onboarding through the repository controller."""
+
+import hashlib
+import re
+import time
+from urllib.parse import quote
+
+from sqlalchemy import select
+
+from l10n_platform.adapters.github.repository import repository_name
+from l10n_platform.adapters.sources.git_https import SHA
+from l10n_platform.application.candidate_commit import CATALOGS
+from l10n_platform.application.config_service import append_revision, effective_config
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.domain.projects import RepositoryInspection
+from l10n_platform.security.auth import audit
+from l10n_platform.storage.models import GithubConnection, Operation, Project, ResourcePool
+from l10n_platform.translation.generic_catalog import MAX_CATALOG_BYTES, MAX_CATALOGS, target_path
+
+
+def canonical_repository(value):
+    value = value.strip()
+    repo = repository_name(value if "://" in value else f"https://github.com/{value}")
+    if repo is None or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,99}/[a-z0-9_.-]{1,100}", repo):
+        raise DomainError("SOURCE_INVALID", 422, "请输入 GitHub owner/repo 或 HTTPS 仓库地址")
+    return repo
+
+
+def inspect_repository(client, repo):
+    repo = canonical_repository(repo)
+
+    def read(path, *, optional=False):
+        value = client.json("GET", f"/repos/{repo}{path}", None, missing_ok=optional)
+        if value is not None and not isinstance(value, dict):
+            raise DomainError("SOURCE_INVALID", 409, "GitHub 仓库响应无效")
+        return value
+
+    metadata = read("")
+    branch = metadata.get("default_branch")
+    if (
+        str(metadata.get("full_name", "")).casefold() != repo
+        or metadata.get("private") is not False
+        or not isinstance(branch, str)
+        or not branch
+        or len(branch) > 200
+    ):
+        raise DomainError("SOURCE_INVALID", 409, "上游必须是所请求的公开 GitHub 仓库")
+    release = read("/releases/latest", optional=True)
+    tag = None
+    if release is not None:
+        tag = release.get("tag_name")
+        if (
+            not isinstance(tag, str)
+            or not tag
+            or len(tag) > 255
+            or (release.get("draft") is not False or release.get("prerelease") is not False)
+        ):
+            raise DomainError("SOURCE_INVALID", 409, "上游稳定发行无效")
+    ref = f"refs/tags/{tag}" if tag else f"refs/heads/{branch}"
+    commit = read(f"/commits/{quote(ref, safe='')}")
+    sha = commit.get("sha")
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise DomainError("SOURCE_INVALID", 409, "GitHub 返回了无效提交")
+    tree = read(f"/git/trees/{sha}?recursive=1")
+    entries = tree.get("tree")
+    if tree.get("truncated") is not False or not isinstance(entries, list):
+        raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 文件树不完整")
+    files = {
+        entry["path"]
+        for entry in entries
+        if isinstance(entry, dict)
+        and isinstance(entry.get("path"), str)
+        and entry.get("type") == "blob"
+        and entry.get("mode") == "100644"
+        and type(entry.get("size")) is int
+        and 0 < entry["size"] <= MAX_CATALOG_BYTES
+    }
+    adapter = "t3code" if repo == "pingdotgg/t3code" else "generic"
+    if adapter == "t3code":
+        paths = sorted(files.intersection(CATALOGS))
+        platforms = []
+        if any(path.startswith("apps/web/") for path in paths):
+            platforms.append("web")
+            if any(path.startswith("apps/desktop/") for path in paths):
+                platforms.extend(("windows", "linux"))
+        if any(path.startswith("apps/mobile/") for path in paths):
+            platforms.append("android")
+    else:
+        paths = sorted(path for path in files if target_path(path))
+        platforms = []
+        if len({target_path(path) for path in paths}) != len(paths):
+            raise DomainError("SOURCE_CONFLICT", 409, "多个源文件对应同一目标语言路径")
+    if not paths or len(paths) > MAX_CATALOGS:
+        raise DomainError("SOURCE_CATALOG_UNAVAILABLE", 409, "未检测到可接入的英文语言文件")
+    return RepositoryInspection(
+        repository=repo,
+        default_branch=branch,
+        latest_tag=tag,
+        source_sha=sha,
+        adapter_id=adapter,
+        catalogs=paths,
+        platforms=platforms,
+    )
+
+
+def queue_onboarding(db, actor, inspection, body, service):
+    connections = db.scalars(
+        select(GithubConnection)
+        .where(
+            GithubConnection.enabled.is_(True),
+            GithubConnection.admin_id == actor.id,
+        )
+        .limit(2)
+    ).all()
+    if len(connections) != 1:
+        raise DomainError("CONFIG_BLOCKED", 409, "请配置唯一启用的 GitHub 安装连接")
+    connection = connections[0]
+    global_policy = effective_config(db, None)["schedule"]["content"] or {}
+    pool_id = global_policy.get("localization_pool_id")
+    if pool_id:
+        pool = db.get(ResourcePool, pool_id)
+    else:
+        pools = db.scalars(
+            select(ResourcePool).where(ResourcePool.project_id.is_(None)).limit(2)
+        ).all()
+        pool = pools[0] if len(pools) == 1 else None
+    if pool is None or pool.project_id is not None:
+        raise DomainError("CONFIG_BLOCKED", 409, "请为自动接入配置默认的全局翻译池")
+    repo = inspection.repository
+    url = f"https://github.com/{repo}"
+    name = repo.split("/")[1]
+    fragment = hashlib.sha256(repo.encode()).hexdigest()[:12]
+    slug = f"{re.sub(r'[^a-z0-9]+', '-', name).strip('-')[:40].rstrip('-') or 'repo'}-{fragment}"
+    if db.scalar(select(Project.id).where(Project.slug == slug)):
+        raise DomainError("PROJECT_CONFLICT", 409, "该上游仓库已自动登记")
+    build_platforms = inspection.platforms if body.public and inspection.latest_tag else []
+    project = Project(
+        name=repo,
+        slug=slug,
+        owner=connection.owner,
+        repo_name=f"{slug}-localization",
+        upstream_url=url,
+        adapter_id=inspection.adapter_id,
+        platforms=build_platforms or inspection.platforms[:1] or ["web"],
+        enabled=False,
+        page_visibility="public" if body.public else "private",
+        created_at=int(time.time()),
+        onboarding={
+            "locale": body.locale,
+            "public_builds": bool(build_platforms),
+            "catalogs": inspection.catalogs,
+        },
+    )
+    db.add(project)
+    db.flush()
+    operation = Operation(project_id=project.id, created_at=int(time.time()))
+    db.add(operation)
+    db.flush()
+    append_revision(
+        db,
+        actor.id,
+        project.id,
+        "schedule",
+        {
+            "enabled": True,
+            "localization_pool_id": pool.id,
+            "release_publish_mode": "automatic",
+        },
+        0,
+    )
+    service.enqueue(db, actor, project.id, connection.id)
+    audit(
+        db,
+        actor.id,
+        "PROJECT_AUTO_ONBOARDED",
+        project.id,
+        project.id,
+        {"source_sha": inspection.source_sha, "public": body.public},
+    )
+    return {"project_id": project.id, "operation_id": operation.id, "state": operation.state}

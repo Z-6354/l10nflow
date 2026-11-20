@@ -168,3 +168,98 @@ export function ProjectForm({
     </div>
   );
 }
+
+export function OnboardForm({
+  close,
+  saved,
+}: {
+  close: () => void;
+  saved: (id: string) => Promise<void>;
+}) {
+  const [repository, setRepository] = useState("");
+  const [publish, setPublish] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [key, setKey] = useState(() => crypto.randomUUID());
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ project_id: string }>("/projects/onboard", {
+        method: "POST",
+        body: { repository, locale: "zh-CN", public: publish },
+        idempotencyKey: key,
+      });
+      await saved(result.project_id);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="modal-backdrop">
+      <section
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="onboard-title"
+      >
+        <div className="modal-heading">
+          <h2 id="onboard-title">一键托管仓库</h2>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={close}
+            disabled={busy}
+            aria-label="关闭"
+          >
+            <X size={20} />
+          </button>
+        </div>
+        <form onSubmit={submit}>
+          {error && <Message>{error}</Message>}
+          <div className="form-grid">
+            <label>
+              GitHub 仓库
+              <input
+                autoFocus
+                required
+                maxLength={250}
+                value={repository}
+                placeholder="owner/repo"
+                disabled={busy}
+                onChange={(event) => {
+                  setRepository(event.target.value);
+                  setKey(crypto.randomUUID());
+                }}
+              />
+            </label>
+            <label>
+              目标语言
+              <select aria-label="目标语言" defaultValue="zh-CN">
+                <option value="zh-CN">简体中文</option>
+              </select>
+            </label>
+          </div>
+          <label>
+            <input
+              type="checkbox"
+              checked={publish}
+              disabled={busy}
+              onChange={(event) => {
+                setPublish(event.target.checked);
+                setKey(crypto.randomUUID());
+              }}
+            />
+            授权公开客户页、适用的构建仓及 Actions 制品
+          </label>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? "正在探测…" : "探测并开始托管"}
+          </button>
+        </form>
+      </section>
+    </div>
+  );
+}

@@ -322,6 +322,89 @@
         }
       }
     },
+    "/api/admin/v1/projects/inspect": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Inspect",
+        "operationId": "inspect_api_admin_v1_projects_inspect_get",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_RepositoryInspection_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/projects/onboard": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Onboard",
+        "operationId": "onboard_api_admin_v1_projects_onboard_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnboardInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ProjectAccepted_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/projects/{project_id}": {
       "get": {
         "tags": [
@@ -5093,6 +5176,22 @@
         ],
         "title": "Envelope[ReleaseView]"
       },
+      "Envelope_RepositoryInspection_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RepositoryInspection"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[RepositoryInspection]"
+      },
       "Envelope_ResourcePoolView_": {
         "properties": {
           "data": {
@@ -6168,6 +6267,33 @@
         ],
         "title": "NetworkProfileView"
       },
+      "OnboardInput": {
+        "properties": {
+          "repository": {
+            "type": "string",
+            "maxLength": 250,
+            "minLength": 3,
+            "title": "Repository"
+          },
+          "locale": {
+            "type": "string",
+            "const": "zh-CN",
+            "title": "Locale",
+            "default": "zh-CN"
+          },
+          "public": {
+            "type": "boolean",
+            "title": "Public",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "repository"
+        ],
+        "title": "OnboardInput"
+      },
       "OperationView": {
         "properties": {
           "id": {
@@ -6499,7 +6625,10 @@
           },
           "adapter_id": {
             "type": "string",
-            "const": "t3code",
+            "enum": [
+              "t3code",
+              "generic"
+            ],
             "title": "Adapter Id",
             "default": "t3code"
           },
@@ -6943,6 +7072,67 @@
           "created_at"
         ],
         "title": "ReleaseView"
+      },
+      "RepositoryInspection": {
+        "properties": {
+          "repository": {
+            "type": "string",
+            "title": "Repository"
+          },
+          "default_branch": {
+            "type": "string",
+            "title": "Default Branch"
+          },
+          "latest_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Tag"
+          },
+          "source_sha": {
+            "type": "string",
+            "title": "Source Sha"
+          },
+          "adapter_id": {
+            "type": "string",
+            "enum": [
+              "t3code",
+              "generic"
+            ],
+            "title": "Adapter Id"
+          },
+          "catalogs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Catalogs"
+          },
+          "platforms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Platforms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "repository",
+          "default_branch",
+          "latest_tag",
+          "source_sha",
+          "adapter_id",
+          "catalogs",
+          "platforms"
+        ],
+        "title": "RepositoryInspection"
       },
       "RepositorySetupInput": {
         "properties": {

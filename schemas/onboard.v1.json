@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "repository": {
+      "maxLength": 250,
+      "minLength": 3,
+      "title": "Repository",
+      "type": "string"
+    },
+    "locale": {
+      "const": "zh-CN",
+      "default": "zh-CN",
+      "title": "Locale",
+      "type": "string"
+    },
+    "public": {
+      "default": false,
+      "title": "Public",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "repository"
+  ],
+  "title": "OnboardInput",
+  "type": "object"
+}

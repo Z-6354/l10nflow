@@ -45,6 +45,8 @@ def test_stdio_mcp_uses_live_admin_api(app, admin, m2):
             assert {
                 "start_run",
                 "get_run",
+                "inspect_repository",
+                "onboard_repository",
                 "usage_stats",
                 "kaggle_stats",
                 "list_builds",

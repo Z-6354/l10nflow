@@ -1,7 +1,9 @@
 """Durable localization runs: extract, translate and write back, resumable per step."""
 
+import io
 import threading
 import time
+import zipfile
 from contextlib import contextmanager
 
 from sqlalchemy import func, select
@@ -27,7 +29,7 @@ from l10n_platform.storage.models import (
     TranslationJob,
 )
 from l10n_platform.storage.transactions import write_transaction
-from l10n_platform.translation import selector
+from l10n_platform.translation import generic_catalog, selector
 from l10n_platform.translation.extractor import MissingExtractor
 
 STEPS = ("EXTRACT", "TRANSLATE", "WRITE")
@@ -69,6 +71,7 @@ class RunService:
         hosted_builds=None,
         deploy_service=None,
         preview_build=None,
+        artifact_store=None,
     ):
         self.sessions, self.settings = sessions, settings
         self.extractor = extractor or MissingExtractor()
@@ -78,6 +81,7 @@ class RunService:
         self.hosted_builds = hosted_builds or {}
         self.deploy_service = deploy_service
         self.preview_build = preview_build
+        self.artifact_store = artifact_store
         self.translation_service = translation_service or TranslationService(
             sessions, vault, settings
         )
@@ -131,7 +135,14 @@ class RunService:
         steps = (*STEPS, "COMMIT") if upstream_release is not None else STEPS
         policy = effective_config(db, project_id)["schedule"]["content"] or {}
         execution = policy.get("build_execution", "cloud")
-        if upstream_release is not None:
+        onboarding = project.onboarding or {}
+        if (
+            upstream_release is not None
+            and onboarding
+            and (not onboarding.get("public_builds") or upstream_release.github_release_id < 0)
+        ):
+            steps = (*steps, "PUBLISH_CATALOG")
+        elif upstream_release is not None:
             if "windows" in platforms:
                 steps = (
                     (*steps, "WINDOWS_BUILD", "PUBLISH")
@@ -140,7 +151,9 @@ class RunService:
                 )
             if execution == "cloud" and platform in ("linux", "web"):
                 steps = (*steps, f"{platform.upper()}_BUILD", "PUBLISH")
-                if platform == "web":
+                if platform == "web" and (
+                    not onboarding or self.settings.web_autodeploy_project_id == project_id
+                ):
                     steps = (*steps, "WEB_DEPLOY")
             if "android" in platforms:
                 steps = (*steps, "ANDROID_BUILD")
@@ -151,6 +164,11 @@ class RunService:
             phase="QUEUED",
             spec={
                 "pool_id": pool_id,
+                **(
+                    {"generic_paths": onboarding["catalogs"]}
+                    if project.adapter_id == "generic"
+                    else {}
+                ),
                 "build_execution": execution,
                 "locale": locale,
                 "platforms": platforms,
@@ -315,6 +333,8 @@ class RunService:
                             token,
                             platform=platform if platform in {"web", "linux"} else "windows",
                         )
+                    elif step.name == "PUBLISH_CATALOG":
+                        result = self._publish_catalog(run_id, token)
                     elif step.name == "WEB_DEPLOY":
                         result = self._deploy_web(run_id, token)
                     else:
@@ -357,7 +377,7 @@ class RunService:
                 head,
                 self.settings.workspace_root / project.id / "sources",
                 timeout=self.settings.git_timeout_seconds,
-                paths=self.settings.extractor_source_path_list(),
+                paths=spec.get("generic_paths") or self.settings.extractor_source_path_list(),
             )
 
         if "upstream_release_id" in spec:
@@ -376,11 +396,15 @@ class RunService:
             root = materialize(
                 source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
             )
-        units = self.extractor.extract(
-            root,
-            source_digest,
-            platforms,
-            adapter_revision=self.settings.extractor_revision,
+        units = (
+            generic_catalog.extract(root, spec["generic_paths"])
+            if "generic_paths" in spec
+            else self.extractor.extract(
+                root,
+                source_digest,
+                platforms,
+                adapter_revision=self.settings.extractor_revision,
+            )
         )
         prepared = self.translation_service.prepare(
             project.id,
@@ -437,6 +461,11 @@ class RunService:
                         spec["source_head"],
                         spec["locale"],
                         run.spec.get("accepted_inputs"),
+                        **(
+                            {"allowed_paths": spec["generic_paths"]}
+                            if "generic_paths" in spec
+                            else {}
+                        ),
                     )
                     run.spec = {**run.spec, "frozen_catalogs": frozen}
                 return {
@@ -483,6 +512,7 @@ class RunService:
                 self._fence(db, run_id, token)
 
         head = spec["source_head"]
+        rendered = {} if "PUBLISH_CATALOG" in spec["steps"] else None
         with self.release_source.open(project_id, spec["upstream_release_id"], head, guard) as repo:
             candidate = write_candidate(
                 repo,
@@ -490,6 +520,8 @@ class RunService:
                 frozen,
                 timestamp,
                 guard=guard,
+                generic="generic_paths" in spec,
+                rendered=rendered,
                 strip_workflows="build_execution" in spec
                 or "WINDOWS_BUILD" in spec.get("steps", ()),
             )
@@ -498,7 +530,67 @@ class RunService:
                 if self.candidate_delivery is not None
                 else {}
             )
-        return {**delivery, "candidate_sha": candidate, "source_head": head}
+        return {
+            **delivery,
+            "candidate_sha": candidate,
+            "source_head": head,
+            **({"_rendered_catalogs": rendered} if rendered is not None else {}),
+        }
+
+    def _publish_catalog(self, run_id, token):
+        if self.artifact_store is None or self.candidate_delivery is None:
+            raise DomainError("CAPABILITY_MISSING", 409, "语言包发布服务未配置")
+        commit = self._step_result(run_id, "COMMIT")
+        with write_transaction(self.sessions) as db:
+            run = self._fence(db, run_id, token)
+            self.candidate_delivery.authorize_receipt(
+                db, run.project_id, tuple(run.spec["candidate_destination"])
+            )
+            saved = run.spec.get("catalog_release")
+            if saved is None:
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    for path, content in run.spec["rendered_catalogs"].items():
+                        archive.writestr(path, content)
+                release = versioning.reserve(db, run.project_id)
+                release.source_sha = run.spec["source_head"]
+                artifact = self.artifact_store.put(
+                    db,
+                    run.project_id,
+                    buffer.getvalue(),
+                    "language_pack_zip",
+                    release_id=release.id,
+                    candidate_sha=commit["candidate_sha"],
+                )
+                release.release_lock = {
+                    "delivery_intent": "catalog_website",
+                    "hosted_download": {
+                        "artifact_id": artifact.id,
+                        "sha256": artifact.sha256,
+                        "kind": artifact.kind,
+                        "candidate_sha": artifact.candidate_sha,
+                        "name": "locales-zh-CN.zip",
+                    },
+                }
+                saved = {"version": release.version, "artifact_id": artifact.id}
+                run.spec = {**run.spec, "catalog_release": saved}
+            else:
+                release = versioning.require(db, run.project_id, saved["version"])
+            policy = effective_config(db, run.project_id)["schedule"]["content"] or {}
+            project = db.get(Project, run.project_id)
+            if release.state != "PUBLISHED" and (
+                project.page_visibility != "public"
+                or policy.get("release_publish_mode") == "manual"
+            ):
+                return {**saved, "state": "AWAITING_APPROVAL"}
+            windows_download.publish(
+                db,
+                release,
+                [saved["artifact_id"]],
+                actor="runner",
+                retention_count=self.settings.release_retention_count,
+            )
+            return {**saved, "state": "PUBLISHED"}
 
     def _preview(self, platform, run_id, token):
         if self.preview_build is None:
@@ -692,7 +784,10 @@ class RunService:
                 result = dict(result)
                 destination = result.pop("_delivery_destination", None)
                 self.candidate_delivery.authorize_receipt(db, run.project_id, destination)
-                if {"WINDOWS_BUILD", "WEB_BUILD", "LINUX_BUILD"}.intersection(
+                rendered = result.pop("_rendered_catalogs", None)
+                if rendered is not None:
+                    run.spec = {**run.spec, "rendered_catalogs": rendered}
+                if {"WINDOWS_BUILD", "WEB_BUILD", "LINUX_BUILD", "PUBLISH_CATALOG"}.intersection(
                     run.spec.get("steps", ())
                 ):
                     run.spec = {**run.spec, "candidate_destination": destination}

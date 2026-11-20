@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from l10n_platform.domain.config import CONFIG_TYPES, ConfigInput
+from l10n_platform.domain.projects import OnboardInput, RepositoryInspection
 from l10n_platform.main import create_app
 from l10n_platform.settings import Settings
 
@@ -17,6 +18,10 @@ def main():
     args = parser.parse_args()
     app = create_app(Settings(database_url="sqlite:///state/contract-generation.sqlite"))
     outputs = {ROOT / "openapi/admin-v1.json": app.openapi()}
+    outputs[ROOT / "schemas/onboard.v1.json"] = OnboardInput.model_json_schema()
+    outputs[ROOT / "schemas/repository-inspection.v1.json"] = (
+        RepositoryInspection.model_json_schema()
+    )
     config_schema = ConfigInput.model_json_schema()
     config_schema["$defs"] = config_schema.get("$defs", {}) | {
         model.__name__: model.model_json_schema() for model in CONFIG_TYPES.values()

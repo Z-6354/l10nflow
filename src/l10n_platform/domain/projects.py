@@ -18,7 +18,7 @@ class SetupInput(LoginInput):
 class ProjectInput(Contract):
     name: str = Field(min_length=1, max_length=120)
     slug: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-    adapter_id: Literal["t3code"] = "t3code"
+    adapter_id: Literal["t3code", "generic"] = "t3code"
     upstream_url: str = Field(
         pattern=r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=512
     )
@@ -56,3 +56,19 @@ class ProjectPatch(Contract):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     enabled: bool | None = None
     page_visibility: Literal["private", "public"] | None = None
+
+
+class OnboardInput(Contract):
+    repository: str = Field(min_length=3, max_length=250)
+    locale: Literal["zh-CN"] = "zh-CN"
+    public: bool = False
+
+
+class RepositoryInspection(Contract):
+    repository: str
+    default_branch: str
+    latest_tag: str | None
+    source_sha: str
+    adapter_id: Literal["t3code", "generic"]
+    catalogs: list[str]
+    platforms: list[str]

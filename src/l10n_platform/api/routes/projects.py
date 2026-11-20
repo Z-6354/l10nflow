@@ -1,14 +1,24 @@
 import time
 
 from fastapi import APIRouter, Query, Request, Response
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, text
 
 from l10n_platform.api.dependencies import DB, Actor, Expected
 from l10n_platform.api.responses import result
 from l10n_platform.application.idempotency import remember, replay
+from l10n_platform.application.onboarding import (
+    canonical_repository,
+    inspect_repository,
+    queue_onboarding,
+)
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.network import RepositorySetupInput
-from l10n_platform.domain.projects import ProjectInput, ProjectPatch
+from l10n_platform.domain.projects import (
+    OnboardInput,
+    ProjectInput,
+    ProjectPatch,
+    RepositoryInspection,
+)
 from l10n_platform.domain.views import (
     Envelope,
     OperationView,
@@ -16,7 +26,7 @@ from l10n_platform.domain.views import (
     ProjectOverview,
     ProjectView,
 )
-from l10n_platform.security.auth import audit
+from l10n_platform.security.auth import COOKIE_NAME, audit, identify
 from l10n_platform.storage.models import (
     Operation,
     Project,
@@ -50,6 +60,8 @@ def project_data(row):
 
 @router.post("/projects", status_code=202, response_model=Envelope[ProjectAccepted])
 def create(body: ProjectInput, request: Request, db: DB, actor: Actor):
+    if body.adapter_id != "t3code":
+        raise DomainError("CONFIG_INVALID", 422, "通用语言文件项目请通过自动接入登记")
     key = request.headers.get("Idempotency-Key")
     scope = f"{actor.id}:projects"
     payload = body.model_dump()
@@ -154,6 +166,44 @@ def overview(
         ],
         next_cursor=page[-1].id if len(projects) > limit else None,
     )
+
+
+@router.get("/projects/inspect", response_model=Envelope[RepositoryInspection])
+def inspect(source: str, request: Request, db: DB, actor: Actor):
+    github = request.app.state.github
+    repository = canonical_repository(source)
+    snapshot = github.network_snapshot(db)
+    db.commit()
+    return result(request, inspect_repository(github.client(snapshot), repository))
+
+
+@router.post("/projects/onboard", status_code=202, response_model=Envelope[ProjectAccepted])
+def onboard(body: OnboardInput, request: Request, db: DB, actor: Actor):
+    repository = canonical_repository(body.repository)
+    key = request.headers.get("Idempotency-Key")
+    scope = f"{actor.id}:onboard"
+    payload = {**body.model_dump(), "repository": repository}
+    cached = replay(db, scope, key, payload)
+    if cached:
+        return result(request, cached)
+    github = request.app.state.github
+    snapshot = github.network_snapshot(db)
+    db.commit()
+    inspection = inspect_repository(github.client(snapshot), repository)
+    db.execute(text("BEGIN IMMEDIATE"))
+    current = identify(
+        db, request.cookies.get(COOKIE_NAME), request.headers.get("X-CSRF-Token"), True
+    )
+    if current != actor:
+        raise DomainError("UNAUTHENTICATED", 401, "管理员会话已变化")
+    if github.network_snapshot(db) != snapshot:
+        raise DomainError("SOURCE_CONFLICT", 409, "探测期间 GitHub 网络策略已变化，请重试")
+    cached = replay(db, scope, key, payload)
+    if cached:
+        return result(request, cached)
+    data = queue_onboarding(db, actor, inspection, body, request.app.state.project_service)
+    remember(db, scope, key, payload, data, 202)
+    return result(request, data)
 
 
 @router.get("/projects/{project_id}", response_model=Envelope[ProjectView])

@@ -37,7 +37,7 @@ def session_factory(engine):
     return sessionmaker(engine, expire_on_commit=False)
 
 
-SCHEMA_VERSION = "0020_cloud_build_repositories"
+SCHEMA_VERSION = "0021_project_onboarding"
 
 
 def check_schema(engine):

@@ -68,6 +68,7 @@ class Project(Base):
     source_visibility: Mapped[str] = mapped_column(default="private")
     artifact_visibility: Mapped[str] = mapped_column(default="private")
     page_visibility: Mapped[str] = mapped_column(default="private")
+    onboarding: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     windows_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     linux_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     web_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)

@@ -1,3 +1,4 @@
+import hashlib
 from urllib.parse import quote
 
 from l10n_platform.adapters.github.repository import repository_name
@@ -20,6 +21,7 @@ class GithubReleaseDiscoverer:
             if upstream is None:
                 raise DomainError("SOURCE_INVALID", 409, "缺少有效的 GitHub 上游仓库")
             snapshot = self.github.network_snapshot(db, project_id)
+            onboarding = bool(project.onboarding)
         network = self.github.client(snapshot).network
         pinned = self.nightly_tag if project_id == self.nightly_project_id else None
         selector = f"tags/{quote(pinned, safe='')}" if pinned else "latest"
@@ -27,6 +29,8 @@ class GithubReleaseDiscoverer:
             "GET", f"https://api.github.com/repos/{upstream}/releases/{selector}"
         )
         if response.status_code == 404 and pinned is None:
+            if onboarding:
+                return self._default_branch(network, upstream)
             return {"state": "NO_CHANGE"}
         if response.status_code != 200:
             raise DomainError("GITHUB_DISCOVERY_FAILED", 503, "GitHub 发行查询失败", retryable=True)
@@ -60,6 +64,42 @@ class GithubReleaseDiscoverer:
                 "github_release_id": identity,
                 "repository": upstream,
                 "tag": tag,
+                "commit_sha": sha,
+            },
+        }
+
+    def _default_branch(self, network, upstream):
+        base = f"https://api.github.com/repos/{upstream}"
+        response = network.request("GET", base)
+        if response.status_code != 200:
+            raise DomainError(
+                "GITHUB_DISCOVERY_FAILED", 503, "GitHub 默认分支查询失败", retryable=True
+            )
+        metadata = response.json()
+        branch = metadata.get("default_branch") if isinstance(metadata, dict) else None
+        if not isinstance(branch, str) or not branch or len(branch) > 200:
+            raise DomainError("SOURCE_INVALID", 409, "默认分支无效")
+        response = network.request(
+            "GET", f"{base}/commits/{quote(f'refs/heads/{branch}', safe='')}"
+        )
+        if response.status_code != 200:
+            raise DomainError(
+                "GITHUB_DISCOVERY_FAILED", 503, "默认分支提交查询失败", retryable=True
+            )
+        commit = response.json()
+        sha = commit.get("sha") if isinstance(commit, dict) else None
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
+            raise DomainError("SOURCE_INVALID", 409, "默认分支提交无效")
+        # Negative IDs distinguish branch snapshots from GitHub release IDs.
+        identity = -(
+            int(hashlib.sha256(f"{upstream}:{branch}:{sha}".encode()).hexdigest()[:15], 16) + 1
+        )
+        return {
+            "state": "FOUND",
+            "release": {
+                "github_release_id": identity,
+                "repository": upstream,
+                "tag": f"branch:{branch}:{sha}",
                 "commit_sha": sha,
             },
         }

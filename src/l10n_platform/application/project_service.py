@@ -317,6 +317,10 @@ class ProjectService:
             operation = db.get(Operation, operation_id)
             operation.state, operation.phase, operation.code = "SUCCEEDED", "HISTORY_VERIFIED", ""
             job.lease_expires_at = 0
+            project = db.get(Project, project_id)
+            if project.onboarding:
+                project.enabled = True
+                project.row_version += 1
             audit(
                 db,
                 "controller",

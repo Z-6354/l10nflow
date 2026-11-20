@@ -130,11 +130,11 @@ class GitHttpsSource:
                     raise
         raise last or DomainError("NETWORK_UNAVAILABLE", 503, "无可用 Git 出口", retryable=True)
 
-    def fetch_release(self, directory, upstream_url, tag, expected_sha):
+    def fetch_release(self, directory, upstream_url, tag, expected_sha, *, branch=False):
         """Fetch one tag into a fresh directory and reject a moved or non-commit tag."""
         if not REPOSITORY.fullmatch(upstream_url) or not SHA.fullmatch(expected_sha):
             raise DomainError("SOURCE_INVALID", 409, "发行来源锁无效")
-        ref = f"refs/tags/{tag}"
+        ref = f"refs/heads/{tag}" if branch else f"refs/tags/{tag}"
         self.parse_refs(f"{expected_sha} {ref}")
         try:
             self.run(["check-ref-format", ref], cwd=directory)
@@ -143,7 +143,10 @@ class GitHttpsSource:
                 raise DomainError("SOURCE_INVALID", 409, "Git 发行标签无效") from None
             raise
         self.run(["init", "--bare"], cwd=directory)
-        self.run(["fetch", "--no-tags", "--", upstream_url, ref], cwd=directory)
+        self.run(
+            ["fetch", "--no-tags", "--", upstream_url, expected_sha if branch else ref],
+            cwd=directory,
+        )
         actual = self.run(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd=directory).strip()
         if actual != expected_sha:
             raise DomainError("SOURCE_CONFLICT", 409, "拉取的发行标签与锁定提交不一致")

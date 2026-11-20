@@ -9,6 +9,7 @@ from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH
 from l10n_platform.adapters.sources.git_https import SHA, command_runner
 from l10n_platform.application.source_workspace import _environment
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.translation import generic_catalog
 
 CATALOGS = {
     f"{directory}/en.json": f"{directory}/zh.json"
@@ -55,8 +56,18 @@ def write_candidate(
     windows_version=None,
     strip_workflows=False,
     windows_compatibility=False,
+    generic=False,
+    rendered=None,
 ):
-    if not SHA.fullmatch(head) or not catalogs or not catalogs.keys() <= CATALOGS.keys():
+    targets = (
+        {path: generic_catalog.target_path(path) for path in catalogs} if generic else CATALOGS
+    )
+    if (
+        not SHA.fullmatch(head)
+        or not catalogs
+        or not catalogs.keys() <= targets.keys()
+        or (generic and (None in targets.values() or len(set(targets.values())) != len(targets)))
+    ):
         raise DomainError("SOURCE_INVALID", 409, "汉化候选的 Git 提交或目录无效")
     env = {
         **_environment(),
@@ -102,6 +113,35 @@ def write_candidate(
         env["GIT_INDEX_FILE"] = str(Path(temp) / "index")
         git("read-tree", head)
         for source_path, translations in sorted(catalogs.items()):
+            if generic:
+                destination = targets[source_path]
+                entry = git("ls-tree", head, "--", source_path)
+                if not entry.startswith("100644 blob ") or not entry.endswith(f"\t{source_path}"):
+                    raise DomainError("SOURCE_INVALID", 409, "源语言文件必须是普通文件")
+                if (
+                    int(git("cat-file", "-s", f"{head}:{source_path}"))
+                    > generic_catalog.MAX_CATALOG_BYTES
+                ):
+                    raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "语言文件超过大小限制")
+                for parent in Path(destination).parents:
+                    if str(parent) == ".":
+                        break
+                    existing = git("ls-tree", head, "--", str(parent))
+                    if existing and not existing.startswith("040000 tree "):
+                        raise DomainError("SOURCE_CONFLICT", 409, "目标语言目录被文件占用")
+                existing = git("ls-tree", head, "--", destination)
+                if existing and not existing.startswith("100644 blob "):
+                    raise DomainError("SOURCE_CONFLICT", 409, "目标语言路径不是普通文件")
+                content = generic_catalog.render(
+                    source_path, run_git("show", f"{head}:{source_path}"), translations
+                )
+                payload = Path(temp) / "catalog"
+                payload.write_text(content, encoding="utf-8")
+                blob = git("hash-object", "-w", "--no-filters", str(payload))
+                git("update-index", "--add", "--cacheinfo", f"100644,{blob},{destination}")
+                if rendered is not None:
+                    rendered[destination] = content
+                continue
             source = catalog_at(source_path)
             target_path = CATALOGS[source_path]
             target = catalog_at(target_path, optional=True)
@@ -125,6 +165,8 @@ def write_candidate(
                 raise DomainError("SOURCE_INVALID", 409, "译文目录编码无效") from None
             blob = git("hash-object", "-w", "--no-filters", str(payload))
             git("update-index", "--add", "--cacheinfo", f"100644,{blob},{target_path}")
+            if rendered is not None:
+                rendered[target_path] = payload.read_text(encoding="utf-8")
         if strip_workflows or windows_version is not None:
             to_remove = []
             for entry in git("ls-tree", "-rz", head).split("\0"):

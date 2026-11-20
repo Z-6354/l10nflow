@@ -27,7 +27,7 @@ import type { components } from "./api/generated";
 import type { Identity, Project, SetupStatus } from "./api/client";
 import { Message } from "./components/Message";
 import { Auth } from "./pages/admin/Setup";
-import { ProjectForm } from "./pages/admin/Projects";
+import { OnboardForm, ProjectForm } from "./pages/admin/Projects";
 import { ProjectDetail } from "./pages/admin/ProjectDetail";
 import { ConfigEditor } from "./pages/admin/Configs";
 import { Network } from "./pages/admin/Network";
@@ -70,6 +70,7 @@ function App() {
     Record<string, components["schemas"]["ProjectOverview"]>
   >({});
   const [creating, setCreating] = useState(false);
+  const [onboarding, setOnboarding] = useState(false);
   const [refreshError, setRefreshError] = useState("");
 
   function signedIn(value: Identity | null) {
@@ -335,6 +336,9 @@ function App() {
                   <h1>项目工作区</h1>
                   <p>管理本地化项目，为每一次发行保留来源。</p>
                 </div>
+                <button className="primary" onClick={() => setOnboarding(true)}>
+                  一键托管仓库
+                </button>
                 <button className="primary" onClick={() => setCreating(true)}>
                   <Plus size={17} />
                   新建项目
@@ -459,6 +463,16 @@ function App() {
           )}
         </div>
       </main>
+      {onboarding && (
+        <OnboardForm
+          close={() => setOnboarding(false)}
+          saved={async (id) => {
+            setOnboarding(false);
+            await loadProjects();
+            selectProject(await api<Project>(`/projects/${id}`));
+          }}
+        />
+      )}
       {creating && (
         <ProjectForm
           close={() => setCreating(false)}

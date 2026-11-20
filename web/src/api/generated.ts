@@ -142,6 +142,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/projects/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect */
+        get: operations["inspect_api_admin_v1_projects_inspect_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/projects/onboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Onboard */
+        post: operations["onboard_api_admin_v1_projects_onboard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/projects/{project_id}": {
         parameters: {
             query?: never;
@@ -1568,6 +1602,11 @@ export interface components {
             data: components["schemas"]["ReleaseView"];
             meta: components["schemas"]["Meta"];
         };
+        /** Envelope[RepositoryInspection] */
+        Envelope_RepositoryInspection_: {
+            data: components["schemas"]["RepositoryInspection"];
+            meta: components["schemas"]["Meta"];
+        };
         /** Envelope[ResourcePoolView] */
         Envelope_ResourcePoolView_: {
             data: components["schemas"]["ResourcePoolView"];
@@ -1927,6 +1966,22 @@ export interface components {
             /** Last Probe At */
             last_probe_at: number | null;
         };
+        /** OnboardInput */
+        OnboardInput: {
+            /** Repository */
+            repository: string;
+            /**
+             * Locale
+             * @default zh-CN
+             * @constant
+             */
+            locale: "zh-CN";
+            /**
+             * Public
+             * @default false
+             */
+            public: boolean;
+        };
         /** OperationView */
         OperationView: {
             /** Id */
@@ -2045,9 +2100,9 @@ export interface components {
             /**
              * Adapter Id
              * @default t3code
-             * @constant
+             * @enum {string}
              */
-            adapter_id: "t3code";
+            adapter_id: "t3code" | "generic";
             /** Upstream Url */
             upstream_url: string;
             /** Owner */
@@ -2184,6 +2239,26 @@ export interface components {
              * @default false
              */
             website_download_only: boolean;
+        };
+        /** RepositoryInspection */
+        RepositoryInspection: {
+            /** Repository */
+            repository: string;
+            /** Default Branch */
+            default_branch: string;
+            /** Latest Tag */
+            latest_tag: string | null;
+            /** Source Sha */
+            source_sha: string;
+            /**
+             * Adapter Id
+             * @enum {string}
+             */
+            adapter_id: "t3code" | "generic";
+            /** Catalogs */
+            catalogs: string[];
+            /** Platforms */
+            platforms: string[];
         };
         /** RepositorySetupInput */
         RepositorySetupInput: {
@@ -2666,6 +2741,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_ProjectOverview__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inspect_api_admin_v1_projects_inspect_get: {
+        parameters: {
+            query: {
+                source: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_RepositoryInspection_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    onboard_api_admin_v1_projects_onboard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OnboardInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_ProjectAccepted_"];
                 };
             };
             /** @description Validation Error */

@@ -24,6 +24,7 @@ def website_only(release):
         "windows_website",
         "web_website",
         "linux_website",
+        "catalog_website",
     } or bool(download_record(release))
 
 
