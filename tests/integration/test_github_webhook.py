@@ -7,6 +7,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from l10n_platform.domain.errors import DomainError
 from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
 from l10n_platform.orchestration.scheduler import Scheduler
 from l10n_platform.storage.models import Project, ProjectSchedule, UpstreamRelease
@@ -120,3 +121,54 @@ def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
     with app.state.sessions() as db:
         assert db.get(ProjectSchedule, project_id).state == "NO_CHANGE"
         assert db.get(UpstreamRelease, (project_id, 43)).commit_sha == sha[0]
+
+
+@pytest.mark.parametrize("case", ["valid", "wrong_tag", "stable", "draft", "missing", "unscoped"])
+def test_pinned_nightly_discovery(app, project, case):
+    project_id = project["project_id"]
+    tag = "v0.1.11-nightly.20261119.4954"
+    paths = []
+
+    def request(method, url):
+        paths.append(url)
+        if "/commits/" in url:
+            return httpx.Response(200, json={"sha": "a" * 40})
+        if case == "missing":
+            return httpx.Response(404)
+        return httpx.Response(
+            200,
+            json={
+                "tag_name": "v0.1.11"
+                if case == "unscoped"
+                else tag + ".other"
+                if case == "wrong_tag"
+                else tag,
+                "draft": case == "draft",
+                "prerelease": case not in {"stable", "unscoped"},
+                "id": 50,
+            },
+        )
+
+    github = SimpleNamespace(
+        network_snapshot=lambda db, identity: {},
+        client=lambda snapshot: SimpleNamespace(network=SimpleNamespace(request=request)),
+    )
+    discoverer = GithubReleaseDiscoverer(
+        app.state.sessions,
+        github,
+        nightly_project_id="another-project" if case == "unscoped" else project_id,
+        nightly_tag=tag,
+    )
+    if case in {"valid", "unscoped"}:
+        result = discoverer.discover(project_id)
+        expected_tag = "v0.1.11" if case == "unscoped" else tag
+        assert result["release"]["tag"] == expected_tag
+        assert paths[1].endswith(f"/commits/refs%2Ftags%2F{expected_tag}")
+    else:
+        with pytest.raises(DomainError) as error:
+            discoverer.discover(project_id)
+        assert error.value.code == (
+            "GITHUB_DISCOVERY_FAILED" if case == "missing" else "SOURCE_INVALID"
+        )
+        assert len(paths) == 1
+    assert paths[0].endswith("/releases/latest" if case == "unscoped" else f"/releases/tags/{tag}")
