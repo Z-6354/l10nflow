@@ -3,20 +3,26 @@ import io
 import os
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from sqlalchemy import select
 
 from l10n_platform.application.build_service import FixtureRunner
+from l10n_platform.application.run_service import LeaseLost
 from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
     Artifact,
+    AuditEvent,
     BuildJob,
     Deployment,
     DownloadEvent,
+    Run,
     UsageEvent,
+    new_id,
 )
 from l10n_platform.storage.transactions import write_transaction
 
@@ -438,6 +444,92 @@ def test_concurrent_deployments_cannot_roll_back_a_later_success(app, m3):
         assert failed.previous_ref == old_current and failed.current_ref == old_current
         succeeded = [row for row in rows if row.state == "DEPLOYED"][-1]
         assert succeeded.previous_ref == old_current
+
+
+@pytest.mark.parametrize("pause_at", ["before_switch", "before_success", "before_failure"])
+def test_late_deployment_attempt_cannot_overwrite_takeover(app, m3, monkeypatch, pause_at):
+    project_id = m3["project_id"]
+    release_id, version = make_release(app, project_id)
+    run_id, now = new_id(), int(time.time())
+    with write_transaction(app.state.sessions) as db:
+        db.add(
+            Run(
+                id=run_id,
+                project_id=project_id,
+                state="RUNNING",
+                lease_token=1,
+                lease_expires_at=now + 3600,
+                created_at=now,
+                updated_at=now,
+                spec={},
+            )
+        )
+        artifact_id = app.state.artifact_store.put(
+            db,
+            project_id,
+            bundle("scheduled"),
+            "web_bundle",
+            release_id=release_id,
+        ).id
+
+    service = app.state.deploy_service
+    original = service.deployer.deploy
+    paused, proceed = Event(), Event()
+
+    def pause_first(*args, **kwargs):
+        if paused.is_set():
+            return original(*args, **kwargs)
+        if pause_at == "before_success":
+            result = original(*args, **kwargs)
+        paused.set()
+        assert proceed.wait(timeout=10)
+        if pause_at == "before_failure":
+            raise RuntimeError("late I/O failure")
+        if pause_at == "before_success":
+            return result
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service.deployer, "deploy", pause_first)
+
+    def deploy(token):
+        # Keep authorization valid for the late success case so it independently
+        # exercises the attempt ownership check in the finalization transaction.
+        def authorize(db):
+            effective = (
+                2 if token == 1 and pause_at == "before_success" and proceed.is_set() else token
+            )
+            app.state.runs._fence(db, run_id, effective)
+
+        return service.deploy(
+            project_id, version, artifact_id, authorize=authorize, operation_id=run_id
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        late = pool.submit(deploy, 1)
+        try:
+            assert paused.wait(timeout=10)
+            with write_transaction(app.state.sessions) as db:
+                db.get(Run, run_id).lease_token = 2
+            winner = deploy(2)
+            assert winner.state == "DEPLOYED"
+        finally:
+            proceed.set()
+        with pytest.raises(DomainError if pause_at == "before_success" else LeaseLost) as error:
+            late.result(timeout=10)
+        if pause_at == "before_success":
+            assert error.value.code == "SOURCE_CONFLICT"
+
+    with app.state.sessions() as db:
+        (stored,) = db.scalars(select(Deployment)).all()
+        assert (stored.id, stored.state, stored.receipt, stored.receipt_digest) == (
+            winner.id,
+            "DEPLOYED",
+            winner.receipt,
+            winner.receipt_digest,
+        )
+        (event,) = db.scalars(select(AuditEvent).where(AuditEvent.target == stored.id)).all()
+        assert event.event == "WEB_DEPLOYED"
+    assert service.deployer.current_ref(project_id) == winner.current_ref
 
 
 def test_malformed_runner_result_fails_cleanly(app, m3):

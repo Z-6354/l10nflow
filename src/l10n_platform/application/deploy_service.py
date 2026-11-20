@@ -1,6 +1,7 @@
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -8,6 +9,7 @@ from l10n_platform.adapters.deploy.web_atomic import WebAtomicDeployer
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
+from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import Artifact, Deployment
 from l10n_platform.storage.transactions import write_transaction
 
@@ -126,6 +128,13 @@ class DeployService:
                 if existing is not None
                 else self._pending(db, project_id, release_id, artifact, entry, operation_id)
             )
+            attempt = None
+            if operation_id is not None:
+                attempt = uuid4().hex
+                pending = db.get(Deployment, pending_id)
+                pending.state = "DEPLOYING"
+                pending.receipt = {**pending.receipt, "status": "DEPLOYING", "attempt": attempt}
+                pending.receipt_digest = digest(pending.receipt)
             snapshot = SimpleNamespace(
                 id=artifact.id,
                 sha256=artifact.sha256,
@@ -133,11 +142,37 @@ class DeployService:
                 kind=artifact.kind,
             )
 
+        def owned_attempt(db):
+            if authorize is not None:
+                authorize(db)
+            row = db.get(Deployment, pending_id)
+            if row is None or row.state != "DEPLOYING" or row.receipt.get("attempt") != attempt:
+                raise DomainError("SOURCE_CONFLICT", 409, "部署尝试已失去所有权")
+            return row
+
         @contextmanager
         def switch_authority():
             with write_transaction(self.sessions) as db:
-                authorize(db)
+                owned_attempt(db)
                 yield
+
+        def finish(state, result=None):
+            with write_transaction(self.sessions) as db:
+                row = owned_attempt(db)
+                if result is None:
+                    current = self.deployer.current_ref(project_id)
+                    result = {"previous": current, "current": current}
+                row = self._finish(db, row, state, result, entry)
+                if operation_id is not None:
+                    audit(
+                        db,
+                        "runner",
+                        "WEB_DEPLOYED" if state == "DEPLOYED" else "WEB_DEPLOY_FAILED",
+                        row.id,
+                        project_id,
+                        {"run_id": operation_id, "state": state, "current": row.current_ref},
+                    )
+                return row
 
         try:
             with self.store.open_verified(snapshot) as handle:
@@ -146,32 +181,16 @@ class DeployService:
                     snapshot,
                     handle,
                     entry,
-                    **({"switch_authority": switch_authority} if authorize is not None else {}),
+                    **(
+                        {"switch_authority": switch_authority}
+                        if authorize is not None or attempt is not None
+                        else {}
+                    ),
                 )
         except DomainError as error:
-            state = getattr(error, "deploy_state", None)
-            if state is None:
-                current = self.deployer.current_ref(project_id)
-                state = {"previous": current, "current": current}
-            with write_transaction(self.sessions) as failure_db:
-                self._finish(
-                    failure_db,
-                    failure_db.get(Deployment, pending_id),
-                    "DEPLOY_FAILED",
-                    state,
-                    entry,
-                )
+            finish("DEPLOY_FAILED", getattr(error, "deploy_state", None))
             raise
         except Exception:
-            current = self.deployer.current_ref(project_id)
-            with write_transaction(self.sessions) as failure_db:
-                self._finish(
-                    failure_db,
-                    failure_db.get(Deployment, pending_id),
-                    "DEPLOY_FAILED",
-                    {"previous": current, "current": current},
-                    entry,
-                )
+            finish("DEPLOY_FAILED")
             raise DomainError("DEPLOY_FAILED", 503, "部署执行失败") from None
-        with write_transaction(self.sessions) as db:
-            return self._finish(db, db.get(Deployment, pending_id), "DEPLOYED", result, entry)
+        return finish("DEPLOYED", result)
