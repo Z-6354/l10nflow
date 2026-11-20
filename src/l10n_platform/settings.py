@@ -23,6 +23,12 @@ class Settings(BaseSettings):
     github_app_id: int | None = None
     github_client_id: str | None = None
     github_client_secret: SecretStr | None = None
+    nightly_project_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
+    nightly_tag: str | None = Field(
+        default=None,
+        max_length=255,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*-nightly[.][A-Za-z0-9._-]+$",
+    )
     github_webhook_secret: SecretStr | None = None
     github_private_key_file: Path | None = None
     github_callback_url: str | None = None
@@ -137,6 +143,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_operation_timeouts(self):
+        if (self.nightly_project_id is None) != (self.nightly_tag is None):
+            raise ValueError("Nightly discovery requires a project ID and pinned tag")
         if self.operation_lease_seconds < self.git_timeout_seconds * 2:
             raise ValueError("operation lease must be at least twice the Git command timeout")
         return self

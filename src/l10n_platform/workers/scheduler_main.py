@@ -22,7 +22,12 @@ def scheduler(settings, *, once=False, stop=None):
         service = Scheduler(
             sessions,
             settings,
-            discoverer=GithubReleaseDiscoverer(sessions, github),
+            discoverer=GithubReleaseDiscoverer(
+                sessions,
+                github,
+                nightly_project_id=settings.nightly_project_id,
+                nightly_tag=settings.nightly_tag,
+            ),
             runs=RunService(sessions, vault, settings),
         )
         while not stop.is_set():
