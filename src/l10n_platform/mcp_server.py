@@ -1,6 +1,7 @@
 """Stdio MCP adapter over the authenticated L10nFlow admin API."""
 
 import contextlib
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -11,10 +12,20 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from l10n_platform.domain.projects import ProjectInput
+from l10n_platform.security.auth import COOKIE_NAME
 
 Limit = Annotated[int, Field(ge=1, le=100)]
 Offset = Annotated[int, Field(ge=0)]
 Platform = Literal["web", "windows", "linux", "android"]
+
+
+@dataclass(frozen=True, repr=False)
+class AdminSession:
+    cookie: str
+    csrf: str
+
+    def headers(self):
+        return {"Cookie": f"{COOKIE_NAME}={self.cookie}", "X-CSRF-Token": self.csrf}
 
 
 class AdminClient:
@@ -22,34 +33,46 @@ class AdminClient:
         self.client = client
         self.login = login
         self.password = password
-        self.csrf = None
+        self.session: AdminSession | None = None
         self.login_lock = anyio.Lock()
 
     async def _request(self, method, path, **kwargs):
         try:
             response = await self.client.request(method, f"/api/admin/v1{path}", **kwargs)
             if response.status_code == 204:
-                return {}, 204
+                return {}, response
             payload = response.json()
         except (httpx.HTTPError, ValueError):
             raise RuntimeError("L10nFlow admin API unavailable") from None
         if not isinstance(payload, dict):
             raise RuntimeError("Unexpected L10nFlow admin API response")
-        return payload, response.status_code
+        return payload, response
 
     async def call(self, method, path, **kwargs):
         async with self.login_lock:
-            if self.csrf is None:
-                payload, status = await self._request(
-                    "POST", "/sessions", json={"login": self.login, "password": self.password}
+            if self.session is None:
+                payload, response = await self._request(
+                    "POST",
+                    "/sessions",
+                    headers={"Cookie": ""},
+                    json={"login": self.login, "password": self.password},
                 )
-                if status != 201:
+                if response.status_code != 201:
                     raise RuntimeError("L10nFlow authentication failed")
-                self.csrf = payload["data"]["csrf_token"]
-        headers = {**kwargs.pop("headers", {}), "X-CSRF-Token": self.csrf}
-        payload, status = await self._request(method, path, headers=headers, **kwargs)
+                cookie = response.cookies.get(COOKIE_NAME)
+                csrf = payload.get("data", {}).get("csrf_token")
+                if not cookie or not isinstance(csrf, str) or not csrf:
+                    raise RuntimeError("L10nFlow authentication returned an incomplete session")
+                self.session = AdminSession(cookie, csrf)
+            # Each login creates a new generation, even if the values happen to match.
+            session = self.session
+        headers = {**kwargs.pop("headers", {}), **session.headers()}
+        payload, response = await self._request(method, path, headers=headers, **kwargs)
+        status = response.status_code
         if status == 401:
-            self.csrf = None
+            async with self.login_lock:
+                if self.session is session:
+                    self.session = None
         if not 200 <= status < 300:
             code = payload.get("code")
             safe_code = (
@@ -204,11 +227,11 @@ def run_stdio(settings):
             try:
                 await create_server(admin).run_stdio_async()
             finally:
-                if admin.csrf is not None:
+                if admin.session is not None:
                     with anyio.move_on_after(3, shield=True):
                         with contextlib.suppress(RuntimeError):
                             await admin._request(
-                                "DELETE", "/session", headers={"X-CSRF-Token": admin.csrf}
+                                "DELETE", "/session", headers=admin.session.headers()
                             )
 
     anyio.run(serve)

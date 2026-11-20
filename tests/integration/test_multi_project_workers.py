@@ -3,8 +3,9 @@ from threading import Event
 from types import SimpleNamespace
 
 from l10n_platform.orchestration.scheduler import Scheduler
-from l10n_platform.storage.models import Project, ProjectSchedule, Run
+from l10n_platform.storage.models import LeaseRecord, Project, ProjectSchedule, Run
 from l10n_platform.storage.transactions import write_transaction
+from l10n_platform.translation import executor as executor_module
 from l10n_platform.translation.executor import Executor
 from l10n_platform.workers.runner_main import run_workers
 
@@ -108,3 +109,40 @@ def test_quota_slots_are_shared_and_leave_capacity_for_another_project(app):
     assert reserve(first, "c", "c1") == []
     second._release_quota(a, "a1")
     assert reserve(first, "c", "c1")
+
+
+def test_in_flight_quota_slots_survive_original_expiry(app, monkeypatch):
+    clock = [100]
+    monkeypatch.setattr(executor_module, "time", SimpleNamespace(time=lambda: clock[0]))
+    worker = Executor(app.state.sessions, None)
+    competitor = Executor(app.state.sessions, None)
+    renewed = {owner: Event() for owner in ("a1", "a2")}
+    original = worker._renew_quota
+
+    def observe(keys, owner, ttl):
+        active = original(keys, owner, ttl)
+        if active:
+            renewed[owner].set()
+        return active
+
+    monkeypatch.setattr(worker, "_renew_quota", observe)
+    with write_transaction(app.state.sessions) as db:
+        slots = [
+            worker._reserve_quota(db, "shared", project, owner, 30)
+            for project, owner in (("a", "a1"), ("a", "a2"))
+        ]
+        for key in (*slots[0], *slots[1]):
+            db.get(LeaseRecord, key).expires_at = 103
+    with worker._hold_quota(slots[0], "a1", 3), worker._hold_quota(slots[1], "a2", 3):
+        clock[0] = 102
+        assert all(event.wait(5) for event in renewed.values())
+        with app.state.sessions() as db:
+            assert all(db.get(LeaseRecord, key).expires_at == 105 for keys in slots for key in keys)
+        clock[0] = 103
+        with write_transaction(app.state.sessions) as db:
+            assert competitor._reserve_quota(db, "shared", "a", "a3", 30) == []
+            assert competitor._reserve_quota(db, "shared", "b", "b1", 30)
+            assert competitor._reserve_quota(db, "shared", "b", "b2", 30)
+            assert competitor._reserve_quota(db, "shared", "c", "c1", 30) == []
+    with write_transaction(app.state.sessions) as db:
+        assert competitor._reserve_quota(db, "shared", "c", "c1", 30)

@@ -1,10 +1,13 @@
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
+from threading import Event, Thread
 from uuid import uuid4
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from l10n_platform.adapters.transports.base import TransportError, build_transport
 from l10n_platform.domain.errors import DomainError
@@ -16,6 +19,8 @@ from l10n_platform.translation import health, memory, selector, usage
 from l10n_platform.translation.batcher import batches, to_items
 from l10n_platform.translation.prompts import user_prompt
 from l10n_platform.translation.validator import validate
+
+logger = logging.getLogger(__name__)
 
 
 class ResourceExhausted(Exception):
@@ -146,6 +151,41 @@ class Executor:
                 if slot is not None and slot.owner == owner:
                     db.delete(slot)
 
+    def _renew_quota(self, keys, owner, ttl):
+        with write_transaction(self.sessions) as db:
+            now = int(time.time())
+            slots = [db.get(LeaseRecord, key) for key in keys]
+            if any(slot is None or slot.owner != owner or slot.expires_at <= now for slot in slots):
+                return False
+            for slot in slots:
+                slot.expires_at = now + ttl
+            return True
+
+    @contextmanager
+    def _hold_quota(self, keys, owner, ttl):
+        stop = Event()
+        interval = max(1, ttl // 3)
+
+        def renew():
+            delay = interval
+            while not stop.wait(delay):
+                try:
+                    if not self._renew_quota(keys, owner, ttl):
+                        logger.warning("Model quota lease expired while request was in flight")
+                        return
+                    delay = interval
+                except OperationalError:
+                    delay = 1
+
+        heartbeat = Thread(target=renew, daemon=True)
+        heartbeat.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            heartbeat.join()
+            self._release_quota(keys, owner)
+
     def _call_batch(self, ctx, batch, snapshot_for_provider, guard=None):
         items = to_items(batch)
         prompt = user_prompt([item.model_dump() for item in items], ctx.glossary_entries)
@@ -190,7 +230,7 @@ class Executor:
                 event_id = usage.begin_usage(
                     db, project_id=ctx.project_id, job_id=ctx.job_id, candidate=candidate
                 )
-            try:
+            with self._hold_quota(slots, owner, candidate.provider.timeout_seconds + 60):
                 try:
                     payload, usage_info, external_id = transport.translate(secret, prompt)
                 except TransportError as error:
@@ -221,8 +261,6 @@ class Executor:
                     health.clear(db, candidate.health_keys)
                 accepted, rejected = validate(items, payload)
                 return accepted, rejected, candidate
-            finally:
-                self._release_quota(slots, owner)
         raise ResourceExhausted(last_retry or (30 if saturated else None))
 
     def _heads(self, ctx, unit_ids):

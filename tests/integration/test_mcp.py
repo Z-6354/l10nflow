@@ -6,10 +6,14 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
+import pytest
 import uvicorn
 from conftest import PASSWORD
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+
+from l10n_platform.mcp_server import AdminClient
 
 
 def test_stdio_mcp_uses_live_admin_api(app, admin, m2):
@@ -85,3 +89,57 @@ def test_stdio_mcp_uses_live_admin_api(app, admin, m2):
         server.should_exit = True
         thread.join(5)
         listener.close()
+
+
+def test_late_401_keeps_new_session_and_paired_headers():
+    async def verify():
+        old_sent = asyncio.Event()
+        allow_late_response = asyncio.Event()
+        logins = 0
+
+        async def route(request):
+            nonlocal logins
+            if request.url.path.endswith("/sessions"):
+                logins += 1
+                assert not request.headers["Cookie"]
+                return httpx.Response(
+                    201,
+                    json={"data": {"csrf_token": f"csrf-{logins}"}},
+                    headers={"Set-Cookie": f"l10nflow_session=cookie-{logins}; Path=/"},
+                )
+            if request.url.path.endswith("/late"):
+                assert request.headers["Cookie"] == "l10nflow_session=cookie-1"
+                assert request.headers["X-CSRF-Token"] == "csrf-1"
+                old_sent.set()
+                await allow_late_response.wait()
+                return httpx.Response(
+                    401,
+                    json={"code": "UNAUTHENTICATED"},
+                    headers={"Set-Cookie": "l10nflow_session=; Max-Age=0; Path=/"},
+                )
+            if request.url.path.endswith("/early"):
+                assert request.headers["Cookie"] == "l10nflow_session=cookie-1"
+                assert request.headers["X-CSRF-Token"] == "csrf-1"
+                return httpx.Response(401, json={"code": "UNAUTHENTICATED"})
+            assert request.headers["Cookie"] == "l10nflow_session=cookie-2"
+            assert request.headers["X-CSRF-Token"] == "csrf-2"
+            return httpx.Response(200, json={"data": "ok"})
+
+        async with httpx.AsyncClient(
+            base_url="https://fixture.test", transport=httpx.MockTransport(route)
+        ) as client:
+            admin = AdminClient(client, "admin", "fixture-password")
+            late = asyncio.create_task(admin.call("GET", "/late"))
+            await old_sent.wait()
+            try:
+                with pytest.raises(RuntimeError, match="HTTP 401"):
+                    await admin.call("GET", "/early")
+                assert (await admin.call("POST", "/new"))["data"] == "ok"
+            finally:
+                allow_late_response.set()
+                with pytest.raises(RuntimeError, match="HTTP 401"):
+                    await late
+            assert (await admin.call("POST", "/new"))["data"] == "ok"
+            assert logins == 2
+
+    asyncio.run(asyncio.wait_for(verify(), timeout=10))
