@@ -83,3 +83,18 @@ class EffectiveItem(BaseModel):
     revision: int
     revision_id: str | None
     digest: str | None
+
+
+class PlatformProgress(BaseModel):
+    id: str
+    platform: str | None
+    state: str
+    phase: str
+
+
+class ProjectOverview(BaseModel):
+    project_id: str
+    name: str
+    runs: list[PlatformProgress]
+    known_tokens: int
+    unknown_calls: int

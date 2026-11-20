@@ -33,4 +33,5 @@ class RunView(Contract):
     attempts: int
     created_at: int
     updated_at: int
+    diagnostic: dict | None = None
     steps: list[RunStepView] = Field(default_factory=list)

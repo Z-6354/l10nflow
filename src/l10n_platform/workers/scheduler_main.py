@@ -7,6 +7,7 @@ from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
 from l10n_platform.orchestration.scheduler import Scheduler
 from l10n_platform.security.secrets import SecretVault
 from l10n_platform.storage.db import check_schema, make_engine, session_factory
+from l10n_platform.workers.runner_main import run_workers
 
 logger = logging.getLogger("l10nflow.scheduler")
 
@@ -30,16 +31,10 @@ def scheduler(settings, *, once=False, stop=None):
             ),
             runs=RunService(sessions, vault, settings),
         )
-        while not stop.is_set():
-            try:
-                claimed = service.tick()
-                if once:
-                    print(f"Processed {claimed} discovery tick(s)")
-                    return claimed
-            except Exception as exc:
-                logger.error("Scheduler iteration failed class=%s", type(exc).__name__)
-                if once:
-                    raise RuntimeError("Scheduler failed; inspect database health") from None
-            stop.wait(3)
+        if once:
+            claimed = service.tick()
+            print(f"Processed {claimed} discovery tick(s)")
+            return claimed
+        run_workers(service, settings.discovery_concurrency, stop, logger=logger)
     finally:
         engine.dispose()

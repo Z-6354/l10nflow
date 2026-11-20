@@ -32,6 +32,7 @@ def main():
     parser = argparse.ArgumentParser(prog="l10nflow")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Apply reviewed database migrations")
+    commands.add_parser("mcp", help="Run the authenticated MCP stdio server")
     commands.add_parser("doctor", help="Check schema and local toolchain")
     commands.add_parser(
         "init-secrets", help="Create an independent 0600 master key; never overwrite"
@@ -71,6 +72,11 @@ def main():
     args = parser.parse_args()
     settings = Settings()
     configure_logging(settings)
+    if args.command == "mcp":
+        from l10n_platform.mcp_server import run_stdio
+
+        run_stdio(settings)
+        return
     if args.command == "init-secrets":
         SecretVault.initialize(settings.master_key_file)
         print(f"Independent master key created: {settings.master_key_file}")

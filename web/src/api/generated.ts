@@ -125,6 +125,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/projects/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Overview */
+        get: operations["overview_api_admin_v1_projects_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/projects/{project_id}": {
         parameters: {
             query?: never;
@@ -1659,6 +1676,12 @@ export interface components {
             data: components["schemas"]["NetworkProfileView"][];
             meta: components["schemas"]["Meta"];
         };
+        /** Envelope[list[ProjectOverview]] */
+        Envelope_list_ProjectOverview__: {
+            /** Data */
+            data: components["schemas"]["ProjectOverview"][];
+            meta: components["schemas"]["Meta"];
+        };
         /** Envelope[list[ProjectView]] */
         Envelope_list_ProjectView__: {
             /** Data */
@@ -1927,6 +1950,17 @@ export interface components {
             next_retry_at?: number | null;
             repository?: components["schemas"]["RepositoryView"] | null;
         };
+        /** PlatformProgress */
+        PlatformProgress: {
+            /** Id */
+            id: string;
+            /** Platform */
+            platform: string | null;
+            /** State */
+            state: string;
+            /** Phase */
+            phase: string;
+        };
         /** PlatformReleaseInput */
         PlatformReleaseInput: {
             /** Release Version */
@@ -2022,6 +2056,19 @@ export interface components {
             repo_name?: string | null;
             /** Platforms */
             platforms?: ("web" | "windows" | "android" | "linux")[];
+        };
+        /** ProjectOverview */
+        ProjectOverview: {
+            /** Project Id */
+            project_id: string;
+            /** Name */
+            name: string;
+            /** Runs */
+            runs: components["schemas"]["PlatformProgress"][];
+            /** Known Tokens */
+            known_tokens: number;
+            /** Unknown Calls */
+            unknown_calls: number;
         };
         /** ProjectPatch */
         ProjectPatch: {
@@ -2258,6 +2305,10 @@ export interface components {
             created_at: number;
             /** Updated At */
             updated_at: number;
+            /** Diagnostic */
+            diagnostic?: {
+                [key: string]: unknown;
+            } | null;
             /** Steps */
             steps?: components["schemas"]["RunStepView"][];
         };
@@ -2583,6 +2634,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_ProjectAccepted_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    overview_api_admin_v1_projects_overview_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_ProjectOverview__"];
                 };
             };
             /** @description Validation Error */

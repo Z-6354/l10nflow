@@ -13,6 +13,7 @@ dependencies = [
   "httpx[socks]>=0.28,<0.29",
   "cryptography>=46,<47",
   "pyjwt>=2.10,<3",
+  "mcp==1.23.3",
 ]
 
 [dependency-groups]
@@ -24,6 +25,10 @@ build-backend = "hatchling.build"
 
 [project.scripts]
 l10nflow = "l10n_platform.cli:main"
+
+[[tool.uv.index]]
+url = "https://mirrors.cloud.tencent.com/pypi/simple/"
+default = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/l10n_platform"]

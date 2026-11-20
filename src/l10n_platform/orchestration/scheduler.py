@@ -1,4 +1,5 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from sqlalchemy import delete, select
@@ -37,9 +38,33 @@ class Scheduler:
     def tick(self, now=None):
         use_wall_clock = now is None
         now = int(time.time() if use_wall_clock else now)
+        claimed = self.claim(
+            self.settings.discovery_concurrency, now, use_wall_clock=use_wall_clock
+        )
+        if claimed:
+            with ThreadPoolExecutor(max_workers=len(claimed)) as pool:
+                futures = [pool.submit(self.execute, *claim) for claim in claimed]
+                for future in futures:
+                    future.result()
+        return len(claimed)
+
+    def claim(self, maximum, now=None, *, use_wall_clock=True):
+        now = int(time.time()) if now is None else now
         claimed = []
         with write_transaction(self.sessions) as db:
-            for project in db.scalars(select(Project).where(Project.enabled.is_(True))):
+            projects = db.scalars(
+                select(Project)
+                .outerjoin(ProjectSchedule)
+                .where(
+                    Project.enabled.is_(True),
+                    (
+                        ProjectSchedule.project_id.is_(None)
+                        | (ProjectSchedule.next_discovery_at <= now)
+                    ),
+                )
+                .order_by(ProjectSchedule.next_discovery_at, Project.id)
+            )
+            for project in projects:
                 content = effective_config(db, project.id)["schedule"]["content"] or {}
                 config = {**DEFAULTS, **content}
                 if not config["enabled"]:
@@ -63,67 +88,68 @@ class Scheduler:
                 row.lease_token = (row.lease_token or 0) + 1
                 row.next_discovery_at = now + config["discover_interval_seconds"]
                 claimed.append((project.id, row.lease_token))
-        for project_id, token in claimed:
-            try:
-                result = self.discoverer.discover(project_id) or {}
-                state = result.get("state", "NO_CHANGE")
-                if state not in ("NO_CHANGE", "FOUND"):
-                    state = "FAILED"
-                reason = None
-            except DomainError as error:
-                state = "CONFIG_BLOCKED" if error.code in BLOCKING else "WAITING"
-                reason = error.code
-            except Exception:
-                state, reason = "FAILED", "INTERNAL_ERROR"
-            with write_transaction(self.sessions) as db:
-                row = db.get(ProjectSchedule, project_id)
-                if row is None or row.lease_token != token:
-                    continue  # A later claim owns the schedule; drop this late result.
-                completed_at = int(time.time()) if use_wall_clock else now
-                if state == "FOUND" and result.get("release") is not None:
-                    release = result["release"]
-                    known = db.get(UpstreamRelease, (project_id, release["github_release_id"]))
-                    if known is not None:
-                        if any(getattr(known, key) != value for key, value in release.items()):
-                            state, reason = "CONFIG_BLOCKED", "SOURCE_CONFLICT"
-                        else:
-                            state = "NO_CHANGE"
+                if len(claimed) >= maximum:
+                    break
+        return [(pid, token, now, use_wall_clock) for pid, token in claimed]
+
+    def execute(self, project_id, token, now, use_wall_clock):
+        try:
+            result = self.discoverer.discover(project_id) or {}
+            state = result.get("state", "NO_CHANGE")
+            if state not in ("NO_CHANGE", "FOUND"):
+                state = "FAILED"
+            reason = None
+        except DomainError as error:
+            state = "CONFIG_BLOCKED" if error.code in BLOCKING else "WAITING"
+            reason = error.code
+        except Exception:
+            state, reason = "FAILED", "INTERNAL_ERROR"
+        with write_transaction(self.sessions) as db:
+            row = db.get(ProjectSchedule, project_id)
+            if row is None or row.lease_token != token:
+                return  # A later claim owns the schedule; drop this late result.
+            completed_at = int(time.time()) if use_wall_clock else now
+            if state == "FOUND" and result.get("release") is not None:
+                release = result["release"]
+                known = db.get(UpstreamRelease, (project_id, release["github_release_id"]))
+                if known is not None:
+                    if any(getattr(known, key) != value for key, value in release.items()):
+                        state, reason = "CONFIG_BLOCKED", "SOURCE_CONFLICT"
                     else:
-                        prior_shas = set(
-                            db.scalars(
-                                select(UpstreamRelease.commit_sha).where(
-                                    UpstreamRelease.project_id == project_id,
-                                    UpstreamRelease.repository == release["repository"],
-                                    UpstreamRelease.tag == release["tag"],
-                                )
+                        state = "NO_CHANGE"
+                else:
+                    prior_shas = set(
+                        db.scalars(
+                            select(UpstreamRelease.commit_sha).where(
+                                UpstreamRelease.project_id == project_id,
+                                UpstreamRelease.repository == release["repository"],
+                                UpstreamRelease.tag == release["tag"],
                             )
                         )
-                        if prior_shas - {release["commit_sha"]}:
-                            state, reason = "CONFIG_BLOCKED", "SOURCE_CONFLICT"
-                        else:
-                            db.add(
-                                UpstreamRelease(
-                                    project_id=project_id, discovered_at=completed_at, **release
-                                )
+                    )
+                    if prior_shas - {release["commit_sha"]}:
+                        state, reason = "CONFIG_BLOCKED", "SOURCE_CONFLICT"
+                    else:
+                        db.add(
+                            UpstreamRelease(
+                                project_id=project_id, discovered_at=completed_at, **release
                             )
-                            if prior_shas:
-                                state = (
-                                    "NO_CHANGE"  # Same tag/commit recreated with a new GitHub ID.
-                                )
-                if state in {"FOUND", "NO_CHANGE"} and self.runs is not None:
-                    try:
-                        with db.begin_nested():
-                            busy = self._queue_localization(db, project_id)
-                        if busy:
-                            state, reason = "WAITING", "OPERATION_RUNNING"
-                    except DomainError as error:
-                        state = "WAITING" if error.code == "OPERATION_RUNNING" else "CONFIG_BLOCKED"
-                        reason = error.code
-                row.state, row.last_discovery_at, row.reason = state, completed_at, reason
-                if row.wake_pending:
-                    row.next_discovery_at = completed_at + WEBHOOK_INTERVAL_SECONDS
-                    row.wake_pending = False
-        return len(claimed)
+                        )
+                        if prior_shas:
+                            state = "NO_CHANGE"  # Same tag/commit recreated with a new GitHub ID.
+            if state in {"FOUND", "NO_CHANGE"} and self.runs is not None:
+                try:
+                    with db.begin_nested():
+                        busy = self._queue_localization(db, project_id)
+                    if busy:
+                        state, reason = "WAITING", "OPERATION_RUNNING"
+                except DomainError as error:
+                    state = "WAITING" if error.code == "OPERATION_RUNNING" else "CONFIG_BLOCKED"
+                    reason = error.code
+            row.state, row.last_discovery_at, row.reason = state, completed_at, reason
+            if row.wake_pending:
+                row.next_discovery_at = completed_at + WEBHOOK_INTERVAL_SECONDS
+                row.wake_pending = False
 
     def _queue_localization(self, db, project_id):
         project = db.get(Project, project_id)

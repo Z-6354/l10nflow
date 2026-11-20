@@ -23,6 +23,7 @@ import {
   onSessionExpired,
   setIdentity,
 } from "./api/client";
+import type { components } from "./api/generated";
 import type { Identity, Project, SetupStatus } from "./api/client";
 import { Message } from "./components/Message";
 import { Auth } from "./pages/admin/Setup";
@@ -65,6 +66,9 @@ function App() {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [listBusy, setListBusy] = useState(false);
   const projectsRequest = useRef(0);
+  const [overview, setOverview] = useState<
+    Record<string, components["schemas"]["ProjectOverview"]>
+  >({});
   const [creating, setCreating] = useState(false);
   const [refreshError, setRefreshError] = useState("");
 
@@ -128,6 +132,43 @@ function App() {
   useEffect(() => {
     if (identity) void loadProjects();
   }, [identity]);
+
+  useEffect(() => {
+    if (!identity || page !== "projects" || project || projects.length === 0)
+      return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refreshOverview() {
+      try {
+        let cursor = "";
+        const rows: typeof overview = {};
+        do {
+          const response = await apiPage<
+            components["schemas"]["ProjectOverview"][]
+          >(
+            `/projects/overview?limit=50&cursor=${encodeURIComponent(cursor)}`,
+            { signal: controller.signal },
+          );
+          for (const row of response.data) rows[row.project_id] = row;
+          cursor =
+            typeof response.meta.next_cursor === "string"
+              ? response.meta.next_cursor
+              : "";
+        } while (cursor && Object.keys(rows).length < projects.length);
+        if (!controller.signal.aborted) setOverview(rows);
+      } catch (failure) {
+        if (!controller.signal.aborted) setRefreshError(errorText(failure));
+      } finally {
+        if (!controller.signal.aborted)
+          timer = setTimeout(refreshOverview, 10000);
+      }
+    }
+    void refreshOverview();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [identity, page, project, projects.length]);
 
   if (loading)
     return (
@@ -368,6 +409,22 @@ function App() {
                           <small>
                             {p.owner}/{p.repo_name}
                           </small>
+                          {overview[p.id] && (
+                            <small>
+                              {overview[p.id].known_tokens.toLocaleString(
+                                "zh-CN",
+                              )}{" "}
+                              已知 Token · {overview[p.id].unknown_calls} 次未知
+                            </small>
+                          )}
+                          {overview[p.id]?.runs.map((run) => (
+                            <small key={run.id}>
+                              {platformNames[run.platform ?? ""] ??
+                                run.platform ??
+                                "未分平台"}{" "}
+                              · {run.state} / {run.phase}
+                            </small>
+                          ))}
                         </span>
                         <span className="platforms">
                           {p.platforms.map((x) => (

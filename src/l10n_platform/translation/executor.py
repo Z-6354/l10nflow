@@ -1,6 +1,8 @@
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from hashlib import sha256
+from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
 
@@ -8,6 +10,7 @@ from l10n_platform.adapters.transports.base import TransportError, build_transpo
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches
 from l10n_platform.network.client import NetworkClient
+from l10n_platform.storage.models import LeaseRecord
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.translation import health, memory, selector, usage
 from l10n_platform.translation.batcher import batches, to_items
@@ -116,10 +119,38 @@ class Executor:
                     now + cooldown,
                 )
 
+    @staticmethod
+    def _reserve_quota(db, group, project_id, owner, timeout):
+        now = int(time.time())
+        prefix = f"model-slot:{sha256(group.encode()).hexdigest()}:"
+        keys = []
+        for scope, capacity in (("", 4), (f"{project_id}:", 2)):
+            for index in range(capacity):
+                key = f"{prefix}{scope}{index}"
+                slot = db.get(LeaseRecord, key)
+                if slot is None or slot.expires_at <= now:
+                    keys.append(key)
+                    break
+            else:
+                return []
+        for key in keys:
+            db.merge(
+                LeaseRecord(resource_key=key, owner=owner, token=1, expires_at=now + timeout + 60)
+            )
+        return keys
+
+    def _release_quota(self, keys, owner):
+        with write_transaction(self.sessions) as db:
+            for key in keys:
+                slot = db.get(LeaseRecord, key)
+                if slot is not None and slot.owner == owner:
+                    db.delete(slot)
+
     def _call_batch(self, ctx, batch, snapshot_for_provider, guard=None):
         items = to_items(batch)
         prompt = user_prompt([item.model_dump() for item in items], ctx.glossary_entries)
         last_retry = None
+        saturated = False
         for candidate in self._candidates(ctx):
             # Quota isolation covers the shared group, so re-check before every attempt.
             with self.sessions() as db:
@@ -140,43 +171,59 @@ class Executor:
                 candidate.provider.timeout_seconds,
                 max_output=min(ctx.max_output_tokens, candidate.model.max_output_tokens),
             )
+            owner = str(uuid4())
             with write_transaction(self.sessions) as db:
                 if guard is not None:
                     guard(db)
+                if not health.available(db, candidate.health_keys):
+                    continue
+                slots = self._reserve_quota(
+                    db,
+                    candidate.account.quota_group,
+                    ctx.project_id,
+                    owner,
+                    candidate.provider.timeout_seconds,
+                )
+                if not slots:
+                    saturated = True
+                    continue
                 event_id = usage.begin_usage(
                     db, project_id=ctx.project_id, job_id=ctx.job_id, candidate=candidate
                 )
             try:
-                payload, usage_info, external_id = transport.translate(secret, prompt)
-            except TransportError as error:
-                last_retry = error.retry_after
-                self._failure(
-                    ctx,
-                    candidate,
-                    error.kind,
-                    error.retry_after,
-                    event_id=event_id,
-                    reported=error.usage,
-                )
-                continue
-            except DomainError:
-                self._failure(ctx, candidate, "NETWORK", event_id=event_id)
-                continue
-            with write_transaction(self.sessions) as db:
-                usage.record_attempt(
-                    db,
-                    project_id=ctx.project_id,
-                    job_id=ctx.job_id,
-                    candidate=candidate,
-                    state="SUCCEEDED",
-                    usage=usage_info,
-                    external_request_id=external_id,
-                )
-                usage.finish_usage(db, event_id, usage_info)
-                health.clear(db, candidate.health_keys)
-            accepted, rejected = validate(items, payload)
-            return accepted, rejected, candidate
-        raise ResourceExhausted(last_retry)
+                try:
+                    payload, usage_info, external_id = transport.translate(secret, prompt)
+                except TransportError as error:
+                    last_retry = error.retry_after
+                    self._failure(
+                        ctx,
+                        candidate,
+                        error.kind,
+                        error.retry_after,
+                        event_id=event_id,
+                        reported=error.usage,
+                    )
+                    continue
+                except DomainError:
+                    self._failure(ctx, candidate, "NETWORK", event_id=event_id)
+                    continue
+                with write_transaction(self.sessions) as db:
+                    usage.record_attempt(
+                        db,
+                        project_id=ctx.project_id,
+                        job_id=ctx.job_id,
+                        candidate=candidate,
+                        state="SUCCEEDED",
+                        usage=usage_info,
+                        external_request_id=external_id,
+                    )
+                    usage.finish_usage(db, event_id, usage_info)
+                    health.clear(db, candidate.health_keys)
+                accepted, rejected = validate(items, payload)
+                return accepted, rejected, candidate
+            finally:
+                self._release_quota(slots, owner)
+        raise ResourceExhausted(last_retry or (30 if saturated else None))
 
     def _heads(self, ctx, unit_ids):
         with self.sessions() as db:

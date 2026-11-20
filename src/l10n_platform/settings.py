@@ -11,6 +11,12 @@ class Settings(BaseSettings):
         env_prefix="L10NFLOW_", env_file=".env", extra="ignore", hide_input_in_errors=True
     )
 
+    mcp_api_url: str | None = None
+    mcp_login: str | None = None
+    mcp_password: SecretStr | None = None
+    runner_concurrency: int = Field(default=4, ge=1, le=16)
+    runner_project_concurrency: int = Field(default=1, ge=1, le=16)
+    discovery_concurrency: int = Field(default=4, ge=1, le=16)
     database_url: str = "sqlite:///state/platform.sqlite"
     bootstrap_token: SecretStr | None = None
     bootstrap_ttl_seconds: int = Field(default=900, ge=60, le=3600)

@@ -9,7 +9,7 @@ from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.runs import RunInput, RunView
 from l10n_platform.domain.views import Envelope
-from l10n_platform.storage.models import Artifact, Project, Run, RunStep
+from l10n_platform.storage.models import Artifact, AuditEvent, Project, Run, RunStep
 
 router = APIRouter(prefix="/api/admin/v1", tags=["runs"])
 
@@ -76,7 +76,21 @@ def get_run(run_id: str, request: Request, db: DB, actor: Actor):
     run = db.get(Run, run_id)
     if run is None:
         raise DomainError("NOT_FOUND", 404, "运行不存在")
-    return result(request, run_data(db, run))
+    data = run_data(db, run)
+    if run.error_code == "INTERNAL_ERROR":
+        event = db.scalar(
+            select(AuditEvent)
+            .where(
+                AuditEvent.project_id == run.project_id,
+                AuditEvent.target == run.id,
+                AuditEvent.event == "LOCALIZATION_RUN_FAILED",
+            )
+            .order_by(AuditEvent.time.desc(), AuditEvent.id.desc())
+            .limit(1)
+        )
+        if event and event.redacted_json.get("code") == "INTERNAL_ERROR":
+            data["diagnostic"] = event.redacted_json.get("diagnostic")
+    return result(request, data)
 
 
 @router.post("/runs/{run_id}/cancel", response_model=Envelope[RunView])

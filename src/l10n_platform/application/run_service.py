@@ -4,7 +4,8 @@ import threading
 import time
 from contextlib import contextmanager
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 
 from l10n_platform.application import source_workspace
 from l10n_platform.application.candidate_commit import write_candidate
@@ -225,25 +226,38 @@ class RunService:
         now = int(now if now is not None else time.time())
         claimed = []
         with write_transaction(self.sessions) as db:
-            runs = list(
-                db.scalars(
+            other = aliased(Run)
+            in_flight = (
+                select(func.count())
+                .where(
+                    other.project_id == Run.project_id,
+                    other.state == "RUNNING",
+                    other.lease_expires_at > now,
+                )
+                .correlate(Run)
+                .scalar_subquery()
+            )
+            for _ in range(maximum):
+                run = db.scalar(
                     select(Run)
                     .where(
                         Run.state.in_(ACTIVE),
                         Run.next_retry_at <= now,
                         Run.lease_expires_at <= now,
+                        in_flight < self.settings.runner_project_concurrency,
                     )
-                    .order_by(Run.created_at)
-                    .limit(maximum)
+                    .order_by(in_flight, Run.updated_at, Run.created_at, Run.id)
+                    .limit(1)
                 )
-            )
-            for run in runs:
+                if run is None:
+                    break
                 run.state, run.phase = "RUNNING", "CLAIMED"
                 run.lease_token += 1
                 run.lease_expires_at = now + self.settings.run_lease_seconds
                 run.attempts += 1
                 run.updated_at = now
                 claimed.append((run.id, run.lease_token))
+                db.flush()
         return claimed
 
     def tick(self, maximum=4):

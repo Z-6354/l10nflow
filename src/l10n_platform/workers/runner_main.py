@@ -1,5 +1,6 @@
 import logging
 import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from l10n_platform.adapters.kaggle import KaggleRunner
 from l10n_platform.application.build_service import BuildService
@@ -8,7 +9,7 @@ from l10n_platform.application.deploy_service import DeployService
 from l10n_platform.application.github_service import GithubService
 from l10n_platform.application.hosted_collection import HostedCollection
 from l10n_platform.application.preview_build import PreviewBuild
-from l10n_platform.application.run_service import RunService
+from l10n_platform.application.run_service import LeaseLost, RunService
 from l10n_platform.application.scheduled_windows import ScheduledWindows
 from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
@@ -86,17 +87,35 @@ def runner(settings, *, once=False, stop=None):
             ),
             translation_service=TranslationService(sessions, vault, settings),
         )
-        while not stop.is_set():
-            try:
-                processed = service.tick()
-                if once:
-                    print(f"Processed {processed} localization runs")
-                    return processed
-            except Exception as exc:
-                # Exception payloads may contain provider responses; log only the class.
-                logger.error("Runner iteration failed class=%s", type(exc).__name__)
-                if once:
-                    raise RuntimeError("Runner failed; inspect database health") from None
-            stop.wait(3)
+        if once:
+            processed = service.tick()
+            print(f"Processed {processed} localization runs")
+            return processed
+        run_workers(service, settings.runner_concurrency, stop)
     finally:
         engine.dispose()
+
+
+def run_workers(service, concurrency, stop, *, logger=logger):
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        pending = set()
+        while not stop.is_set():
+            capacity = concurrency - len(pending)
+            if capacity:
+                try:
+                    pending.update(
+                        pool.submit(service.execute, *claim) for claim in service.claim(capacity)
+                    )
+                except Exception as error:
+                    logger.error("Worker claim failed class=%s", type(error).__name__)
+            if not pending:
+                stop.wait(3)
+                continue
+            done, pending = wait(pending, timeout=3, return_when=FIRST_COMPLETED)
+            for future in done:
+                try:
+                    future.result()
+                except LeaseLost:
+                    continue
+                except Exception as error:
+                    logger.error("Worker execution failed class=%s", type(error).__name__)

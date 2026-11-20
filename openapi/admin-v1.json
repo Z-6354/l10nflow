@@ -267,6 +267,61 @@
         }
       }
     },
+    "/api/admin/v1/projects/overview": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Overview",
+        "operationId": "overview_api_admin_v1_projects_overview_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_ProjectOverview__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/projects/{project_id}": {
       "get": {
         "tags": [
@@ -5380,6 +5435,26 @@
         ],
         "title": "Envelope[list[NetworkProfileView]]"
       },
+      "Envelope_list_ProjectOverview__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectOverview"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[list[ProjectOverview]]"
+      },
       "Envelope_list_ProjectView__": {
         "properties": {
           "data": {
@@ -6157,6 +6232,41 @@
         ],
         "title": "OperationView"
       },
+      "PlatformProgress": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "phase": {
+            "type": "string",
+            "title": "Phase"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "platform",
+          "state",
+          "phase"
+        ],
+        "title": "PlatformProgress"
+      },
       "PlatformReleaseInput": {
         "properties": {
           "release_version": {
@@ -6445,6 +6555,42 @@
           "owner"
         ],
         "title": "ProjectInput"
+      },
+      "ProjectOverview": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformProgress"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "known_tokens": {
+            "type": "integer",
+            "title": "Known Tokens"
+          },
+          "unknown_calls": {
+            "type": "integer",
+            "title": "Unknown Calls"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "name",
+          "runs",
+          "known_tokens",
+          "unknown_calls"
+        ],
+        "title": "ProjectOverview"
       },
       "ProjectPatch": {
         "properties": {
@@ -7173,6 +7319,18 @@
           "updated_at": {
             "type": "integer",
             "title": "Updated At"
+          },
+          "diagnostic": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diagnostic"
           },
           "steps": {
             "items": {

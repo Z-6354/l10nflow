@@ -1,7 +1,7 @@
 import time
 
 from fastapi import APIRouter, Query, Request, Response
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 
 from l10n_platform.api.dependencies import DB, Actor, Expected
 from l10n_platform.api.responses import result
@@ -9,9 +9,22 @@ from l10n_platform.application.idempotency import remember, replay
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.network import RepositorySetupInput
 from l10n_platform.domain.projects import ProjectInput, ProjectPatch
-from l10n_platform.domain.views import Envelope, OperationView, ProjectAccepted, ProjectView
+from l10n_platform.domain.views import (
+    Envelope,
+    OperationView,
+    ProjectAccepted,
+    ProjectOverview,
+    ProjectView,
+)
 from l10n_platform.security.auth import audit
-from l10n_platform.storage.models import Operation, Project, RepositoryBinding, RepositoryJob
+from l10n_platform.storage.models import (
+    Operation,
+    Project,
+    RepositoryBinding,
+    RepositoryJob,
+    Run,
+    UsageEvent,
+)
 
 router = APIRouter(prefix="/api/admin/v1", tags=["projects"])
 
@@ -72,6 +85,74 @@ def list_projects(
         request,
         [project_data(p) for p in rows[:limit]],
         next_cursor=rows[limit - 1].id if len(rows) > limit else None,
+    )
+
+
+@router.get("/projects/overview", response_model=Envelope[list[ProjectOverview]])
+def overview(
+    request: Request, db: DB, actor: Actor, limit: int = Query(50, ge=1, le=100), cursor: str = ""
+):
+    projects = db.scalars(
+        select(Project).where(Project.id > cursor).order_by(Project.id).limit(limit + 1)
+    ).all()
+    page = projects[:limit]
+    ids = [project.id for project in page]
+    platform = Run.spec["scheduled_platform"].as_string()
+    latest = (
+        select(
+            Run.project_id,
+            Run.id,
+            platform.label("platform"),
+            Run.state,
+            Run.phase,
+            func.row_number()
+            .over(
+                partition_by=(Run.project_id, platform),
+                order_by=(Run.created_at.desc(), Run.id.desc()),
+            )
+            .label("rank"),
+        )
+        .where(Run.project_id.in_(ids))
+        .subquery()
+    )
+    runs = {identity: [] for identity in ids}
+    for row in db.execute(select(latest).where(latest.c.rank == 1).order_by(latest.c.platform)):
+        runs[row.project_id].append(
+            {"id": row.id, "platform": row.platform, "state": row.state, "phase": row.phase}
+        )
+    usage = {
+        pid: (tokens, unknown)
+        for pid, tokens, unknown in db.execute(
+            select(
+                UsageEvent.project_id,
+                func.sum(
+                    case(
+                        (
+                            UsageEvent.usage_status == "REAL",
+                            UsageEvent.input_tokens + UsageEvent.output_tokens,
+                        ),
+                        else_=0,
+                    )
+                ),
+                func.sum(case((UsageEvent.usage_status == "UNKNOWN", 1), else_=0)),
+            )
+            .where(UsageEvent.project_id.in_(ids))
+            .group_by(UsageEvent.project_id)
+        )
+    }
+    return result(
+        request,
+        [
+            {
+                "project_id": p.id,
+                "name": p.name,
+                "runs": runs[p.id],
+                "known_tokens": usage.get(p.id, (0, 0))[0],
+                "unknown_calls": usage.get(p.id, (0, 0))[1],
+            }
+            for p in page
+        ],
+        next_cursor=page[-1].id if len(projects) > limit else None,
     )
 
 
