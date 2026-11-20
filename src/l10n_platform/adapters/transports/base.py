@@ -125,17 +125,21 @@ class ChatTransport:
             payload.get("id"),
         )
 
-    def translate(self, secret, user):
-        response = self.network.request(
-            "POST",
-            self.endpoint(),
-            headers={"Authorization": f"Bearer {secret}"},
-            json=self.body(user),
-            purpose="models",
-            allowed_hosts={self.provider.endpoint.split("/")[2]},
-            maximum_bytes=1048576,
-            timeout=self.timeout,
-        )
+    def translate(self, secret, user, *, quota=None):
+        options = {
+            "headers": {"Authorization": f"Bearer {secret}"},
+            "json": self.body(user),
+            "allowed_hosts": {self.provider.endpoint.split("/")[2]},
+            "maximum_bytes": 1048576,
+            "timeout": self.timeout,
+        }
+        if quota is None:
+            response = self.network.request("POST", self.endpoint(), purpose="models", **options)
+        else:
+            deadline, lease_lost = quota
+            response = self.network.request_model(
+                self.endpoint(), deadline=deadline, lease_lost=lease_lost, **options
+            )
         if not response.is_success:
             try:
                 payload = response_json(response)
@@ -196,9 +200,9 @@ class ResponsesTransport(ChatTransport):
 class DeepSeekTransport(ChatTransport):
     protocol = "deepseek_chat"
 
-    def translate(self, secret, user):
+    def translate(self, secret, user, *, quota=None):
         try:
-            return super().translate(secret, user)
+            return super().translate(secret, user, quota=quota)
         except TransportError as error:
             if error.kind == "REQUEST" and "insufficient balance" in error.message.lower():
                 raise TransportError(

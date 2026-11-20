@@ -1,3 +1,7 @@
+import time
+from contextlib import AsyncExitStack
+
+import anyio
 import httpx
 
 from l10n_platform.domain.errors import DomainError
@@ -11,11 +15,20 @@ from l10n_platform.network.resolver import (
 class NetworkClient:
     """Approved egress only. Never follows redirects with credentials or reads proxy env vars."""
 
-    def __init__(self, sessions, vault, snapshot, *, client_factory=httpx.Client):
+    def __init__(
+        self,
+        sessions,
+        vault,
+        snapshot,
+        *,
+        client_factory=httpx.Client,
+        async_client_factory=httpx.AsyncClient,
+    ):
         self.sessions = sessions
         self.vault = vault
         self.snapshot = snapshot
         self.client_factory = client_factory
+        self.async_client_factory = async_client_factory
 
     def egresses(self):
         with self.sessions() as db:
@@ -113,6 +126,106 @@ class NetworkClient:
         raise DomainError(
             "NETWORK_UNAVAILABLE", 503, "批准的网络出口连接失败", retryable=True
         ) from None
+
+    def request_model(
+        self, url, *, headers, json, allowed_hosts, maximum_bytes, timeout, deadline, lease_lost
+    ):
+        """Bound the entire model POST, including slow headers and body chunks."""
+        validate_destination(url, "models", allowed_hosts)
+        egress = next(iter(self.egresses()), None)
+        if egress is None:
+            raise DomainError("NETWORK_UNAVAILABLE", 503, "无可用模型出口", retryable=True)
+
+        async def request():
+            async with anyio.create_task_group() as tasks:
+
+                async def watch_lease():
+                    while not lease_lost.is_set():
+                        await anyio.sleep(0.1)
+                    tasks.cancel_scope.cancel()
+
+                tasks.start_soon(watch_lease)
+                try:
+                    response = await send()
+                except (DomainError, httpx.HTTPError, OSError) as error:
+                    failure = error
+                else:
+                    failure = None
+                finally:
+                    tasks.cancel_scope.cancel()
+            if lease_lost.is_set():
+                raise DomainError("MODEL_SLOT_LOST", 503, "模型请求配额租约已失效", retryable=True)
+            if failure is not None:
+                raise failure
+            return response
+
+        async def send():
+            # Use a single approved egress for a POST with an ambiguous outcome.
+            stack = AsyncExitStack()
+            try:
+                client = await stack.enter_async_context(
+                    self.async_client_factory(
+                        proxy=egress.proxy,
+                        trust_env=False,
+                        follow_redirects=False,
+                        verify=True,
+                        timeout=httpx.Timeout(timeout, connect=10),
+                    )
+                )
+                response = await stack.enter_async_context(
+                    client.stream(
+                        "POST",
+                        url,
+                        json=json,
+                        headers={
+                            "Accept": "application/json",
+                            "Accept-Encoding": "identity",
+                            "User-Agent": "L10nFlow/0.1",
+                            **headers,
+                        },
+                    )
+                )
+                encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                if encoding not in ("", "identity", "gzip", "deflate"):
+                    raise DomainError("UPSTREAM_ENCODING", 502, "上游响应使用了不支持的编码")
+                body = bytearray()
+                async for part in response.aiter_bytes():
+                    if len(body) + len(part) > maximum_bytes:
+                        raise DomainError("RESPONSE_TOO_LARGE", 502, "上游响应超过大小限制")
+                    body.extend(part)
+                return httpx.Response(
+                    response.status_code,
+                    content=bytes(body),
+                    headers=[
+                        (key, value)
+                        for key, value in response.headers.multi_items()
+                        if key.lower()
+                        not in {"content-encoding", "content-length", "transfer-encoding"}
+                    ],
+                    request=response.request,
+                )
+            except httpx.DecodingError:
+                raise DomainError("UPSTREAM_ENCODING", 502, "上游响应压缩格式无效") from None
+            finally:
+                # Close the stream on cancellation before the quota lease can be released.
+                with anyio.move_on_after(5, shield=True):
+                    await stack.aclose()
+
+        async def bounded():
+            if lease_lost.is_set():
+                raise DomainError("MODEL_SLOT_LOST", 503, "模型请求配额租约已失效", retryable=True)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            with anyio.fail_after(remaining):
+                return await request()
+
+        try:
+            return anyio.run(bounded)
+        except (TimeoutError, httpx.TransportError, OSError):
+            raise DomainError(
+                "NETWORK_UNAVAILABLE", 503, "模型请求连接失败或超时", retryable=True
+            ) from None
 
     def download_actions_blob(self, url, destination, *, size, maximum_bytes, guard):
         """Stream a signed Actions blob without sending any GitHub credential."""

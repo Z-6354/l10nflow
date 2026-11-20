@@ -163,7 +163,7 @@ class Executor:
 
     @contextmanager
     def _hold_quota(self, keys, owner, ttl):
-        stop = Event()
+        stop, lease_lost = Event(), Event()
         interval = max(1, ttl // 3)
 
         def renew():
@@ -171,6 +171,7 @@ class Executor:
             while not stop.wait(delay):
                 try:
                     if not self._renew_quota(keys, owner, ttl):
+                        lease_lost.set()
                         logger.warning("Model quota lease expired while request was in flight")
                         return
                     delay = interval
@@ -180,7 +181,7 @@ class Executor:
         heartbeat = Thread(target=renew, daemon=True)
         heartbeat.start()
         try:
-            yield
+            yield lease_lost
         finally:
             stop.set()
             heartbeat.join()
@@ -217,6 +218,8 @@ class Executor:
                     guard(db)
                 if not health.available(db, candidate.health_keys):
                     continue
+                # Start the absolute request budget before granting the longer database lease.
+                deadline = time.monotonic() + candidate.provider.timeout_seconds
                 slots = self._reserve_quota(
                     db,
                     candidate.account.quota_group,
@@ -230,9 +233,11 @@ class Executor:
                 event_id = usage.begin_usage(
                     db, project_id=ctx.project_id, job_id=ctx.job_id, candidate=candidate
                 )
-            with self._hold_quota(slots, owner, candidate.provider.timeout_seconds + 60):
+            with self._hold_quota(slots, owner, candidate.provider.timeout_seconds + 60) as lost:
                 try:
-                    payload, usage_info, external_id = transport.translate(secret, prompt)
+                    payload, usage_info, external_id = transport.translate(
+                        secret, prompt, quota=(deadline, lost)
+                    )
                 except TransportError as error:
                     last_retry = error.retry_after
                     self._failure(
@@ -244,7 +249,10 @@ class Executor:
                         reported=error.usage,
                     )
                     continue
-                except DomainError:
+                except DomainError as error:
+                    if error.code == "MODEL_SLOT_LOST":
+                        saturated = True
+                        continue
                     self._failure(ctx, candidate, "NETWORK", event_id=event_id)
                     continue
                 with write_transaction(self.sessions) as db:

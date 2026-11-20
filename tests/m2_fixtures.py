@@ -19,11 +19,11 @@ class FakeModel:
         self.invalid_always = set()
 
     def factory(self, sessions, vault, snapshot):
-        return NetworkClient(sessions, vault, snapshot, client_factory=self.client)
+        return NetworkClient(sessions, vault, snapshot, async_client_factory=self.client)
 
     def client(self, **kwargs):
         kwargs.pop("proxy")
-        return httpx.Client(transport=httpx.MockTransport(self.handle), **kwargs)
+        return httpx.AsyncClient(transport=httpx.MockTransport(self.handle), **kwargs)
 
     def handle(self, request):
         body = json.loads(request.content)
