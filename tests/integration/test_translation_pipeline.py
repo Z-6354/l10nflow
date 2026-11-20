@@ -1,5 +1,6 @@
 import json
 
+import httpx
 import pytest
 from m2_fixtures import PREFIX, unit
 from sqlalchemy import func, select
@@ -32,7 +33,23 @@ def unit_id(app, project_id, source):
         )
 
 
-def test_quota_group_failover_and_zero_retranslation(app, m2):
+@pytest.mark.parametrize("reports_usage", [False, True])
+def test_quota_group_failover_and_zero_retranslation(app, m2, monkeypatch, reports_usage):
+    original = m2["fake"].handle
+
+    def handle(request):
+        response = original(request)
+        if reports_usage and response.status_code == 402:
+            return httpx.Response(
+                402,
+                json={
+                    **response.json(),
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1},
+                },
+            )
+        return response
+
+    monkeypatch.setattr(m2["fake"], "handle", handle)
     service = app.state.translation_service
     pid = m2["project_id"]
     prepared = service.prepare(pid, units(), "fixture-extractor-1")
@@ -47,7 +64,16 @@ def test_quota_group_failover_and_zero_retranslation(app, m2):
     health = m2["admin"].get(f"{PREFIX}/resource-health").json()["data"]
     assert any(row["scope_type"] == "quota" and row["state"] == "ISOLATED" for row in health)
     with app.state.sessions() as db:
-        assert sorted(db.scalars(select(UsageEvent.usage_status))) == ["REAL", "UNKNOWN"]
+        events = db.scalars(select(UsageEvent)).all()
+        assert len(events) == 2
+        assert sorted((e.usage_status, e.input_tokens, e.output_tokens) for e in events) == (
+            [("REAL", 3, 1), ("REAL", 10, 5)]
+            if reports_usage
+            else [("REAL", 10, 5), ("UNKNOWN", 0, 0)]
+        )
+        failed = db.scalar(select(CallAttempt).where(CallAttempt.state == "FAILED"))
+        assert failed.error_class == "QUOTA"
+        assert failed.usage["status"] == ("REAL" if reports_usage else "UNKNOWN")
         assert db.scalar(select(func.count()).select_from(CallAttempt)) == 2
         assert db.scalar(select(func.count()).select_from(TranslationHead)) == 3
     calls = len(m2["fake"].calls)

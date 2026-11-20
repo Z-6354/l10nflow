@@ -6,11 +6,11 @@ from l10n_platform.translation.prompts import SYSTEM_PROMPT
 
 
 class TransportError(Exception):
-    def __init__(self, kind, message, retry_after=None):
+    def __init__(self, kind, message, retry_after=None, *, usage=None):
         self.kind = kind
         self.message = message
         self.retry_after = retry_after
-        self.usage = {}
+        self.usage = usage if usage is not None else {}
         super().__init__(kind)
 
 
@@ -79,13 +79,14 @@ def reported_usage(payload, input_key, output_key):
 
 
 def invalid_output(payload, input_key, output_key):
-    error = TransportError("INVALID", "模型输出不是约定 JSON")
-    error.usage = reported_usage(payload, input_key, output_key)
-    return error
+    return TransportError(
+        "INVALID", "模型输出不是约定 JSON", usage=reported_usage(payload, input_key, output_key)
+    )
 
 
 class ChatTransport:
     protocol = "openai_chat"
+    usage_keys = ("prompt_tokens", "completion_tokens")
 
     def __init__(self, network, provider, model, timeout, max_output=None):
         self.network, self.provider, self.model = network, provider, model
@@ -117,10 +118,10 @@ class ChatTransport:
             content = payload["choices"][0]["message"]["content"]
             result = json.loads(content)
         except (KeyError, IndexError, TypeError, ValueError):
-            raise invalid_output(payload, "prompt_tokens", "completion_tokens") from None
+            raise invalid_output(payload, *self.usage_keys) from None
         return (
             result,
-            reported_usage(payload, "prompt_tokens", "completion_tokens"),
+            reported_usage(payload, *self.usage_keys),
             payload.get("id"),
         )
 
@@ -135,17 +136,23 @@ class ChatTransport:
             maximum_bytes=1048576,
             timeout=self.timeout,
         )
-        if response.status_code >= 300:
+        if not response.is_success:
+            try:
+                payload = response_json(response)
+            except TransportError:
+                payload = {}
             raise TransportError(
                 classify(response.status_code, response.text),
                 "供应商请求失败",
                 retry_after(response.headers),
+                usage=reported_usage(payload, *self.usage_keys),
             )
         return self.parse(response)
 
 
 class ResponsesTransport(ChatTransport):
     protocol = "openai_responses"
+    usage_keys = ("input_tokens", "output_tokens")
 
     def endpoint(self):
         return self.provider.endpoint + "/responses"
@@ -182,8 +189,8 @@ class ResponsesTransport(ChatTransport):
         try:
             result = json.loads(content)
         except (TypeError, ValueError):
-            raise invalid_output(payload, "input_tokens", "output_tokens") from None
-        return result, reported_usage(payload, "input_tokens", "output_tokens"), payload.get("id")
+            raise invalid_output(payload, *self.usage_keys) from None
+        return result, reported_usage(payload, *self.usage_keys), payload.get("id")
 
 
 class DeepSeekTransport(ChatTransport):
@@ -194,7 +201,9 @@ class DeepSeekTransport(ChatTransport):
             return super().translate(secret, user)
         except TransportError as error:
             if error.kind == "REQUEST" and "insufficient balance" in error.message.lower():
-                raise TransportError("QUOTA", "账户余额不足") from None
+                raise TransportError(
+                    "QUOTA", "账户余额不足", error.retry_after, usage=error.usage
+                ) from None
             raise
 
 
