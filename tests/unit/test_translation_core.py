@@ -172,6 +172,7 @@ def test_icu_quote_can_contain_a_literal_brace():
     "source,translated",
     [
         ("{used}% used", "已使用 {used}%"),
+        ("↻ +{percent}% in {duration}", "↻ {duration}内 +{percent}%"),
         ("Open https://gateway.example.ts.net:4700.", "打开 https://gateway.example.ts.net:4700。"),
         ("Address without https://, or ID", "不含 https:// 的地址或 ID"),
     ],
@@ -184,6 +185,7 @@ def test_prose_percent_and_origin_punctuation_are_not_runtime_tokens(source, tra
 @pytest.mark.parametrize(
     ("source", "translation", "error"),
     [
+        ("Output % i", "输出数字", "PLACEHOLDER_MISMATCH"),
         ("Output %02dms", "输出毫秒", "PLACEHOLDER_MISMATCH"),
         (
             "{n, plural, one {Output %02dms} other {No value}}",

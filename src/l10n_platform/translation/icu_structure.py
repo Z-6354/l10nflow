@@ -6,9 +6,9 @@ ARGUMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*|[0-9]+")
 SELECTOR = re.compile(r"(?:=[+-]?\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_.-]*)")
 OFFSET = re.compile(r"offset\s*:\s*(\d+(?:\.\d+)?)")
 CONTROL_TYPES = {"plural", "selectordinal", "select"}
-# These two observed prose suffixes are literal percentages, not `% u` / `% d`.
+# These observed prose suffixes follow a literal percentage.
 # Do not use a general trailing-letter rule: `%02dms` formats a number and a unit.
-PRINTF = re.compile(r"%(?! (?:used|downloaded)\b)(?:\d+\$)?[-+0 #]*\d*(?:\.\d+)?[sdifuxXeEgGc]")
+PRINTF = re.compile(r"%(?! (?:used|downloaded|in)\b)(?:\d+\$)?[-+0 #]*\d*(?:\.\d+)?[sdifuxXeEgGc]")
 COMPLEX = re.compile(r"\{\s*[^{}\s,]+\s*,\s*(plural|selectordinal|select)\s*,")
 
 ICU_URL = re.compile(r"https?://(?:[^\s<>{}]|\{[^{}\s]+\})*")
