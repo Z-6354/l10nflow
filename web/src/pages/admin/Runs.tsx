@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Languages, Play, RefreshCw, XCircle } from "lucide-react";
 import { api, errorText } from "../../api/client";
 import type { Project, ResourcePool, RunStep, RunView } from "../../api/client";
+import { RunStatistics } from "./RunStatistics";
 import { Message } from "../../components/Message";
 
 const ACTIVE = new Set([
@@ -94,35 +95,38 @@ export function LocalizationRuns({ project }: { project: Project }) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
-    const [poolRows, runRows] = await Promise.all([
-      api<ResourcePool[]>("/resource-pools"),
-      api<RunView[]>(`/projects/${project.id}/runs`),
-    ]);
-    const usable = poolRows.filter(
-      (row) => row.project_id === null || row.project_id === project.id,
-    );
-    setPools(usable);
-    setPool((current) =>
-      usable.some((row) => row.id === current)
-        ? current
-        : (usable[0]?.id ?? ""),
-    );
-    setRuns(runRows);
-  }, [project.id]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      const [poolRows, runRows] = await Promise.all([
+        api<ResourcePool[]>("/resource-pools", { signal }),
+        api<RunView[]>(`/projects/${project.id}/runs`, { signal }),
+      ]);
+      const usable = poolRows.filter(
+        (row) => row.project_id === null || row.project_id === project.id,
+      );
+      setPools(usable);
+      setPool((current) =>
+        usable.some((row) => row.id === current)
+          ? current
+          : (usable[0]?.id ?? ""),
+      );
+      setRuns(runRows);
+    },
+    [project.id],
+  );
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
-    load()
+    load(controller.signal)
       .catch((e) => {
-        if (active) setError(errorText(e));
+        if (!controller.signal.aborted) setError(errorText(e));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [load]);
 
@@ -132,13 +136,23 @@ export function LocalizationRuns({ project }: { project: Project }) {
     const fast = active.some(
       (run) => run.state === "PENDING" || run.state === "RUNNING",
     );
-    const timer = setTimeout(
-      () => {
-        void load().catch((e) => setError(errorText(e)));
-      },
-      fast ? 4000 : 30000,
-    );
-    return () => clearTimeout(timer);
+    const controller = new AbortController();
+    const delay = fast ? 4000 : 30000;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        await load(controller.signal);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        setError(errorText(failure));
+        timer = setTimeout(refresh, delay);
+      }
+    }
+    timer = setTimeout(refresh, delay);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [runs, load]);
 
   async function start() {
@@ -171,6 +185,11 @@ export function LocalizationRuns({ project }: { project: Project }) {
   }
 
   const latest = runs.find((run) => run.id === selectedRun) ?? runs[0];
+  const latestByPlatform = new Map<string, RunView>();
+  for (const run of runs) {
+    const platform = run.scheduled_platform ?? "未分平台";
+    if (!latestByPlatform.has(platform)) latestByPlatform.set(platform, run);
+  }
   return (
     <section className="config-body standalone">
       <div className="section-toolbar compact">
@@ -229,6 +248,30 @@ export function LocalizationRuns({ project }: { project: Project }) {
             : "开始提取与翻译"}
         </button>
       </div>
+      {latestByPlatform.size > 0 && (
+        <div className="stat-cards" aria-label="各平台最近运行">
+          {[...latestByPlatform].map(([platform, run]) => (
+            <div key={platform}>
+              <small>{platform}</small>
+              <button
+                type="button"
+                aria-pressed={latest?.id === run.id}
+                onClick={() => setSelectedRun(run.id)}
+              >
+                {stateLabels[run.state] ?? run.state}
+              </button>
+              <small>
+                {stepLabels[run.phase] ?? run.phase} ·{" "}
+                {
+                  (run.steps ?? []).filter((step) => step.state === "SUCCEEDED")
+                    .length
+                }
+                /{run.steps?.length ?? 0} 步
+              </small>
+            </div>
+          ))}
+        </div>
+      )}
       {loading ? (
         <p className="loading">正在读取运行记录…</p>
       ) : latest ? (
@@ -302,6 +345,12 @@ export function LocalizationRuns({ project }: { project: Project }) {
               </li>
             ))}
           </ol>
+          <RunStatistics
+            key={latest.id}
+            projectId={project.id}
+            runId={latest.id}
+            refresh={runs}
+          />
           {latest.error_code && (
             <Message>
               {codes[latest.error_code] ?? `运行未完成：${latest.error_code}`}

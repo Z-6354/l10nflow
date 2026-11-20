@@ -113,6 +113,35 @@ class UsageStatView(Contract):
     cached_tokens: int
 
 
+class UsageDimensionView(UsageStatView):
+    project_id: str | None
+    run_id: str | None
+    platform: str | None
+    total_tokens: int
+
+
+class ReuseStatView(Contract):
+    project_id: str
+    run_id: str
+    platform: str | None
+    reuse_units: int
+    estimated_saved_input_tokens: int
+    estimated_saved_output_tokens: int
+
+
+class DurationStatView(Contract):
+    samples: int
+    average_seconds: float | None
+
+
+class KaggleStatView(Contract):
+    dispatch: DurationStatView
+    observed_queue: DurationStatView
+    remote: DurationStatView
+    collection: DurationStatView
+    total: DurationStatView
+
+
 class DownloadStatView(Contract):
     artifact_id: str
     outcome: str

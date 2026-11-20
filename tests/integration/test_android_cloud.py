@@ -62,7 +62,7 @@ def test_cloud_android_submission_recovery_and_private_download(
     remote.notebook.return_value = (limited_runner or KaggleRunner(None, None, "fixture")).notebook(
         rid
     )
-    remote.status.side_effect = ["WAITING", "READY"]
+    remote.status.side_effect = ["RUNNING", "READY"]
 
     def submit(notebook, spec, *, guard, authorize_send):
         assert spec["catalog"] == catalogs[MOBILE_CATALOG]
@@ -90,6 +90,7 @@ def test_cloud_android_submission_recovery_and_private_download(
             "source_sha": sha,
             "catalog_digest": digest(catalogs[MOBILE_CATALOG]),
             "size": output.stat().st_size,
+            "remote_seconds": 4,
             "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
         }
         if fault == "corrupt":
@@ -110,7 +111,9 @@ def test_cloud_android_submission_recovery_and_private_download(
     with pytest.raises(DomainError) as ambiguous:
         tick()
     assert ambiguous.value.code == "KAGGLE_UNAVAILABLE"
+    clock[0] += 2
     assert tick()["state"] == "WAITING"
+    clock[0] += 4
     if fault:
         with pytest.raises(DomainError) as mismatch:
             tick()
@@ -122,6 +125,11 @@ def test_cloud_android_submission_recovery_and_private_download(
         result = tick()
         assert result["state"] == "VERIFIED"
         assert tick() == result
+        stats = admin.get("/api/admin/v1/stats/kaggle", params={"run_id": rid}).json()["data"]
+        assert stats["dispatch"]["samples"] == stats["observed_queue"]["samples"] == 0
+        assert stats["remote"] == {"samples": 1, "average_seconds": 4.0}
+        assert stats["total"] == {"samples": 1, "average_seconds": 6.0}
+        assert result["timing"]["running_observed_at"] == now + 2
         path = f"/api/admin/v1/runs/{rid}/preview/android"
         response = admin.get(path)
         assert response.status_code == 200

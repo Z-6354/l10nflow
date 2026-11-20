@@ -396,3 +396,24 @@
   padding: 5px 10px;
   font-size: 11px;
 }
+
+.statistics-scroll {
+  overflow-x: auto;
+  margin-block: 1rem;
+}
+.statistics-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.statistics-scroll caption {
+  text-align: start;
+  font-weight: 600;
+  padding: 0.5rem;
+}
+.statistics-scroll th,
+.statistics-scroll td {
+  text-align: start;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}

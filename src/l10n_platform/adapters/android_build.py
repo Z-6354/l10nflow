@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -20,6 +21,7 @@ def download(url, sha256, target):
 
 
 def build(spec, output):
+    started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="l10nflow-android-") as work:
         work = Path(work)
         source = work / "source"
@@ -163,6 +165,9 @@ def build(spec, output):
         with target.open("rb") as stream:
             sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         evidence = {key: spec[key] for key in ("source_sha", "catalog_digest", "run_id")}
-        evidence.update(sha256=sha256, size=target.stat().st_size)
+        evidence.update(
+            sha256=sha256, size=target.stat().st_size,
+            remote_seconds=int(time.monotonic() - started),
+        )
         (output / "receipt.json").write_text(json.dumps(evidence), encoding="utf-8")
 """

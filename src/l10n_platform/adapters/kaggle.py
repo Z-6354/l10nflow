@@ -116,7 +116,7 @@ class KaggleRunner:
             return "READY"
         if status in {"error", "cancelled", "canceled", "cancel_acknowledged"}:
             return "FAILED"
-        return "WAITING"
+        return "RUNNING" if status == "running" else "WAITING"
 
     def download(self, notebook, output, *, guard):
         if not NOTEBOOK.fullmatch(notebook):

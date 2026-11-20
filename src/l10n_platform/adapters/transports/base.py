@@ -10,6 +10,7 @@ class TransportError(Exception):
         self.kind = kind
         self.message = message
         self.retry_after = retry_after
+        self.usage = {}
         super().__init__(kind)
 
 
@@ -56,6 +57,33 @@ def response_json(response):
     return value
 
 
+def reported_usage(payload, input_key, output_key):
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return {"status": "UNKNOWN"}
+    input_count, output_count = usage.get(input_key), usage.get(output_key)
+    if any(type(n) is not int or not 0 <= n <= 2**31 - 1 for n in (input_count, output_count)):
+        return {"status": "UNKNOWN"}
+    details = usage.get(f"{input_key}_details")
+    cached = (
+        details.get("cached_tokens")
+        if isinstance(details, dict)
+        else usage.get("prompt_cache_hit_tokens")
+    )
+    return {
+        "input": input_count,
+        "output": output_count,
+        "status": "REAL",
+        "cached": cached if type(cached) is int and 0 <= cached <= input_count else 0,
+    }
+
+
+def invalid_output(payload, input_key, output_key):
+    error = TransportError("INVALID", "模型输出不是约定 JSON")
+    error.usage = reported_usage(payload, input_key, output_key)
+    return error
+
+
 class ChatTransport:
     protocol = "openai_chat"
 
@@ -87,21 +115,12 @@ class ChatTransport:
         payload = response_json(response)
         try:
             content = payload["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            raise TransportError("INVALID", "供应商未返回文本内容") from None
-        try:
             result = json.loads(content)
-        except (TypeError, ValueError):
-            raise TransportError("INVALID", "模型输出不是约定 JSON") from None
-        usage = payload.get("usage") or {}
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise invalid_output(payload, "prompt_tokens", "completion_tokens") from None
         return (
             result,
-            {
-                "input": int(usage.get("prompt_tokens") or 0),
-                "output": int(usage.get("completion_tokens") or 0),
-                "cached": int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0),
-                "status": "REAL" if usage else "UNKNOWN",
-            },
+            reported_usage(payload, "prompt_tokens", "completion_tokens"),
             payload.get("id"),
         )
 
@@ -152,27 +171,19 @@ class ResponsesTransport(ChatTransport):
         if not content and isinstance(payload.get("output"), list):
             texts = []
             for item in payload["output"]:
-                for part in item.get("content", []) if isinstance(item, dict) else []:
+                for part in (
+                    item["content"]
+                    if isinstance(item, dict) and isinstance(item.get("content"), list)
+                    else []
+                ):
                     if isinstance(part, dict) and isinstance(part.get("text"), str):
                         texts.append(part["text"])
             content = "".join(texts)
-        if not isinstance(content, str) or not content:
-            raise TransportError("INVALID", "供应商未返回文本内容")
         try:
             result = json.loads(content)
-        except ValueError:
-            raise TransportError("INVALID", "模型输出不是约定 JSON") from None
-        usage = payload.get("usage") or {}
-        return (
-            result,
-            {
-                "input": int(usage.get("input_tokens") or 0),
-                "output": int(usage.get("output_tokens") or 0),
-                "cached": int((usage.get("input_tokens_details") or {}).get("cached_tokens") or 0),
-                "status": "REAL" if usage else "UNKNOWN",
-            },
-            payload.get("id"),
-        )
+        except (TypeError, ValueError):
+            raise invalid_output(payload, "input_tokens", "output_tokens") from None
+        return result, reported_usage(payload, "input_tokens", "output_tokens"), payload.get("id")
 
 
 class DeepSeekTransport(ChatTransport):

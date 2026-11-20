@@ -987,6 +987,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/stats/usage/breakdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Usage Breakdown */
+        get: operations["usage_breakdown_api_admin_v1_stats_usage_breakdown_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/stats/reuse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reuse */
+        get: operations["reuse_api_admin_v1_stats_reuse_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/stats/kaggle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Kaggle */
+        get: operations["kaggle_api_admin_v1_stats_kaggle_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/stats/downloads": {
         parameters: {
             query?: never;
@@ -1383,6 +1434,13 @@ export interface components {
             /** Bytes */
             bytes: number;
         };
+        /** DurationStatView */
+        DurationStatView: {
+            /** Samples */
+            samples: number;
+            /** Average Seconds */
+            average_seconds: number | null;
+        };
         /** EffectiveItem */
         EffectiveItem: {
             /** Content */
@@ -1441,6 +1499,11 @@ export interface components {
         /** Envelope[IdentityView] */
         Envelope_IdentityView_: {
             data: components["schemas"]["IdentityView"];
+            meta: components["schemas"]["Meta"];
+        };
+        /** Envelope[KaggleStatView] */
+        Envelope_KaggleStatView_: {
+            data: components["schemas"]["KaggleStatView"];
             meta: components["schemas"]["Meta"];
         };
         /** Envelope[ModelView] */
@@ -1620,10 +1683,22 @@ export interface components {
             data: components["schemas"]["ResourcePoolView"][];
             meta: components["schemas"]["Meta"];
         };
+        /** Envelope[list[ReuseStatView]] */
+        Envelope_list_ReuseStatView__: {
+            /** Data */
+            data: components["schemas"]["ReuseStatView"][];
+            meta: components["schemas"]["Meta"];
+        };
         /** Envelope[list[RunView]] */
         Envelope_list_RunView__: {
             /** Data */
             data: components["schemas"]["RunView"][];
+            meta: components["schemas"]["Meta"];
+        };
+        /** Envelope[list[UsageDimensionView]] */
+        Envelope_list_UsageDimensionView__: {
+            /** Data */
+            data: components["schemas"]["UsageDimensionView"][];
             meta: components["schemas"]["Meta"];
         };
         /** Envelope[list[UsageStatView]] */
@@ -1704,6 +1779,14 @@ export interface components {
             login: string;
             /** Csrf Token */
             csrf_token: string;
+        };
+        /** KaggleStatView */
+        KaggleStatView: {
+            dispatch: components["schemas"]["DurationStatView"];
+            observed_queue: components["schemas"]["DurationStatView"];
+            remote: components["schemas"]["DurationStatView"];
+            collection: components["schemas"]["DurationStatView"];
+            total: components["schemas"]["DurationStatView"];
         };
         /** LoginInput */
         LoginInput: {
@@ -2102,6 +2185,21 @@ export interface components {
             /** Routes */
             routes: components["schemas"]["PoolRoute"][];
         };
+        /** ReuseStatView */
+        ReuseStatView: {
+            /** Project Id */
+            project_id: string;
+            /** Run Id */
+            run_id: string;
+            /** Platform */
+            platform: string | null;
+            /** Reuse Units */
+            reuse_units: number;
+            /** Estimated Saved Input Tokens */
+            estimated_saved_input_tokens: number;
+            /** Estimated Saved Output Tokens */
+            estimated_saved_output_tokens: number;
+        };
         /** RunInput */
         RunInput: {
             /** Pool Id */
@@ -2212,6 +2310,29 @@ export interface components {
             template: {
                 [key: string]: unknown;
             };
+        };
+        /** UsageDimensionView */
+        UsageDimensionView: {
+            /** Model Id */
+            model_id: string | null;
+            /** Usage Status */
+            usage_status: string;
+            /** Calls */
+            calls: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Cached Tokens */
+            cached_tokens: number;
+            /** Project Id */
+            project_id: string | null;
+            /** Run Id */
+            run_id: string | null;
+            /** Platform */
+            platform: string | null;
+            /** Total Tokens */
+            total_tokens: number;
         };
         /** UsageStatView */
         UsageStatView: {
@@ -4368,6 +4489,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_UsageStatView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    usage_breakdown_api_admin_v1_stats_usage_breakdown_get: {
+        parameters: {
+            query?: {
+                group_by?: "project" | "run" | "platform" | "model";
+                project_id?: string | null;
+                run_id?: string | null;
+                platform?: string | null;
+                model_id?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_UsageDimensionView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reuse_api_admin_v1_stats_reuse_get: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+                run_id?: string | null;
+                platform?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_ReuseStatView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kaggle_api_admin_v1_stats_kaggle_get: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+                run_id?: string | null;
+                since?: number | null;
+                until?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_KaggleStatView_"];
                 };
             };
             /** @description Validation Error */

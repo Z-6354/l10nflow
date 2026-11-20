@@ -47,7 +47,7 @@ def test_quota_group_failover_and_zero_retranslation(app, m2):
     health = m2["admin"].get(f"{PREFIX}/resource-health").json()["data"]
     assert any(row["scope_type"] == "quota" and row["state"] == "ISOLATED" for row in health)
     with app.state.sessions() as db:
-        assert db.scalar(select(func.count()).select_from(UsageEvent)) == 1
+        assert sorted(db.scalars(select(UsageEvent.usage_status))) == ["REAL", "UNKNOWN"]
         assert db.scalar(select(func.count()).select_from(CallAttempt)) == 2
         assert db.scalar(select(func.count()).select_from(TranslationHead)) == 3
     calls = len(m2["fake"].calls)
@@ -68,6 +68,10 @@ def test_single_item_failure_retries_only_failed_item(app, m2):
     assert outcome["rounds"] == 2 and outcome["translated"] == 3
     assert missing not in outcome["rejected"]
     assert len(m2["fake"].calls) == 3  # quota fail, round 1 success, round 2 retry
+    with app.state.sessions() as db:
+        events = db.scalars(select(UsageEvent)).all()
+        assert len({row.request_id for row in events}) == len(events) == 3
+        assert sorted(row.usage_status for row in events) == ["REAL", "REAL", "UNKNOWN"]
     with app.state.sessions() as db:
         assert db.scalar(select(func.count()).select_from(TranslationHead)) == 3
 
@@ -213,6 +217,14 @@ def test_batches_really_run_concurrently(app, m2):
     outcome = service.translate(pid, pool["id"])
     assert outcome["state"] == "SUCCEEDED", outcome
     assert m2["fake"].concurrent_hits == 2
+    rows = admin.get(f"{PREFIX}/stats/usage/breakdown", params={"project_id": pid}).json()["data"]
+    assert len(rows) == 1
+    assert (rows[0]["calls"], rows[0]["input_tokens"], rows[0]["total_tokens"]) == (2, 20, 30)
+    assert service.translate(pid, pool["id"])["state"] == "NO_CHANGE"
+    assert (
+        admin.get(f"{PREFIX}/stats/usage/breakdown", params={"project_id": pid}).json()["data"]
+        == rows
+    )
 
 
 def test_configured_concurrency_translates_disjoint_batches(app, m2):

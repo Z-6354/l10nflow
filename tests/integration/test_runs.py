@@ -1226,6 +1226,44 @@ def test_translation_job_identity_includes_run(app, m2, tmp_path):
         assert db.get(TranslationJob, run["job_id"]).run_id == run_id
 
 
+def test_usage_dimensions_and_reuse_exclude_same_run_translations(app, m2, tmp_path):
+    project_id, pool_id = m2["project_id"], m2["pool"]["id"]
+    admin = m2["admin"]
+    _, head = make_mirror(tmp_path, app.state.settings, project_id)
+    bind(app, project_id, head)
+    service = app.state.translation_service
+    service.prepare(project_id, [unit("Save", "button", "save")], "test-extractor")
+    first = start(admin, project_id, pool_id).json()["data"]["id"]
+    with write_transaction(app.state.sessions) as db:
+        run = db.get(Run, first)
+        run.spec = {**run.spec, "scheduled_platform": "web"}
+    assert service.translate(project_id, pool_id, run_id=first)["translated"] == 1
+    resumed = service.translate(project_id, pool_id, run_id=first)
+    assert (resumed["reused"], resumed["reuse_units"]) == (1, 0)
+    for dimension, field, expected in [
+        ("project", "project_id", project_id),
+        ("run", "run_id", first),
+        ("platform", "platform", "web"),
+        ("model", "model_id", m2["model"]["id"]),
+    ]:
+        reply = admin.get(
+            f"{PREFIX}/stats/usage/breakdown", params={"run_id": first, "group_by": dimension}
+        )
+        assert reply.status_code == 200, reply.text
+        rows = reply.json()["data"]
+        assert all(row[field] == expected for row in rows)
+        assert sum(row["calls"] for row in rows) == 2
+        assert sum(row["total_tokens"] for row in rows) == 15
+    assert admin.post(f"{PREFIX}/runs/{first}/cancel").status_code == 200
+    second = start(admin, project_id, pool_id).json()["data"]["id"]
+    app.state.runs.extractor = FixtureExtractor([unit("Save", "button", "save")])
+    assert app.state.runs.tick() == 1
+    (reuse,) = admin.get(f"{PREFIX}/stats/reuse", params={"run_id": second}).json()["data"]
+    assert reuse["reuse_units"] == 1
+    assert reuse["estimated_saved_input_tokens"] == 2
+    assert reuse["estimated_saved_output_tokens"] > 0
+
+
 def test_heartbeat_reads_clock_after_lock_wait(app, m2, tmp_path):
     import threading
     import time

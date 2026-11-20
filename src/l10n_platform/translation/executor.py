@@ -70,9 +70,11 @@ class Executor:
                 target=candidate.credential.id,
             )["api_key"]
 
-    def _failure(self, ctx, candidate, kind, retry_after=None):
+    def _failure(self, ctx, candidate, kind, retry_after=None, *, event_id=None, reported=None):
         now = int(time.time())
         with write_transaction(self.sessions) as db:
+            if event_id is not None:
+                usage.finish_usage(db, event_id, reported or {})
             usage.record_attempt(
                 db,
                 project_id=ctx.project_id,
@@ -80,6 +82,7 @@ class Executor:
                 candidate=candidate,
                 state="FAILED",
                 error_class=kind,
+                usage=reported,
             )
             if kind == "QUOTA":
                 health.mark(
@@ -113,7 +116,7 @@ class Executor:
                     now + cooldown,
                 )
 
-    def _call_batch(self, ctx, batch, snapshot_for_provider):
+    def _call_batch(self, ctx, batch, snapshot_for_provider, guard=None):
         items = to_items(batch)
         prompt = user_prompt([item.model_dump() for item in items], ctx.glossary_entries)
         last_retry = None
@@ -137,16 +140,28 @@ class Executor:
                 candidate.provider.timeout_seconds,
                 max_output=min(ctx.max_output_tokens, candidate.model.max_output_tokens),
             )
+            with write_transaction(self.sessions) as db:
+                if guard is not None:
+                    guard(db)
+                event_id = usage.begin_usage(
+                    db, project_id=ctx.project_id, job_id=ctx.job_id, candidate=candidate
+                )
             try:
                 payload, usage_info, external_id = transport.translate(secret, prompt)
             except TransportError as error:
                 last_retry = error.retry_after
-                self._failure(ctx, candidate, error.kind, error.retry_after)
+                self._failure(
+                    ctx,
+                    candidate,
+                    error.kind,
+                    error.retry_after,
+                    event_id=event_id,
+                    reported=error.usage,
+                )
                 continue
             except DomainError:
-                self._failure(ctx, candidate, "NETWORK")
+                self._failure(ctx, candidate, "NETWORK", event_id=event_id)
                 continue
-            accepted, rejected = validate(items, payload)
             with write_transaction(self.sessions) as db:
                 usage.record_attempt(
                     db,
@@ -157,15 +172,9 @@ class Executor:
                     usage=usage_info,
                     external_request_id=external_id,
                 )
-                usage.record_usage(
-                    db,
-                    project_id=ctx.project_id,
-                    job_id=ctx.job_id,
-                    model_id=candidate.model.id,
-                    credential_id=candidate.credential.id,
-                    usage=usage_info,
-                )
+                usage.finish_usage(db, event_id, usage_info)
                 health.clear(db, candidate.health_keys)
+            accepted, rejected = validate(items, payload)
             return accepted, rejected, candidate
         raise ResourceExhausted(last_retry)
 
@@ -214,7 +223,9 @@ class Executor:
         return reused
 
     def _process_batch(self, ctx, batch_units, snapshot_for_provider, expected, guard=None):
-        accepted, rejected, candidate = self._call_batch(ctx, batch_units, snapshot_for_provider)
+        accepted, rejected, candidate = self._call_batch(
+            ctx, batch_units, snapshot_for_provider, guard
+        )
         persisted, conflicts = {}, []
         if accepted:
             persisted, conflicts = self._persist(ctx, accepted, candidate, expected, guard)

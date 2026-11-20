@@ -4,6 +4,7 @@ import { api, errorText } from "../../api/client";
 import type { GithubConnection, Project } from "../../api/client";
 import { Message } from "../../components/Message";
 import { ConfigEditor } from "./Configs";
+import { RunStatistics } from "./RunStatistics";
 import { LocalizationRuns } from "./Runs";
 import { ReleaseOps } from "./ReleaseOps";
 import { platformNames } from "../../platforms";
@@ -310,6 +311,7 @@ export function ProjectDetail({
         )}
       </section>
       {ready && <LocalizationRuns project={project} />}
+      {ready && <RunStatistics key={project.id} projectId={project.id} />}
       {ready && <ReleaseOps project={project} />}
       <ConfigEditor key={project.id} project={project} />
     </>

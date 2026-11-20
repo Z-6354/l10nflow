@@ -143,13 +143,30 @@ class PreviewBuild:
                 }
             previous = checkpoint
 
+        def stamp(field):
+            nonlocal previous
+            if field in previous:
+                return
+            with write_transaction(self.sessions) as db:
+                current = authorize(db)
+                checkpoint = {**previous, field: int(time.time())}
+                current.spec = {**current.spec, key: checkpoint}
+            previous = checkpoint
+
         if notebook and not previous:
             self.kaggle.submit(notebook, payload, guard=guard, authorize_send=authorize_send)
+            stamp("submit_ack_at")
             return {"state": "WAITING", "notebook": notebook}
         if notebook:
-            state = self.kaggle.status(notebook, guard=guard)
-            if state != "READY":
-                return {"state": state, "notebook": notebook}
+            if "ready_observed_at" not in previous:
+                state = self.kaggle.status(notebook, guard=guard)
+                if state == "RUNNING":
+                    stamp("running_observed_at")
+                    state = "WAITING"
+                if state != "READY":
+                    return {"state": state, "notebook": notebook}
+                stamp("ready_observed_at")
+            stamp("collection_started_at")
 
         with TemporaryDirectory(prefix="l10nflow-preview-") as directory:
             output = Path(directory)
@@ -168,14 +185,14 @@ class PreviewBuild:
                     timeout=3600,
                     guard=guard,
                 )
-            return self._import(output, platform, payload, notebook, key, authorize)
+            return self._import(output, platform, payload, notebook, key, authorize, previous)
 
     @staticmethod
     def _check_deadline(checkpoint):
         if checkpoint and checkpoint["started_at"] + 7200 <= int(time.time()):
             raise DomainError("BUILD_INVALID", 409, "Kaggle 构建等待超时")
 
-    def _import(self, output, platform, payload, notebook, key, authorize):
+    def _import(self, output, platform, payload, notebook, key, authorize, checkpoint):
         manifest = output / "receipt.json"
         artifact = output / ("app-release.apk" if platform == "android" else "installer.exe")
         try:
@@ -229,5 +246,13 @@ class PreviewBuild:
                 "filename": artifact.name,
                 "provider": "kaggle" if notebook else "local",
             }
+            if notebook:
+                finished = int(time.time())
+                timing = {k: v for k, v in checkpoint.items() if k != "notebook"}
+                timing["verified_at"] = finished
+                remote = receipt.get("remote_seconds")
+                if type(remote) is int and 0 <= remote <= 7200:
+                    timing["remote_seconds"] = remote
+                result["timing"] = timing
             run.spec = {**run.spec, key: result}
         return {"state": "VERIFIED", **result}

@@ -14,9 +14,11 @@ from l10n_platform.storage.models import (
     GlossaryRevision,
     Occurrence,
     Project,
+    SourceUnit,
     Translation,
     TranslationHead,
     TranslationJob,
+    TranslationProvenance,
 )
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.translation import catalog_builder, memory, planner, selector
@@ -27,6 +29,7 @@ from l10n_platform.translation.executor import (
     ResourceExhausted,
 )
 from l10n_platform.translation.prompts import PROMPT_VERSION
+from l10n_platform.translation.token_estimator import estimate_tokens
 from l10n_platform.translation.validator import VALIDATION_REVISION
 from l10n_platform.translation.writer import emit_json_catalog
 
@@ -142,6 +145,43 @@ class TranslationService:
             reused, missing = memory.resolve(
                 db, project_id, unit_ids, locale, glossary_revision, terms
             )
+            reuse_stats = {}
+            if run_id is not None:
+                own_units = set(
+                    db.scalars(
+                        select(TranslationHead.unit_id)
+                        .join(
+                            TranslationProvenance,
+                            (TranslationProvenance.project_id == project_id)
+                            & (
+                                TranslationProvenance.translation_id
+                                == TranslationHead.translation_id
+                            ),
+                        )
+                        .join(TranslationJob, TranslationJob.id == TranslationProvenance.request_id)
+                        .where(
+                            TranslationHead.project_id == project_id,
+                            TranslationHead.locale == locale,
+                            TranslationJob.project_id == project_id,
+                            TranslationJob.run_id == run_id,
+                        )
+                    )
+                )
+                saved = reused.keys() - own_units
+                sources = (
+                    db.scalars(
+                        select(SourceUnit.source_text).where(
+                            SourceUnit.project_id == project_id, SourceUnit.id.in_(saved)
+                        )
+                    )
+                    if saved
+                    else ()
+                )
+                reuse_stats = {
+                    "reuse_units": len(saved),
+                    "estimated_saved_input_tokens": sum(map(estimate_tokens, sources)),
+                    "estimated_saved_output_tokens": sum(estimate_tokens(reused[k]) for k in saved),
+                }
             pool, revision = selector.pool_revision(db, pool_id)
             if pool.project_id not in (None, project_id):
                 raise DomainError("CONFIG_INVALID", 422, "资源池不属于此项目")
@@ -176,6 +216,7 @@ class TranslationService:
                 "rounds": 0,
                 "snapshot_id": snapshot_id,
                 **accepted_inputs(reused),
+                **reuse_stats,
             }
         request_hash = digest(
             {
@@ -292,6 +333,7 @@ class TranslationService:
             "rounds": outcome.rounds,
             "snapshot_id": snapshot_id,
             **captured,
+            **reuse_stats,
         }
 
     def _finish(self, job_id, state, guard=None):
