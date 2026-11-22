@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 
+import pytest
 from sqlalchemy import select
 
 from l10n_platform.release import versioning
@@ -186,6 +187,24 @@ def test_channel_rejects_float_compatibility_values(app, m3):
             "channel": "stable",
             "artifact_id": artifact_id,
             "compatibility": {"pack_schema": {"version": 1e-6}},
+            "expected_sequence": 0,
+        },
+    )
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("compatibility", [{"pack_schema": 2**53}, {"pack_💥": "x"}])
+def test_channel_rejects_cross_runtime_compatibility_values(app, m3, compatibility):
+    version, artifact_id, _ = installer_release(app, m3, b"compatibility-boundary")
+    response = m3["admin"].post(
+        f"{PREFIX}/projects/{m3['project_id']}/platform-releases",
+        json={
+            "release_version": version,
+            "platform": "android",
+            "arch": "arm64-v8a",
+            "channel": "stable",
+            "artifact_id": artifact_id,
+            "compatibility": compatibility,
             "expected_sequence": 0,
         },
     )

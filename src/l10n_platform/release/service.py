@@ -29,12 +29,17 @@ COMPATIBILITY_KEYS = {
 
 
 def compatible_value(value):
-    if value is None or isinstance(value, (str, bool, int)) and not isinstance(value, float):
+    if value is None or isinstance(value, (str, bool)):
         return True
+    if isinstance(value, int) and not isinstance(value, bool):
+        return -(2**53 - 1) <= value <= 2**53 - 1
     if isinstance(value, list):
         return all(compatible_value(item) for item in value)
     if isinstance(value, dict):
-        return all(isinstance(key, str) and compatible_value(item) for key, item in value.items())
+        return all(
+            isinstance(key, str) and key.isascii() and compatible_value(item)
+            for key, item in value.items()
+        )
     return False
 
 
