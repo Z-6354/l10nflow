@@ -114,7 +114,10 @@ def publish_release(
     actor: Actor,
 ):
     release = versioning.require(db, project_id, version)
-    if windows_download.website_only(release):
+    if (
+        windows_download.website_only(release)
+        and (release.release_lock or {}).get("delivery_intent") != "android_website"
+    ):
         if body.source_sha not in (None, release.source_sha):
             raise DomainError("SOURCE_CONFLICT", 409, "网页下载发行的上游来源已锁定")
         windows_download.publish(
@@ -123,6 +126,46 @@ def publish_release(
             body.artifact_ids,
             actor=actor.id,
             retention_count=request.app.state.settings.release_retention_count,
+        )
+        return result(request, release_data(release))
+    if (release.release_lock or {}).get("delivery_intent") == "android_website":
+        if release.state != "RESERVED" or body.source_sha not in (None, release.source_sha):
+            raise DomainError("SOURCE_CONFLICT", 409, "Android 发行来源未锁定")
+        project = db.get(Project, project_id)
+        if project is None or not project.enabled or project.page_visibility != "public":
+            raise DomainError("CONFIG_BLOCKED", 409, "需要先启用并公开客户项目页")
+        artifact = db.get(Artifact, body.artifact_ids[0]) if len(body.artifact_ids) == 1 else None
+        lock = release.release_lock or {}
+        record = lock.get("hosted_download") or {}
+        if (
+            artifact is None
+            or artifact.id != record.get("artifact_id")
+            or artifact.release_id != release.id
+            or artifact.stage != "final"
+            or artifact.candidate_sha != release.source_sha
+        ):
+            raise DomainError("ARTIFACT_MISMATCH", 409, "Android 制品与发行锁不一致")
+        artifact.visibility = "public"
+        release.state, release.published_at = "PUBLISHED", int(time.time())
+        head = db.get(ChannelHead, (project_id, "android", "arm64-v8a", "stable"))
+        outcome = request.app.state.platform_releases.publish_in_transaction(
+            db,
+            project_id,
+            release.version,
+            "android",
+            "arm64-v8a",
+            "stable",
+            artifact.id,
+            {},
+            head.sequence if head else 0,
+        )
+        audit(
+            db,
+            actor.id,
+            "ANDROID_RELEASE_PUBLISHED",
+            release.id,
+            project_id,
+            {"version": release.version, "sequence": outcome["manifest"]["signed"]["sequence"]},
         )
         return result(request, release_data(release))
     binding = db.scalar(

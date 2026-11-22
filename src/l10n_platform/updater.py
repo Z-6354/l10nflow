@@ -191,8 +191,7 @@ def atomic_link(root, destination, previous):
             rollback.unlink(missing_ok=True)
             result = exchange(-100, str(root).encode(), -100, str(link).encode(), 2)
             if result == 0:
-                os.replace(link, rollback)
-                os.replace(rollback, root)
+                link.unlink(missing_ok=True)
             raise
     else:
         os.replace(link, root)

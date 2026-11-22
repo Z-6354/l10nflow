@@ -5,7 +5,7 @@ import json
 from sqlalchemy import select
 
 from l10n_platform.release import versioning
-from l10n_platform.storage.models import Artifact
+from l10n_platform.storage.models import Artifact, Project
 from l10n_platform.storage.transactions import write_transaction
 
 PREFIX = "/api/admin/v1"
@@ -131,3 +131,45 @@ def test_platform_feed_does_not_load_installer_bytes(app, m3, monkeypatch):
     feed = response.json()["data"]["feed"]
     digest = base64.b64encode(hashlib.sha512(data).digest()).decode()
     assert f"sha512: {digest}" in feed
+
+
+def test_android_manual_approval_signs_before_exposing_artifact(app, m3, tmp_path):
+    admin = m3["admin"]
+    source_sha = "a" * 40
+    with write_transaction(app.state.sessions) as db:
+        release = versioning.reserve(db, m3["project_id"])
+        release.source_sha = source_sha
+        artifact = app.state.artifact_store.put(
+            db,
+            m3["project_id"],
+            b"apk-manual",
+            "installer",
+            visibility="private",
+            stage="final",
+            release_id=release.id,
+            candidate_sha=source_sha,
+        )
+        release.release_lock = {
+            "delivery_intent": "android_website",
+            "hosted_download": {
+                "artifact_id": artifact.id,
+                "sha256": artifact.sha256,
+                "kind": artifact.kind,
+                "candidate_sha": source_sha,
+                "name": "app-release.apk",
+            },
+        }
+        project = db.get(Project, m3["project_id"])
+        project.page_visibility = "public"
+        project.enabled = True
+        version, artifact_id = release.version, artifact.id
+    app.state.settings.signing_key_file = tmp_path / "missing.pem"
+    response = admin.post(
+        f"{PREFIX}/projects/{m3['project_id']}/releases/{version}/publish",
+        json={"artifact_ids": [artifact_id], "source_sha": source_sha},
+    )
+    assert response.status_code == 503
+    with app.state.sessions() as db:
+        release = versioning.require(db, m3["project_id"], version)
+        assert release.state == "RESERVED"
+        assert db.get(Artifact, artifact_id).visibility == "private"
