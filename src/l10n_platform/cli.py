@@ -33,6 +33,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Apply reviewed database migrations")
     commands.add_parser("mcp", help="Run the authenticated MCP stdio server")
+    updater = commands.add_parser("updater", help="Check or install a signed channel artifact")
+    updater.add_argument("manifest_url")
+    updater.add_argument("public_key", type=Path)
+    updater.add_argument("target", type=Path)
+    updater.add_argument("--sequence", type=int, default=0)
+    updater.add_argument("--mode", choices=["linux", "web"], default="linux")
     commands.add_parser("doctor", help="Check schema and local toolchain")
     commands.add_parser(
         "init-secrets", help="Create an independent 0600 master key; never overwrite"
@@ -72,6 +78,19 @@ def main():
     args = parser.parse_args()
     settings = Settings()
     configure_logging(settings)
+    if args.command == "updater":
+        from l10n_platform.updater import update_linux, update_web
+
+        update = update_web if args.mode == "web" else update_linux
+        print(
+            json.dumps(
+                update(
+                    args.manifest_url, args.public_key, {"sequence": args.sequence}, args.target
+                ),
+                ensure_ascii=False,
+            )
+        )
+        return
     if args.command == "mcp":
         from l10n_platform.mcp_server import run_stdio
 

@@ -5,7 +5,7 @@ from l10n_platform.adapters.updates.android_apk import build_android_feed
 from l10n_platform.adapters.updates.electron_feed import build_latest_yml
 from l10n_platform.adapters.updates.linux_feed import build_linux_feed
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release import versioning, windows_download
+from l10n_platform.release import versioning
 from l10n_platform.release.service import download_suffix
 from l10n_platform.storage.models import Artifact
 from l10n_platform.storage.transactions import write_transaction
@@ -33,7 +33,7 @@ class PlatformReleaseService:
     ):
         with self.sessions() as db:
             release = versioning.require(db, project_id, release_version)
-            if windows_download.website_only(release):
+            if (release.release_lock or {}).get("delivery_intent") == "windows_website":
                 raise DomainError("PRECONDITION_FAILED", 409, "此发行仅供网页下载")
             if release.state != "PUBLISHED":
                 raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
@@ -43,7 +43,8 @@ class PlatformReleaseService:
                 or artifact.project_id != project_id
                 or artifact.release_id != release.id
                 or artifact.stage != "final"
-                or artifact.kind != "installer"
+                or artifact.kind
+                not in ({"installer", "web_bundle"} if platform == "web" else {"installer"})
                 or artifact.visibility != "public"
             ):
                 raise DomainError(
@@ -54,7 +55,10 @@ class PlatformReleaseService:
         size, sha256, sha512 = self.store.digests(artifact)
         now = int(time.time())
         version_code = None
-        if platform == "windows":
+        if platform == "web":
+            feed = None
+            feed_name = None
+        elif platform == "windows":
             url = self.releases.artifact_url(artifact, download_suffix(platform, artifact.kind))
             feed = build_latest_yml(
                 version=release_version,
@@ -96,14 +100,16 @@ class PlatformReleaseService:
         else:
             raise DomainError("CAPABILITY_MISSING", 409, "此平台不使用原生更新 feed")
         with write_transaction(self.sessions) as db:
-            feed_artifact = self.store.put(
-                db,
-                project_id,
-                feed.encode(),
-                "update_feed",
-                visibility="public",
-                release_id=release_id,
-            )
+            feed_artifact = None
+            if feed is not None:
+                feed_artifact = self.store.put(
+                    db,
+                    project_id,
+                    feed.encode(),
+                    "update_feed",
+                    visibility="public",
+                    release_id=release_id,
+                )
             manifest = self.releases.publish_channel(
                 db,
                 project_id,
@@ -111,7 +117,7 @@ class PlatformReleaseService:
                 arch,
                 channel,
                 release_version,
-                [artifact, feed_artifact],
+                [artifact] if feed_artifact is None else [artifact, feed_artifact],
                 compatibility,
                 expected_sequence,
             )
@@ -119,7 +125,7 @@ class PlatformReleaseService:
             "platform": platform,
             "feed_name": feed_name,
             "feed": feed,
-            "feed_artifact_id": feed_artifact.id,
+            "feed_artifact_id": feed_artifact.id if feed_artifact else None,
             "version_code": version_code,
             "manifest": manifest,
         }

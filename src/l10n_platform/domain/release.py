@@ -151,7 +151,7 @@ class DownloadStatView(Contract):
 
 class PlatformReleaseInput(Contract):
     release_version: str = Field(min_length=1, max_length=32)
-    platform: Literal["windows", "linux", "android"]
+    platform: Literal["windows", "linux", "android", "web"]
     arch: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
     channel: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$")
     artifact_id: str = Field(min_length=1, max_length=36)

@@ -129,6 +129,33 @@ def create_server(admin):
         )
 
     @server.tool()
+    async def channel_status(
+        project_id: UUID, platform: Platform, arch: str, channel: str = "stable"
+    ) -> dict[str, Any]:
+        """Read the latest signed channel manifest for a project platform."""
+        return await admin.call(
+            "GET", f"/projects/{project_id}/channels/{platform}/{arch}/{channel}"
+        )
+
+    @server.tool()
+    async def check_update(
+        project_id: UUID, platform: Platform, arch: str, channel: str = "stable", sequence: int = 0
+    ) -> dict[str, Any]:
+        """Check whether a remote signed channel sequence is newer than a local sequence."""
+        manifest = await admin.call(
+            "GET", f"/projects/{project_id}/channels/{platform}/{arch}/{channel}"
+        )
+        signed = manifest["data"].get("signed", {})
+        remote = signed.get("sequence", 0)
+        return {
+            "data": {
+                "available": remote > sequence,
+                "sequence": remote,
+                "version": signed.get("release", {}).get("version"),
+            }
+        }
+
+    @server.tool()
     async def list_resource_pools() -> dict[str, Any]:
         """List resource pools and their project ownership."""
         return await admin.call("GET", "/resource-pools")

@@ -47,6 +47,8 @@ def test_stdio_mcp_uses_live_admin_api(app, admin, m2):
                 "get_run",
                 "inspect_repository",
                 "onboard_repository",
+                "channel_status",
+                "check_update",
                 "usage_stats",
                 "kaggle_stats",
                 "list_builds",
