@@ -25,6 +25,7 @@ from l10n_platform.storage.models import (
     Project,
     Release,
     RepositoryBinding,
+    Run,
 )
 
 router = APIRouter(prefix="/api/admin/v1", tags=["releases"])
@@ -129,7 +130,16 @@ def publish_release(
         )
         return result(request, release_data(release))
     if (release.release_lock or {}).get("delivery_intent") == "android_website":
-        if release.state != "RESERVED" or body.source_sha not in (None, release.source_sha):
+        if release.state == "PUBLISHED":
+            head = db.get(ChannelHead, (project_id, "android", "arm64-v8a", "stable"))
+            if (
+                head is None
+                or (head.manifest_json.get("signed") or {}).get("release", {}).get("version")
+                != release.version
+            ):
+                raise DomainError("PRECONDITION_FAILED", 409, "Android 渠道签发回执缺失")
+            return result(request, release_data(release))
+        if body.source_sha not in (None, release.source_sha):
             raise DomainError("SOURCE_CONFLICT", 409, "Android 发行来源未锁定")
         project = db.get(Project, project_id)
         if project is None or not project.enabled or project.page_visibility != "public":
@@ -159,6 +169,20 @@ def publish_release(
             {},
             head.sequence if head else 0,
         )
+        for run in db.scalars(select(Run).where(Run.project_id == project_id)):
+            checkpoint = (run.spec or {}).get("android_publish") or {}
+            if (
+                checkpoint.get("version") == release.version
+                and checkpoint.get("artifact_id") == artifact.id
+            ):
+                run.spec = {
+                    **run.spec,
+                    "android_publish": {
+                        **checkpoint,
+                        "manifest": outcome["manifest"],
+                        "state": "PUBLISHED",
+                    },
+                }
         audit(
             db,
             actor.id,
