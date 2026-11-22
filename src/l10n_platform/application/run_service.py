@@ -22,6 +22,7 @@ from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
     Artifact,
     BuildJob,
+    ChannelHead,
     Operation,
     Project,
     RepositoryBinding,
@@ -677,44 +678,79 @@ class RunService:
         if self.platform_releases is None:
             raise DomainError("CAPABILITY_MISSING", 409, "Android 渠道发布服务尚未配置")
         built = self._step_result(run_id, "ANDROID_BUILD")
+        manual = False
         with write_transaction(self.sessions) as db:
             run = self._fence(db, run_id, token)
             project = db.get(Project, run.project_id)
-            artifact = db.get(Artifact, built.get("artifact_id"))
-            if (
-                artifact is None
-                or artifact.project_id != project.id
-                or artifact.candidate_sha != run.spec["source_head"]
-            ):
-                raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建制品回执不一致")
+            checkpoint = dict(run.spec.get("android_publish") or {})
+            if checkpoint:
+                release = versioning.require(db, project.id, checkpoint["version"])
+                artifact = db.get(Artifact, checkpoint["artifact_id"])
+                if artifact is None or artifact.release_id != release.id:
+                    raise DomainError("ARTIFACT_MISMATCH", 409, "Android 发布检查点不一致")
+            else:
+                artifact = db.get(Artifact, built.get("artifact_id"))
+                if (
+                    artifact is None
+                    or artifact.project_id != project.id
+                    or artifact.candidate_sha != run.spec["source_head"]
+                ):
+                    raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建制品回执不一致")
+                release = versioning.reserve(db, project.id)
+                release.source_sha = run.spec["source_head"]
+                release.release_lock = {
+                    "delivery_intent": "android_website",
+                    "hosted_download": {
+                        "artifact_id": artifact.id,
+                        "sha256": artifact.sha256,
+                        "kind": artifact.kind,
+                        "candidate_sha": artifact.candidate_sha,
+                        "name": "app-release.apk",
+                    },
+                    "artifact_ids": [artifact.id],
+                }
+                checkpoint = {"version": release.version, "artifact_id": artifact.id}
+                run.spec = {**run.spec, "android_publish": checkpoint}
             if project.page_visibility != "public":
                 raise DomainError("CONFIG_BLOCKED", 409, "请先公开客户项目页")
-            release = versioning.reserve(db, project.id)
-            artifact.release_id = release.id
-            artifact.stage, artifact.visibility = "final", "public"
-            release.source_sha = run.spec["source_head"]
-            release.release_lock = {
-                "delivery_intent": "android_website",
-                "hosted_download": {
+            policy = effective_config(db, project.id)["schedule"]["content"] or {}
+            manual = (
+                policy.get("release_publish_mode", "automatic") == "manual"
+                and release.state != "PUBLISHED"
+            )
+            if release.state == "RESERVED" and not manual:
+                artifact.stage, artifact.visibility = "final", "public"
+                release.state, release.published_at = "PUBLISHED", int(time.time())
+            if release.state == "RESERVED":
+                return_result = {
+                    "state": "AWAITING_APPROVAL",
+                    "version": release.version,
                     "artifact_id": artifact.id,
-                    "sha256": artifact.sha256,
-                    "kind": artifact.kind,
-                    "candidate_sha": artifact.candidate_sha,
-                    "name": "app-release.apk",
-                },
-                "artifact_ids": [artifact.id],
-            }
-            release.state, release.published_at = "PUBLISHED", int(time.time())
-            version, artifact_id = release.version, artifact.id
-        outcome = self.platform_releases.publish(
-            project.id, version, "android", "arm64-v8a", "stable", artifact_id, {}, 0
-        )
-        return {
-            "state": "PUBLISHED",
-            "version": version,
-            "artifact_id": artifact_id,
-            "manifest": outcome["manifest"],
-        }
+                }
+            elif release.state == "PUBLISHED":
+                head = db.get(ChannelHead, (project.id, "android", "arm64-v8a", "stable"))
+                outcome = self.platform_releases.publish_in_transaction(
+                    db,
+                    project.id,
+                    release.version,
+                    "android",
+                    "arm64-v8a",
+                    "stable",
+                    artifact.id,
+                    {},
+                    head.sequence if head else 0,
+                )
+                return_result = {
+                    "state": "PUBLISHED",
+                    "version": release.version,
+                    "artifact_id": artifact.id,
+                    "manifest": outcome["manifest"],
+                }
+            else:
+                raise DomainError("PRECONDITION_FAILED", 409, "Android 发行状态无效")
+        if manual:
+            raise RunDeferred("WAITING_RESOURCE", "ANDROID_APPROVAL_PENDING", 60)
+        return return_result
 
     def _deploy_web(self, run_id, token):
         published = self._step_result(run_id, "PUBLISH")

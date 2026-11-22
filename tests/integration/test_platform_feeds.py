@@ -82,7 +82,7 @@ def test_android_version_code_is_monotonic(app, m3):
     assert failed.status_code == 412
     second = publish(admin, m3, second_version, "android", second_id, expected=1)
     assert second.status_code == 200, second.text
-    assert second.json()["data"]["version_code"] == 3
+    assert second.json()["data"]["version_code"] == 2
     assert second.json()["data"]["manifest"]["signed"]["sequence"] == 2
 
 

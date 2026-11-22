@@ -1,5 +1,6 @@
 """Database-free Ed25519 channel updater for local Linux and Web targets."""
 
+import ctypes
 import hashlib
 import json
 import os
@@ -161,6 +162,28 @@ def download_verified(artifact, destination, timeout=120):
     return _download_stream(artifact, destination, timeout)
 
 
+def atomic_link(root, destination, previous):
+    """Atomically switch a symlink, exchanging an existing entity when needed."""
+    root = Path(root)
+    link = root.with_name(f".{root.name}.{os.getpid()}.link")
+    link.unlink(missing_ok=True)
+    os.symlink(os.path.relpath(destination, root.parent), link)
+    old_entity = None
+    if root.exists() and not root.is_symlink():
+        old_entity = Path(previous)
+        old_entity.parent.mkdir(parents=True, exist_ok=True)
+        result = ctypes.CDLL(None, use_errno=True).renameat2(
+            -100, str(root).encode(), -100, str(link).encode(), 2
+        )
+        if result != 0:
+            link.unlink(missing_ok=True)
+            raise OSError(ctypes.get_errno(), "atomic entity exchange failed")
+        os.replace(link, old_entity)
+    else:
+        os.replace(link, root)
+    return old_entity
+
+
 def update_linux(manifest_url, public_key, current, target, *, idle=lambda: True, timeout=120):
     if not idle():
         return {"state": "BUSY"}
@@ -176,14 +199,10 @@ def update_linux(manifest_url, public_key, current, target, *, idle=lambda: True
     versioned = versions / f"{target.name}-{signed['release']['version']}-{signed['sequence']}"
     artifact = download_verified(installable_artifact(signed, "linux"), versioned, timeout)
     artifact.chmod(artifact.stat().st_mode | 0o111)
-    link = target.with_name(f".{target.name}.{os.getpid()}.link")
-    link.unlink(missing_ok=True)
-    if target.exists() and not target.is_symlink():
-        old_version = versions / f"{target.name}-previous"
-        old_version.unlink(missing_ok=True)
-        os.replace(target, old_version)
-    os.symlink(os.path.relpath(artifact, target.parent), link)
-    os.replace(link, target)
+    previous = versions / f"{target.name}-previous"
+    old_entity = atomic_link(target, artifact, previous)
+    if old_entity is not None and old_entity != previous:
+        old_entity.unlink(missing_ok=True)
     return {
         "state": "UPDATED",
         "sequence": signed["sequence"],
@@ -215,6 +234,9 @@ def update_web(
         raise UpdateError("web update staging directory already exists")
     staging.mkdir()
     total = files = 0
+    old = None
+    old_dir = None
+    switched = False
     try:
         with zipfile.ZipFile(archive) as bundle:
             if len(bundle.infolist()) > 10000:
@@ -241,37 +263,30 @@ def update_web(
             raise UpdateError("web archive has no index.html")
         os.replace(staging, version)
         old = os.readlink(root) if root.is_symlink() else None
-        old_dir = None
-        if root.exists() and not root.is_symlink():
-            old_dir = versions / f"{root.name}-previous"
-            if old_dir.exists():
-                import shutil
+        old_dir = versions / f"{root.name}-previous"
+        if old_dir.exists() and old_dir.is_dir():
+            import shutil
 
-                shutil.rmtree(old_dir)
-            os.replace(root, old_dir)
-        link = root.with_name(f".{root.name}.{os.getpid()}.link")
-        link.unlink(missing_ok=True)
-        os.symlink(os.path.relpath(version, root.parent), link)
-        os.replace(link, root)
+            shutil.rmtree(old_dir)
+        atomic_link(root, version, old_dir)
+        switched = True
         if reload is not None:
-            try:
-                reload()
-            except Exception:
-                rollback = root.with_name(f".{root.name}.{os.getpid()}.rollback")
-                rollback.unlink(missing_ok=True)
-                if old is not None:
-                    os.symlink(old, rollback)
-                    os.replace(rollback, root)
-                elif old_dir is not None and old_dir.exists():
-                    os.replace(old_dir, root)
-                else:
-                    root.unlink(missing_ok=True)
-                raise
+            reload()
     except Exception:
         if staging.exists():
             import shutil
 
             shutil.rmtree(staging)
+        if switched:
+            rollback = root.with_name(f".{root.name}.{os.getpid()}.rollback")
+            rollback.unlink(missing_ok=True)
+            if old is not None:
+                os.symlink(old, rollback)
+                os.replace(rollback, root)
+            elif old_dir is not None and old_dir.exists():
+                atomic_link(root, old_dir, old_dir)
+            else:
+                root.unlink(missing_ok=True)
         raise
     archive.unlink(missing_ok=True)
     return {
