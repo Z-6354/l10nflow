@@ -143,7 +143,7 @@ def publish_release(
                 break
         if release.state == "PUBLISHED":
             if (
-                body.source_sha != release.source_sha
+                (body.source_sha is not None and body.source_sha != release.source_sha)
                 or body.artifact_ids != expected_artifacts
                 or not isinstance(receipt, dict)
             ):
