@@ -70,7 +70,7 @@ import org.json.JSONObject
 /** Generated signed-channel updater. Call check from an Activity or startup coordinator. */
 object L10nFlowUpdate {
     private fun quote(value: String): String {
-        val out = StringBuilder("\\\"")
+        val out = StringBuilder("\"")
         value.forEach { ch ->
             when (ch) {
                 '\\' -> out.append("\\\\")
@@ -80,10 +80,10 @@ object L10nFlowUpdate {
                 '\n' -> out.append("\\n")
                 '\r' -> out.append("\\r")
                 '\t' -> out.append("\\t")
-                else -> if (ch.code < 0x20 || ch.code > 0x7f) out.append("\\u%04x".format(ch.code)) else out.append(ch)
+                else -> if (ch.code < 0x20) out.append("\\u%04x".format(ch.code)) else out.append(ch)
             }
         }
-        return out.append("\\\"").toString()
+        return out.append("\"").toString()
     }
     private fun canonical(value: Any?): String = when (value) {
         is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") { key -> quote(key) + ":" + canonical(value.get(key)) }

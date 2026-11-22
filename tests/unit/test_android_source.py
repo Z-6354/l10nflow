@@ -26,6 +26,8 @@ def test_android_source_patch_injects_https_config_and_permission(tmp_path):
     assert "https://l10nflow.example" in Path(result["config"]).read_text()
     kotlin = Path(result["source"]).read_text()
     assert "JSONObject.quote" not in kotlin
+    assert "ch.code > 0x7f" not in kotlin
+    assert "private fun quote" in kotlin
     assert "instanceFollowRedirects = false" in kotlin
     assert "manifest too large" in kotlin
     assert "1048576" in kotlin
