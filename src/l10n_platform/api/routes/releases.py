@@ -130,14 +130,24 @@ def publish_release(
         )
         return result(request, release_data(release))
     if (release.release_lock or {}).get("delivery_intent") == "android_website":
+        lock = release.release_lock or {}
+        record = lock.get("hosted_download") or {}
+        expected_artifacts = [record.get("artifact_id")]
+        receipt = None
+        for run in db.scalars(select(Run).where(Run.project_id == project_id)):
+            checkpoint = (run.spec or {}).get("android_publish") or {}
+            if checkpoint.get("version") == release.version and checkpoint.get(
+                "artifact_id"
+            ) == record.get("artifact_id"):
+                receipt = checkpoint.get("manifest")
+                break
         if release.state == "PUBLISHED":
-            head = db.get(ChannelHead, (project_id, "android", "arm64-v8a", "stable"))
             if (
-                head is None
-                or (head.manifest_json.get("signed") or {}).get("release", {}).get("version")
-                != release.version
+                body.source_sha != release.source_sha
+                or body.artifact_ids != expected_artifacts
+                or not isinstance(receipt, dict)
             ):
-                raise DomainError("PRECONDITION_FAILED", 409, "Android 渠道签发回执缺失")
+                raise DomainError("SOURCE_CONFLICT", 409, "Android 发布重放输入与不可变回执不一致")
             return result(request, release_data(release))
         if body.source_sha not in (None, release.source_sha):
             raise DomainError("SOURCE_CONFLICT", 409, "Android 发行来源未锁定")
@@ -145,8 +155,6 @@ def publish_release(
         if project is None or not project.enabled or project.page_visibility != "public":
             raise DomainError("CONFIG_BLOCKED", 409, "需要先启用并公开客户项目页")
         artifact = db.get(Artifact, body.artifact_ids[0]) if len(body.artifact_ids) == 1 else None
-        lock = release.release_lock or {}
-        record = lock.get("hosted_download") or {}
         if (
             artifact is None
             or artifact.id != record.get("artifact_id")
