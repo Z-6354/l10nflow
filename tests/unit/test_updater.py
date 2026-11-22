@@ -92,7 +92,10 @@ def test_updater_idle_gate_and_atomic_linux_replace(tmp_path, monkeypatch):
     )
     result = update_linux("https://example.test/manifest", public, {"sequence": 0}, target)
     assert result["state"] == "UPDATED" and target.read_bytes() == payload
-    assert (tmp_path / ".l10nflow-versions/app.AppImage-previous").read_bytes() == b"old"
+    assert (
+        next((tmp_path / ".l10nflow-versions").glob("app.AppImage-previous-*")).read_bytes()
+        == b"old"
+    )
 
 
 def test_web_update_uses_safe_archive_and_atomic_switch(tmp_path, monkeypatch):
@@ -139,7 +142,12 @@ def test_web_update_uses_safe_archive_and_atomic_switch(tmp_path, monkeypatch):
 
     result = update_web("https://example.test/manifest", public, {"sequence": 0}, root)
     assert result["state"] == "UPDATED" and (root / "index.html").read_text() == "new"
-    assert (tmp_path / ".l10nflow-web-versions/site-previous/index.html").read_text() == "old"
+    assert (
+        next((tmp_path / ".l10nflow-web-versions").glob("site-previous-*"))
+        .joinpath("index.html")
+        .read_text()
+        == "old"
+    )
 
 
 def test_web_reload_failure_restores_previous_link(tmp_path, monkeypatch):
@@ -238,3 +246,21 @@ def test_web_archive_path_traversal_is_rejected(tmp_path, monkeypatch):
 
     with pytest.raises(UpdateError):
         update_web("https://example.test/manifest", public, {"sequence": 0}, tmp_path / "site")
+
+
+def test_atomic_link_rejects_missing_renameat2_without_leaking_link(tmp_path, monkeypatch):
+    from l10n_platform.updater import atomic_link
+
+    target = tmp_path / "app"
+    target.write_text("old")
+    destination = tmp_path / "new"
+    destination.write_text("new")
+
+    class Libc:
+        pass
+
+    monkeypatch.setattr("l10n_platform.updater.ctypes.CDLL", lambda *args, **kwargs: Libc())
+    with pytest.raises(UpdateError):
+        atomic_link(target, destination, tmp_path / "previous")
+    assert target.read_text() == "old"
+    assert not list(tmp_path.glob(".*.link"))

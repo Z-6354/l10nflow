@@ -697,6 +697,7 @@ class RunService:
                 ):
                     raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建制品回执不一致")
                 release = versioning.reserve(db, project.id)
+                artifact.release_id = release.id
                 release.source_sha = run.spec["source_head"]
                 release.release_lock = {
                     "delivery_intent": "android_website",
@@ -718,8 +719,10 @@ class RunService:
                 policy.get("release_publish_mode", "automatic") == "manual"
                 and release.state != "PUBLISHED"
             )
+            if release.state == "RESERVED":
+                artifact.stage = "final"
             if release.state == "RESERVED" and not manual:
-                artifact.stage, artifact.visibility = "final", "public"
+                artifact.visibility = "public"
                 release.state, release.published_at = "PUBLISHED", int(time.time())
             if release.state == "RESERVED":
                 return_result = {
@@ -728,18 +731,31 @@ class RunService:
                     "artifact_id": artifact.id,
                 }
             elif release.state == "PUBLISHED":
+                artifact.visibility = "public"
                 head = db.get(ChannelHead, (project.id, "android", "arm64-v8a", "stable"))
-                outcome = self.platform_releases.publish_in_transaction(
-                    db,
-                    project.id,
-                    release.version,
-                    "android",
-                    "arm64-v8a",
-                    "stable",
-                    artifact.id,
-                    {},
-                    head.sequence if head else 0,
-                )
+                saved_manifest = (run.spec.get("android_publish") or {}).get("manifest")
+                if saved_manifest:
+                    outcome = {"manifest": saved_manifest}
+                else:
+                    outcome = self.platform_releases.publish_in_transaction(
+                        db,
+                        project.id,
+                        release.version,
+                        "android",
+                        "arm64-v8a",
+                        "stable",
+                        artifact.id,
+                        {},
+                        head.sequence if head else 0,
+                    )
+                    run.spec = {
+                        **run.spec,
+                        "android_publish": {
+                            **(run.spec.get("android_publish") or {}),
+                            "manifest": outcome["manifest"],
+                            "state": "PUBLISHED",
+                        },
+                    }
                 return_result = {
                     "state": "PUBLISHED",
                     "version": release.version,

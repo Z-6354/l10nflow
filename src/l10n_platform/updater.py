@@ -169,16 +169,31 @@ def atomic_link(root, destination, previous):
     link.unlink(missing_ok=True)
     os.symlink(os.path.relpath(destination, root.parent), link)
     old_entity = None
+    if previous.exists():
+        link.unlink(missing_ok=True)
+        raise UpdateError("unique previous update target already exists")
+    libc = ctypes.CDLL(None, use_errno=True)
+    exchange = getattr(libc, "renameat2", None)
+    if exchange is None:
+        link.unlink(missing_ok=True)
+        raise UpdateError("atomic link exchange is unavailable")
     if root.exists() and not root.is_symlink():
         old_entity = Path(previous)
         old_entity.parent.mkdir(parents=True, exist_ok=True)
-        result = ctypes.CDLL(None, use_errno=True).renameat2(
-            -100, str(root).encode(), -100, str(link).encode(), 2
-        )
+        result = exchange(-100, str(root).encode(), -100, str(link).encode(), 2)
         if result != 0:
             link.unlink(missing_ok=True)
             raise OSError(ctypes.get_errno(), "atomic entity exchange failed")
-        os.replace(link, old_entity)
+        try:
+            os.replace(link, old_entity)
+        except Exception:
+            rollback = root.with_name(f".{root.name}.{os.getpid()}.rollback")
+            rollback.unlink(missing_ok=True)
+            result = exchange(-100, str(root).encode(), -100, str(link).encode(), 2)
+            if result == 0:
+                os.replace(link, rollback)
+                os.replace(rollback, root)
+            raise
     else:
         os.replace(link, root)
     return old_entity
@@ -199,7 +214,7 @@ def update_linux(manifest_url, public_key, current, target, *, idle=lambda: True
     versioned = versions / f"{target.name}-{signed['release']['version']}-{signed['sequence']}"
     artifact = download_verified(installable_artifact(signed, "linux"), versioned, timeout)
     artifact.chmod(artifact.stat().st_mode | 0o111)
-    previous = versions / f"{target.name}-previous"
+    previous = versions / f"{target.name}-previous-{signed['sequence']}-{os.getpid()}"
     old_entity = atomic_link(target, artifact, previous)
     if old_entity is not None and old_entity != previous:
         old_entity.unlink(missing_ok=True)
@@ -263,7 +278,7 @@ def update_web(
             raise UpdateError("web archive has no index.html")
         os.replace(staging, version)
         old = os.readlink(root) if root.is_symlink() else None
-        old_dir = versions / f"{root.name}-previous"
+        old_dir = versions / f"{root.name}-previous-{signed['sequence']}-{os.getpid()}"
         if old_dir.exists() and old_dir.is_dir():
             import shutil
 
