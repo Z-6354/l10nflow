@@ -20,6 +20,7 @@ from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
 from l10n_platform.release import versioning, windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
+    Artifact,
     BuildJob,
     Operation,
     Project,
@@ -73,6 +74,7 @@ class RunService:
         deploy_service=None,
         preview_build=None,
         artifact_store=None,
+        platform_releases=None,
     ):
         self.sessions, self.settings = sessions, settings
         self.extractor = extractor or MissingExtractor()
@@ -83,6 +85,7 @@ class RunService:
         self.deploy_service = deploy_service
         self.preview_build = preview_build
         self.artifact_store = artifact_store
+        self.platform_releases = platform_releases
         self.translation_service = translation_service or TranslationService(
             sessions, vault, settings
         )
@@ -164,6 +167,8 @@ class RunService:
                     steps = (*steps, "WEB_DEPLOY")
             if "android" in platforms:
                 steps = (*steps, "ANDROID_BUILD")
+                if project.page_visibility == "public":
+                    steps = (*steps, "PUBLISH")
         run = Run(
             project_id=project_id,
             kind="LOCALIZE",
@@ -335,10 +340,14 @@ class RunService:
                         result = self._actions_build(run_id, token, step.name.split("_")[0].lower())
                     elif step.name == "PUBLISH":
                         platform = spec.get("scheduled_platform")
-                        result = self._publish_windows(
-                            run_id,
-                            token,
-                            platform=platform if platform in {"web", "linux"} else "windows",
+                        result = (
+                            self._publish_android(run_id, token)
+                            if platform == "android"
+                            else self._publish_windows(
+                                run_id,
+                                token,
+                                platform=platform if platform in {"web", "linux"} else "windows",
+                            )
                         )
                     elif step.name == "PUBLISH_CATALOG":
                         result = self._publish_catalog(run_id, token)
@@ -663,6 +672,49 @@ class RunService:
                 retention_count=self.settings.release_retention_count,
             )
             return {"state": "PUBLISHED", "version": release.version, "artifact_id": artifact.id}
+
+    def _publish_android(self, run_id, token):
+        if self.platform_releases is None:
+            raise DomainError("CAPABILITY_MISSING", 409, "Android 渠道发布服务尚未配置")
+        built = self._step_result(run_id, "ANDROID_BUILD")
+        with write_transaction(self.sessions) as db:
+            run = self._fence(db, run_id, token)
+            project = db.get(Project, run.project_id)
+            artifact = db.get(Artifact, built.get("artifact_id"))
+            if (
+                artifact is None
+                or artifact.project_id != project.id
+                or artifact.candidate_sha != run.spec["source_head"]
+            ):
+                raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建制品回执不一致")
+            if project.page_visibility != "public":
+                raise DomainError("CONFIG_BLOCKED", 409, "请先公开客户项目页")
+            release = versioning.reserve(db, project.id)
+            artifact.release_id = release.id
+            artifact.stage, artifact.visibility = "final", "public"
+            release.source_sha = run.spec["source_head"]
+            release.release_lock = {
+                "delivery_intent": "android_website",
+                "hosted_download": {
+                    "artifact_id": artifact.id,
+                    "sha256": artifact.sha256,
+                    "kind": artifact.kind,
+                    "candidate_sha": artifact.candidate_sha,
+                    "name": "app-release.apk",
+                },
+                "artifact_ids": [artifact.id],
+            }
+            release.state, release.published_at = "PUBLISHED", int(time.time())
+            version, artifact_id = release.version, artifact.id
+        outcome = self.platform_releases.publish(
+            project.id, version, "android", "arm64-v8a", "stable", artifact_id, {}, 0
+        )
+        return {
+            "state": "PUBLISHED",
+            "version": version,
+            "artifact_id": artifact_id,
+            "manifest": outcome["manifest"],
+        }
 
     def _deploy_web(self, run_id, token):
         published = self._step_result(run_id, "PUBLISH")

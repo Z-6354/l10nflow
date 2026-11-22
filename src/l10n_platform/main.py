@@ -103,6 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.platform_releases = PlatformReleaseService(
         app.state.sessions, settings, app.state.artifact_store, app.state.releases
     )
+    app.state.runs.platform_releases = app.state.platform_releases
     started = time.monotonic()
     app.state.bootstrap_available = lambda: bool(
         settings.bootstrap_token

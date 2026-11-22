@@ -1,5 +1,7 @@
 import json
 import time
+from contextlib import contextmanager
+from io import BytesIO
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -70,11 +72,16 @@ def test_updater_idle_gate_and_atomic_linux_replace(tmp_path, monkeypatch):
     ]
     monkeypatch.setattr(
         "l10n_platform.updater._get",
-        lambda url, timeout: (
-            json.dumps(envelope_json).encode() if url.endswith("manifest") else payload,
-            "application/json",
-        ),
+        lambda url, timeout: (json.dumps(envelope_json).encode(), "application/json"),
     )
+
+    @contextmanager
+    def stream(url, timeout, accept="application/json"):
+        response = BytesIO(payload)
+        response.headers = {}
+        yield response
+
+    monkeypatch.setattr("l10n_platform.updater._open", stream)
     target = tmp_path / "app.AppImage"
     target.write_bytes(b"old")
     assert (
@@ -85,7 +92,7 @@ def test_updater_idle_gate_and_atomic_linux_replace(tmp_path, monkeypatch):
     )
     result = update_linux("https://example.test/manifest", public, {"sequence": 0}, target)
     assert result["state"] == "UPDATED" and target.read_bytes() == payload
-    assert (tmp_path / ".app.AppImage.previous").read_bytes() == b"old"
+    assert (tmp_path / ".l10nflow-versions/app.AppImage-previous").read_bytes() == b"old"
 
 
 def test_web_update_uses_safe_archive_and_atomic_switch(tmp_path, monkeypatch):
@@ -115,11 +122,16 @@ def test_web_update_uses_safe_archive_and_atomic_switch(tmp_path, monkeypatch):
     ]
     monkeypatch.setattr(
         "l10n_platform.updater._get",
-        lambda url, timeout: (
-            json.dumps(manifest).encode() if url.endswith("manifest") else payload,
-            "",
-        ),
+        lambda url, timeout: (json.dumps(manifest).encode(), "application/json"),
     )
+
+    @contextmanager
+    def stream(url, timeout, accept="application/json"):
+        response = BytesIO(payload)
+        response.headers = {}
+        yield response
+
+    monkeypatch.setattr("l10n_platform.updater._open", stream)
     root = tmp_path / "site"
     root.mkdir()
     (root / "index.html").write_text("old")
@@ -127,3 +139,102 @@ def test_web_update_uses_safe_archive_and_atomic_switch(tmp_path, monkeypatch):
 
     result = update_web("https://example.test/manifest", public, {"sequence": 0}, root)
     assert result["state"] == "UPDATED" and (root / "index.html").read_text() == "new"
+    assert (tmp_path / ".l10nflow-web-versions/site-previous/index.html").read_text() == "old"
+
+
+def test_web_reload_failure_restores_previous_link(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    key = Ed25519PrivateKey.generate()
+    public = tmp_path / "key.pem"
+    public.write_bytes(
+        key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr("index.html", "new")
+    payload = bundle.getvalue()
+    manifest = envelope(key)
+    manifest["signed"].update(platform="web", expires_at=int(time.time()) + 200)
+    manifest["signed"]["artifacts"][0].update(
+        kind="web_bundle",
+        size=len(payload),
+        sha256=__import__("hashlib").sha256(payload).hexdigest(),
+    )
+    manifest["signatures"] = [
+        {"alg": "Ed25519", "sig": b64url(key.sign(canonical(manifest["signed"])))}
+    ]
+    monkeypatch.setattr(
+        "l10n_platform.updater._get",
+        lambda url, timeout: (json.dumps(manifest).encode(), "application/json"),
+    )
+
+    @contextmanager
+    def stream(url, timeout, accept="application/json"):
+        response = BytesIO(payload)
+        response.headers = {}
+        yield response
+
+    monkeypatch.setattr("l10n_platform.updater._open", stream)
+    root = tmp_path / "site"
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "index.html").write_text("old")
+    root.symlink_to(old, target_is_directory=True)
+    with pytest.raises(RuntimeError):
+        from l10n_platform.updater import update_web
+
+        update_web(
+            "https://example.test/manifest",
+            public,
+            {"sequence": 0},
+            root,
+            reload=lambda: (_ for _ in ()).throw(RuntimeError("reload")),
+        )
+    assert root.is_symlink() and (root / "index.html").read_text() == "old"
+
+
+def test_web_archive_path_traversal_is_rejected(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    key = Ed25519PrivateKey.generate()
+    public = tmp_path / "key.pem"
+    public.write_bytes(
+        key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr("../escape", "bad")
+    payload = bundle.getvalue()
+    manifest = envelope(key)
+    manifest["signed"].update(platform="web", expires_at=int(time.time()) + 200)
+    manifest["signed"]["artifacts"][0].update(
+        kind="web_bundle",
+        size=len(payload),
+        sha256=__import__("hashlib").sha256(payload).hexdigest(),
+    )
+    manifest["signatures"] = [
+        {"alg": "Ed25519", "sig": b64url(key.sign(canonical(manifest["signed"])))}
+    ]
+    monkeypatch.setattr(
+        "l10n_platform.updater._get",
+        lambda url, timeout: (json.dumps(manifest).encode(), "application/json"),
+    )
+
+    @contextmanager
+    def stream(url, timeout, accept="application/json"):
+        response = BytesIO(payload)
+        response.headers = {}
+        yield response
+
+    monkeypatch.setattr("l10n_platform.updater._open", stream)
+    from l10n_platform.updater import update_web
+
+    with pytest.raises(UpdateError):
+        update_web("https://example.test/manifest", public, {"sequence": 0}, tmp_path / "site")

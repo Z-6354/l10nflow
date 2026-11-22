@@ -29,18 +29,74 @@ class UpdateError(RuntimeError):
     pass
 
 
-def _get(url, timeout):
+class _HttpsRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        parsed = urlsplit(newurl)
+        if parsed.scheme != "https" or parsed.hostname != urlsplit(request.full_url).hostname:
+            raise UpdateError("insecure update redirect rejected")
+        return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_HttpsRedirect())
+
+
+def _open(url, timeout, accept="application/json"):
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise UpdateError("update endpoint must use HTTPS")
     request = urllib.request.Request(
-        url, headers={"Accept": "application/json", "User-Agent": "L10nFlow-Updater/1"}
+        url, headers={"Accept": accept, "User-Agent": "L10nFlow-Updater/1"}
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read(64 * 1024 * 1024), response.headers.get("Content-Type", "")
+        return _OPENER.open(request, timeout=timeout)
     except Exception as error:
+        if isinstance(error, UpdateError):
+            raise
         raise UpdateError("update endpoint unavailable") from error
+
+
+def _get(url, timeout, limit=1024 * 1024):
+    try:
+        with _open(url, timeout) as response:
+            length = response.headers.get("Content-Length")
+            if length is not None and int(length) > limit:
+                raise UpdateError("metadata response is too large")
+            data = response.read(limit + 1)
+            if len(data) > limit:
+                raise UpdateError("metadata response is too large")
+            return data, response.headers.get("Content-Type", "")
+    except UpdateError:
+        raise
+    except Exception as error:
+        raise UpdateError("metadata response is invalid") from error
+
+
+def _download_stream(artifact, destination, timeout=120, max_bytes=2 * 1024 * 1024 * 1024):
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+    total = 0
+    digest = hashlib.sha256()
+    try:
+        with (
+            _open(artifact["url"], timeout, "application/octet-stream") as response,
+            temporary.open("wb") as output,
+        ):
+            while block := response.read(1024 * 1024):
+                total += len(block)
+                if total > max_bytes or total > artifact["size"]:
+                    raise UpdateError("download exceeds manifest or service limit")
+                digest.update(block)
+                output.write(block)
+            output.flush()
+            os.fsync(output.fileno())
+        if total != artifact["size"] or digest.hexdigest() != artifact["sha256"]:
+            raise UpdateError("download digest or size does not match manifest")
+        os.replace(temporary, destination)
+        return destination
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def verify_manifest(raw, public_key, *, current_sequence=0, platform=None, now=None):
@@ -102,15 +158,7 @@ def installable_artifact(signed, platform):
 
 
 def download_verified(artifact, destination, timeout=120):
-    data, _ = _get(artifact["url"], timeout)
-    if len(data) != artifact["size"] or hashlib.sha256(data).hexdigest() != artifact["sha256"]:
-        raise UpdateError("download digest or size does not match manifest")
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
-    temporary.write_bytes(data)
-    os.replace(temporary, destination)
-    return destination
+    return _download_stream(artifact, destination, timeout)
 
 
 def update_linux(manifest_url, public_key, current, target, *, idle=lambda: True, timeout=120):
@@ -122,22 +170,20 @@ def update_linux(manifest_url, public_key, current, target, *, idle=lambda: True
         current_sequence=current.get("sequence", 0),
         platform="linux",
     )
-    artifact = download_verified(
-        installable_artifact(signed, "linux"),
-        Path(target).with_name(f".{Path(target).name}.download"),
-        timeout,
-    )
-    artifact.chmod(artifact.stat().st_mode | 0o111)
     target = Path(target)
-    backup = target.with_name(f".{target.name}.previous")
-    if target.exists():
-        os.replace(target, backup)
-    try:
-        os.replace(artifact, target)
-    except Exception:
-        if backup.exists():
-            os.replace(backup, target)
-        raise
+    versions = target.parent / ".l10nflow-versions"
+    versions.mkdir(exist_ok=True)
+    versioned = versions / f"{target.name}-{signed['release']['version']}-{signed['sequence']}"
+    artifact = download_verified(installable_artifact(signed, "linux"), versioned, timeout)
+    artifact.chmod(artifact.stat().st_mode | 0o111)
+    link = target.with_name(f".{target.name}.{os.getpid()}.link")
+    link.unlink(missing_ok=True)
+    if target.exists() and not target.is_symlink():
+        old_version = versions / f"{target.name}-previous"
+        old_version.unlink(missing_ok=True)
+        os.replace(target, old_version)
+    os.symlink(os.path.relpath(artifact, target.parent), link)
+    os.replace(link, target)
     return {
         "state": "UPDATED",
         "sequence": signed["sequence"],
@@ -158,32 +204,69 @@ def update_web(
         platform="web",
     )
     root = Path(target_root)
+    versions = root.parent / ".l10nflow-web-versions"
+    versions.mkdir(exist_ok=True)
+    version = versions / f"{root.name}-{signed['release']['version']}-{signed['sequence']}"
     archive = download_verified(
-        installable_artifact(signed, "web"), root.with_name(f".{root.name}.download"), timeout
+        installable_artifact(signed, "web"), versions / f".{root.name}.zip", timeout
     )
-    version = root.with_name(f"{root.name}.{signed['release']['version']}.{signed['sequence']}")
-    staging = root.with_name(f".{root.name}.{os.getpid()}.staging")
+    staging = versions / f".{root.name}.{os.getpid()}.staging"
     if staging.exists():
         raise UpdateError("web update staging directory already exists")
-    staging.mkdir(parents=True)
+    staging.mkdir()
+    total = files = 0
     try:
         with zipfile.ZipFile(archive) as bundle:
+            if len(bundle.infolist()) > 10000:
+                raise UpdateError("web archive has too many files")
             for item in bundle.infolist():
                 name = Path(item.filename)
                 if item.is_dir() or name.is_absolute() or ".." in name.parts:
                     raise UpdateError("web archive contains an unsafe path")
+                if (
+                    item.file_size > 512 * 1024 * 1024
+                    or total + item.file_size > 2 * 1024 * 1024 * 1024
+                ):
+                    raise UpdateError("web archive exceeds extraction limits")
                 item_path = staging / name
                 item_path.parent.mkdir(parents=True, exist_ok=True)
-                item_path.write_bytes(bundle.read(item))
+                with bundle.open(item) as source, item_path.open("wb") as output:
+                    while block := source.read(1024 * 1024):
+                        total += len(block)
+                        if total > 2 * 1024 * 1024 * 1024:
+                            raise UpdateError("web archive exceeds extraction limits")
+                        output.write(block)
+                files += 1
         if not (staging / "index.html").is_file():
             raise UpdateError("web archive has no index.html")
         os.replace(staging, version)
-        previous = root.with_name(f"{root.name}.previous")
-        if root.exists():
-            os.replace(root, previous)
-        os.replace(version, root)
+        old = os.readlink(root) if root.is_symlink() else None
+        old_dir = None
+        if root.exists() and not root.is_symlink():
+            old_dir = versions / f"{root.name}-previous"
+            if old_dir.exists():
+                import shutil
+
+                shutil.rmtree(old_dir)
+            os.replace(root, old_dir)
+        link = root.with_name(f".{root.name}.{os.getpid()}.link")
+        link.unlink(missing_ok=True)
+        os.symlink(os.path.relpath(version, root.parent), link)
+        os.replace(link, root)
         if reload is not None:
-            reload()
+            try:
+                reload()
+            except Exception:
+                rollback = root.with_name(f".{root.name}.{os.getpid()}.rollback")
+                rollback.unlink(missing_ok=True)
+                if old is not None:
+                    os.symlink(old, rollback)
+                    os.replace(rollback, root)
+                elif old_dir is not None and old_dir.exists():
+                    os.replace(old_dir, root)
+                else:
+                    root.unlink(missing_ok=True)
+                raise
     except Exception:
         if staging.exists():
             import shutil
