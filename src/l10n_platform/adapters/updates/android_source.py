@@ -69,11 +69,27 @@ import org.json.JSONObject
 
 /** Generated signed-channel updater. Call check from an Activity or startup coordinator. */
 object L10nFlowUpdate {
+    private fun quote(value: String): String {
+        val out = StringBuilder("\\\"")
+        value.forEach { ch ->
+            when (ch) {
+                '\\' -> out.append("\\\\")
+                '"' -> out.append("\\\"")
+                '\b' -> out.append("\\b")
+                '\u000c' -> out.append("\\f")
+                '\n' -> out.append("\\n")
+                '\r' -> out.append("\\r")
+                '\t' -> out.append("\\t")
+                else -> if (ch.code < 0x20 || ch.code > 0x7f) out.append("\\u%04x".format(ch.code)) else out.append(ch)
+            }
+        }
+        return out.append("\\\"").toString()
+    }
     private fun canonical(value: Any?): String = when (value) {
-        is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") { key -> JSONObject.quote(key) + ":" + canonical(value.get(key)) }
+        is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") { key -> quote(key) + ":" + canonical(value.get(key)) }
         is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
         JSONObject.NULL -> "null"
-        is String -> JSONObject.quote(value)
+        is String -> quote(value)
         is Number, is Boolean -> value.toString()
         else -> throw SecurityException("unsupported manifest value")
     }
@@ -101,7 +117,9 @@ object L10nFlowUpdate {
             val connection = URL(context.resources.getString(endpoint)).openConnection() as HttpURLConnection
             connection.instanceFollowRedirects = false
             if (connection.url.protocol != "https") throw SecurityException("HTTPS required")
-            val signed = verify(context, JSONObject(connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }))
+            val manifestBytes = connection.inputStream.use { it.readNBytes(1048577) }
+            if (manifestBytes.size > 1048576) throw SecurityException("manifest too large")
+            val signed = verify(context, JSONObject(manifestBytes.toString(Charsets.UTF_8)))
             val saved = context.getSharedPreferences("l10nflow-update", Context.MODE_PRIVATE).getLong("sequence", 0)
             val sequence = signed.getLong("sequence")
             if (sequence <= saved) return@thread onResult(null)
@@ -109,7 +127,7 @@ object L10nFlowUpdate {
             val url = artifact.getString("url")
             if (!url.startsWith("https://")) throw SecurityException("HTTPS required")
             val expectedSize = artifact.getLong("size")
-            if (expectedSize <= 0 || expectedSize > 2147483648L) throw SecurityException("invalid APK size")
+            if (expectedSize <= 0 || expectedSize > __MAX_DOWNLOAD_BYTES__L) throw SecurityException("invalid APK size")
             val apk = URL(url).openConnection() as HttpURLConnection
             apk.instanceFollowRedirects = false
             if (apk.url.protocol != "https") throw SecurityException("HTTPS required")
@@ -118,7 +136,7 @@ object L10nFlowUpdate {
             var total = 0L
             apk.inputStream.use { input -> file.outputStream().use { output ->
                 val buffer = ByteArray(1024 * 1024)
-                while (true) { val count = input.read(buffer); if (count < 0) break; total += count; if (total > expectedSize || total > 2147483648L) throw SecurityException("APK size limit"); digest.update(buffer, 0, count); output.write(buffer, 0, count) }
+                while (true) { val count = input.read(buffer); if (count < 0) break; total += count; if (total > expectedSize || total > __MAX_DOWNLOAD_BYTES__L) throw SecurityException("APK size limit"); digest.update(buffer, 0, count); output.write(buffer, 0, count) }
             } }
             if (total != expectedSize || digest.digest().joinToString("") { "%02x".format(it) } != artifact.getString("sha256")) throw SecurityException("APK digest mismatch")
             context.getSharedPreferences("l10nflow-update", Context.MODE_PRIVATE).edit().putLong("sequence", sequence).apply()
@@ -135,7 +153,7 @@ def _safe_output(root: Path, relative: Path) -> Path:
     current = root
     for part in relative.parts:
         current /= part
-        if current.exists() and current.is_symlink():
+        if current.is_symlink():
             raise DomainError("SOURCE_INVALID", 409, "Android 输出路径包含符号链接")
     if not current.parent.resolve().is_relative_to(root):
         raise DomainError("SOURCE_INVALID", 409, "Android 输出路径越界")
@@ -161,7 +179,12 @@ def patch_android_source(root: Path, config: AndroidUpdateConfig):
     if application is None:
         raise DomainError("SOURCE_INVALID", 409, "Android Application 节点无效")
     provider_name = "androidx.core.content.FileProvider"
-    if not any(node.tag == "provider" and node.get(name) == provider_name for node in application):
+    if not any(
+        node.tag == "provider"
+        and node.get(name) == provider_name
+        and node.get(f"{{{ANDROID_NS}}}authorities") == "${applicationId}.fileprovider"
+        for node in application
+    ):
         provider = ET.SubElement(
             application,
             "provider",
@@ -200,5 +223,8 @@ def patch_android_source(root: Path, config: AndroidUpdateConfig):
     )
     source = _safe_output(root, KOTLIN_PATH)
     source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text(KOTLIN, encoding="utf-8")
+    source.write_text(
+        KOTLIN.replace("__MAX_DOWNLOAD_BYTES__", str(config.max_download_bytes)),
+        encoding="utf-8",
+    )
     return {"manifest": str(manifest_path), "config": str(values), "source": str(source)}

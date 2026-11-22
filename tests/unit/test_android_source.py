@@ -24,6 +24,26 @@ def test_android_source_patch_injects_https_config_and_permission(tmp_path):
     assert (tmp_path / "app/src/main/res/xml/l10nflow_paths.xml").is_file()
     assert Path(result["source"]).is_file()
     assert "https://l10nflow.example" in Path(result["config"]).read_text()
+    kotlin = Path(result["source"]).read_text()
+    assert "JSONObject.quote" not in kotlin
+    assert "instanceFollowRedirects = false" in kotlin
+    assert "manifest too large" in kotlin
+    assert "1048576" in kotlin
+    assert "2147483648" in kotlin
+
+
+def test_android_source_rejects_dangling_output_symlink(tmp_path):
+    manifest = tmp_path / "app/src/main/AndroidManifest.xml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+        "<application /></manifest>"
+    )
+    values = tmp_path / "app/src/main/res/values"
+    values.parent.mkdir(parents=True, exist_ok=True)
+    values.symlink_to(tmp_path / "outside", target_is_directory=True)
+    with pytest.raises(DomainError):
+        patch_android_source(tmp_path, AndroidUpdateConfig("https://example.test/feed"))
 
 
 @pytest.mark.parametrize("url", ["http://example.test/feed", "https://user:pass@example.test/feed"])
