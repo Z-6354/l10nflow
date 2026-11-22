@@ -28,6 +28,16 @@ COMPATIBILITY_KEYS = {
 }
 
 
+def compatible_value(value):
+    if value is None or isinstance(value, (str, bool, int)) and not isinstance(value, float):
+        return True
+    if isinstance(value, list):
+        return all(compatible_value(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and compatible_value(item) for key, item in value.items())
+    return False
+
+
 def public_base(settings) -> str:
     value = (settings.public_base_url or "").rstrip("/")
     parsed = urlsplit(value)
@@ -186,7 +196,11 @@ class ReleaseService:
             raise DomainError("PRECONDITION_FAILED", 409, "此发行仅供网页下载")
         if release.state != "PUBLISHED":
             raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
-        if not isinstance(compatibility, dict) or set(compatibility) - COMPATIBILITY_KEYS:
+        if (
+            not isinstance(compatibility, dict)
+            or set(compatibility) - COMPATIBILITY_KEYS
+            or not compatible_value(compatibility)
+        ):
             raise DomainError("CONFIG_INVALID", 422, "兼容性字段无效")
         entries = []
         selected = set((release.release_lock or {}).get("artifact_ids") or [])

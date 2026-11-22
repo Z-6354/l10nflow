@@ -173,3 +173,20 @@ def test_android_manual_approval_signs_before_exposing_artifact(app, m3, tmp_pat
         release = versioning.require(db, m3["project_id"], version)
         assert release.state == "RESERVED"
         assert db.get(Artifact, artifact_id).visibility == "private"
+
+
+def test_channel_rejects_float_compatibility_values(app, m3):
+    version, artifact_id, _ = installer_release(app, m3, b"compatibility")
+    response = m3["admin"].post(
+        f"{PREFIX}/projects/{m3['project_id']}/platform-releases",
+        json={
+            "release_version": version,
+            "platform": "android",
+            "arch": "arm64-v8a",
+            "channel": "stable",
+            "artifact_id": artifact_id,
+            "compatibility": {"pack_schema": {"version": 1e-6}},
+            "expected_sequence": 0,
+        },
+    )
+    assert response.status_code == 422, response.text
