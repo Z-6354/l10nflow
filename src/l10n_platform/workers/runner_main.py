@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from l10n_platform.adapters.kaggle import KaggleRunner
@@ -14,6 +15,7 @@ from l10n_platform.application.scheduled_windows import ScheduledWindows
 from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
 from l10n_platform.application.windows_collection import WindowsCollection
+from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.artifacts.store import ArtifactStore
 from l10n_platform.security.secrets import SecretVault
 from l10n_platform.storage.db import check_schema, make_engine, session_factory
@@ -89,18 +91,41 @@ def runner(settings, *, once=False, stop=None):
             translation_service=TranslationService(sessions, vault, settings),
         )
         if once:
+            prune(
+                store,
+                sessions,
+                older_than_seconds=settings.artifact_cleanup_hours * 3600,
+                apply=True,
+            )
             processed = service.tick()
             print(f"Processed {processed} localization runs")
             return processed
-        run_workers(service, settings.runner_concurrency, stop)
+        run_workers(
+            service,
+            settings.runner_concurrency,
+            stop,
+            maintenance=lambda: prune(
+                store,
+                sessions,
+                older_than_seconds=settings.artifact_cleanup_hours * 3600,
+                apply=True,
+            ),
+        )
     finally:
         engine.dispose()
 
 
-def run_workers(service, concurrency, stop, *, logger=logger):
+def run_workers(service, concurrency, stop, *, logger=logger, maintenance=None):
+    last_maintenance = 0.0
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         pending = set()
         while not stop.is_set():
+            if maintenance is not None and time.monotonic() - last_maintenance >= 60:
+                try:
+                    maintenance()
+                except Exception as error:
+                    logger.error("Maintenance failed class=%s", type(error).__name__)
+                last_maintenance = time.monotonic()
             capacity = concurrency - len(pending)
             if capacity:
                 try:

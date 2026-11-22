@@ -11,6 +11,7 @@ from sqlalchemy.orm import aliased
 
 from l10n_platform.application import source_workspace
 from l10n_platform.application.candidate_commit import write_candidate
+from l10n_platform.application.cleanup import cleanup_run_workspace
 from l10n_platform.application.config_service import effective_config
 from l10n_platform.application.onboarding import pending_initial_release
 from l10n_platform.application.translation_service import TranslationService
@@ -913,6 +914,7 @@ class RunService:
             run.result = {"steps": list(run.spec.get("steps", STEPS))}
             run.lease_expires_at, run.next_retry_at = 0, 0
             run.updated_at = now
+            cleanup_run_workspace(db, self.settings, run)
             audit(db, "runner", "LOCALIZATION_RUN_SUCCEEDED", run_id, run.project_id, {})
 
     def _running_step(self, db, run_id):
@@ -961,6 +963,7 @@ class RunService:
             run.updated_at = now
             if state == "FAILED":
                 self._finish_windows_job(db, run, "FAILED", code, now)
+                cleanup_run_workspace(db, self.settings, run)
             audit(
                 db,
                 "runner",
@@ -1020,5 +1023,6 @@ class RunService:
             ):
                 job.state, job.updated_at = "CANCELLED", now
             self._finish_windows_job(db, run, "CANCELLED", "CANCELLED", now)
+            cleanup_run_workspace(db, self.settings, run)
             audit(db, actor, "LOCALIZATION_RUN_CANCELLED", run_id, run.project_id, {})
             return run

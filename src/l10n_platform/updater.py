@@ -198,7 +198,26 @@ def atomic_link(root, destination, previous):
     return old_entity
 
 
-def update_linux(manifest_url, public_key, current, target, *, idle=lambda: True, timeout=120):
+def _trim_history(directory, prefix, retain_history):
+    if retain_history < 0:
+        raise UpdateError("history retention must be non-negative")
+    rows = sorted(
+        directory.glob(f"{prefix}-*"), key=lambda path: path.stat().st_mtime, reverse=True
+    )
+    for old in rows[retain_history + 1 :]:
+        if old.is_symlink():
+            old.unlink()
+        elif old.is_dir():
+            import shutil
+
+            shutil.rmtree(old)
+        elif old.is_file():
+            old.unlink()
+
+
+def update_linux(
+    manifest_url, public_key, current, target, *, idle=lambda: True, retain_history=1, timeout=120
+):
     if not idle():
         return {"state": "BUSY"}
     signed = verify_manifest(
@@ -217,6 +236,7 @@ def update_linux(manifest_url, public_key, current, target, *, idle=lambda: True
     old_entity = atomic_link(target, artifact, previous)
     if old_entity is not None and old_entity != previous:
         old_entity.unlink(missing_ok=True)
+    _trim_history(versions, target.name, retain_history)
     return {
         "state": "UPDATED",
         "sequence": signed["sequence"],
@@ -226,7 +246,15 @@ def update_linux(manifest_url, public_key, current, target, *, idle=lambda: True
 
 
 def update_web(
-    manifest_url, public_key, current, target_root, *, idle=lambda: True, reload=None, timeout=120
+    manifest_url,
+    public_key,
+    current,
+    target_root,
+    *,
+    idle=lambda: True,
+    reload=None,
+    retain_history=1,
+    timeout=120,
 ):
     if not idle():
         return {"state": "BUSY"}
@@ -303,6 +331,7 @@ def update_web(
                 root.unlink(missing_ok=True)
         raise
     archive.unlink(missing_ok=True)
+    _trim_history(versions, root.name, retain_history)
     return {
         "state": "UPDATED",
         "sequence": signed["sequence"],

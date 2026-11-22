@@ -39,6 +39,7 @@ def main():
     updater.add_argument("target", type=Path)
     updater.add_argument("--sequence", type=int, default=0)
     updater.add_argument("--mode", choices=["linux", "web"], default="linux")
+    updater.add_argument("--retain-history", type=non_negative_hours, default=1)
     commands.add_parser("doctor", help="Check schema and local toolchain")
     commands.add_parser(
         "init-secrets", help="Create an independent 0600 master key; never overwrite"
@@ -85,7 +86,11 @@ def main():
         print(
             json.dumps(
                 update(
-                    args.manifest_url, args.public_key, {"sequence": args.sequence}, args.target
+                    args.manifest_url,
+                    args.public_key,
+                    {"sequence": args.sequence},
+                    args.target,
+                    retain_history=args.retain_history,
                 ),
                 ensure_ascii=False,
             )

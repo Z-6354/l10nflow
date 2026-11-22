@@ -69,3 +69,9 @@ M0 没有生产发布者或真实资源密钥，备份恢复测试仅在临时�
 `scripts/verify.py` 运行测试、静态检查、后端契约检查、TS 契约比较和前端生产构建，并生成当前版本的 `docs/verification-m4-m7.json`；更早回执仅为历史记录。回执记录 UTC 时间、基线 Git HEAD 与实现文件摘要；未经提交的代码不冒称拥有新的 commit SHA。
 
 测试依赖中 Starlette 对 anyio BlockingPortal 别名存在一条上游弃用警告。当前测试正常通过，不过滤该警告。未进行生产负载、安全渗透、真实浏览器操作、cn2 网络或各客户端平台测试。M0 不应直接被标作完整生产发行平台。
+
+## Phase 4.2 本地更新与回收
+
+Android 源码适配器 `android_source.patch_android_source` 注入 HTTPS 渠道地址、可选 Ed25519 公钥、APK 摘要校验入口、FileProvider 和 `REQUEST_INSTALL_PACKAGES` 声明。渠道配置拒绝 HTTP、凭据 URL 和超过 2 GiB 的下载上限。
+
+`l10nflow updater` 的 `--retain-history` 控制本地版本目录保留数，默认保留当前版本和一份历史版本。Linux 与 Web 更新使用版本化目录和原子软链切换。运行进入成功、失败或取消终态后，清理器只删除标记为 `.incomplete-*` 或 `.tmp` 的源码暂存项，跳过镜像、正式部署目录和活跃运行。runner 每 60 秒以及 `--once` 启动时执行受数据库引用和宽限期保护的 artifact prune。
