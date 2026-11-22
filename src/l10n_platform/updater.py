@@ -201,8 +201,17 @@ def atomic_link(root, destination, previous):
 def _trim_history(directory, prefix, retain_history):
     if retain_history < 0:
         raise UpdateError("history retention must be non-negative")
+    current_link = directory.parent / prefix
+    protected = set()
+    if current_link.is_symlink():
+        protected.add(current_link.resolve())
+    protected.update(
+        path.resolve() for path in directory.glob(f"{prefix}-previous-*") if path.exists()
+    )
     rows = sorted(
-        directory.glob(f"{prefix}-*"), key=lambda path: path.stat().st_mtime, reverse=True
+        (path for path in directory.glob(f"{prefix}-*") if path.resolve() not in protected),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
     )
     for old in rows[retain_history + 1 :]:
         if old.is_symlink():

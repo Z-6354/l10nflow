@@ -264,3 +264,19 @@ def test_atomic_link_rejects_missing_renameat2_without_leaking_link(tmp_path, mo
         atomic_link(target, destination, tmp_path / "previous")
     assert target.read_text() == "old"
     assert not list(tmp_path.glob(".*.link"))
+
+
+def test_updater_history_never_removes_current_target(tmp_path):
+    from l10n_platform.updater import _trim_history
+
+    versions = tmp_path / "versions"
+    versions.mkdir()
+    current = versions / "app-2"
+    current.write_text("current")
+    link = tmp_path / "app"
+    link.symlink_to(current)
+    old = versions / "app-old"
+    old.write_text("old")
+    _trim_history(versions, "app", 0)
+    assert link.is_symlink() and link.resolve() == current
+    assert current.exists()

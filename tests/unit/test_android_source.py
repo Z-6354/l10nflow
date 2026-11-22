@@ -9,7 +9,10 @@ from l10n_platform.domain.errors import DomainError
 def test_android_source_patch_injects_https_config_and_permission(tmp_path):
     manifest = tmp_path / "app/src/main/AndroidManifest.xml"
     manifest.parent.mkdir(parents=True)
-    manifest.write_text('<manifest><application android:label="App" /></manifest>')
+    manifest.write_text(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+        '<application android:label="App" /></manifest>'
+    )
     result = patch_android_source(
         tmp_path,
         AndroidUpdateConfig(
