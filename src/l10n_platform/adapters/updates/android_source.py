@@ -2,7 +2,6 @@
 
 # ruff: noqa: E501
 
-import html
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -216,16 +215,35 @@ def patch_android_source(root: Path, config: AndroidUpdateConfig):
     )
     values = _safe_output(root, VALUES_PATH)
     values.parent.mkdir(parents=True, exist_ok=True)
-    key = html.escape(config.public_key_pem or "", quote=False)
-    app_name = html.escape(localized_name(config.application_name), quote=False)
-    values.write_text(
-        "<resources>\n"
-        f'    <string name="app_name">{app_name}</string>\n'
-        f'    <string name="l10nflow_channel_url" translatable="false">{html.escape(config.channel_url)}</string>\n'
-        f'    <string name="l10nflow_public_key" translatable="false">{key}</string>\n'
-        "</resources>\n",
-        encoding="utf-8",
-    )
+    try:
+        values_tree = (
+            ET.parse(values) if values.is_file() else ET.ElementTree(ET.Element("resources"))
+        )
+        resources = values_tree.getroot()
+        if resources.tag != "resources":
+            raise ET.ParseError("resources root required")
+    except ET.ParseError:
+        raise DomainError("SOURCE_INVALID", 409, "Android values XML 无效") from None
+    names = {
+        "app_name": localized_name(config.application_name),
+        "l10nflow_channel_url": config.channel_url,
+        "l10nflow_public_key": config.public_key_pem or "",
+    }
+    for resource_name, value in names.items():
+        node = next(
+            (
+                item
+                for item in resources
+                if item.tag == "string" and item.get("name") == resource_name
+            ),
+            None,
+        )
+        if node is None:
+            node = ET.SubElement(resources, "string", {"name": resource_name})
+        node.text = value
+        if resource_name != "app_name":
+            node.set("translatable", "false")
+    values_tree.write(values, encoding="utf-8", xml_declaration=True)
     source = _safe_output(root, KOTLIN_PATH)
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text(

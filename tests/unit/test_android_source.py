@@ -35,6 +35,23 @@ def test_android_source_patch_injects_https_config_and_permission(tmp_path):
     assert "2147483648" in kotlin
 
 
+def test_android_source_updates_existing_app_name_without_duplicate(tmp_path):
+    manifest = tmp_path / "app/src/main/AndroidManifest.xml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+        "<application /></manifest>"
+    )
+    values = tmp_path / "app/src/main/res/values"
+    values.mkdir(parents=True)
+    (values / "strings.xml").write_text(
+        '<resources><string name="app_name">Old</string></resources>'
+    )
+    result = patch_android_source(tmp_path, AndroidUpdateConfig("https://example.test/feed"))
+    assert Path(result["config"]).read_text().count('name="app_name"') == 1
+    assert "T3 Code中文版" in Path(result["config"]).read_text()
+
+
 def test_android_source_rejects_dangling_output_symlink(tmp_path):
     manifest = tmp_path / "app/src/main/AndroidManifest.xml"
     manifest.parent.mkdir(parents=True)
