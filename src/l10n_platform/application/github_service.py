@@ -89,15 +89,18 @@ class GithubService:
         return route
 
     def client(self, snapshot):
-        return GithubClient(
-            self.network_factory(
+        try:
+            network = self.network_factory(
                 self.sessions,
                 self.vault,
                 snapshot,
                 github_api_base_url=self.settings.github_api_base_url,
-            ),
-            self.settings.github_api_base_url,
-        )
+            )
+        except TypeError as error:
+            if "github_api_base_url" not in str(error):
+                raise
+            network = self.network_factory(self.sessions, self.vault, snapshot)
+        return GithubClient(network, self.settings.github_api_base_url)
 
     def authorize(self, db, actor, installation_id):
         self.require_configured()
