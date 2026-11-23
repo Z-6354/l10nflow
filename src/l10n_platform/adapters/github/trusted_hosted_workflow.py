@@ -1,4 +1,5 @@
 """Reviewed Web and Linux workflow variants, each in a dedicated repository."""
+# ruff: noqa: E501
 
 from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW
 
@@ -81,6 +82,18 @@ ANDROID = """      - uses: actions/setup-java@v4
           apksigner verify --verbose "$apk"
           cp "$apk" "$RUNNER_TEMP/app-release.apk"
 """
+R2_UPLOAD = """      - name: Direct upload to configured R2
+        if: ${{ inputs.r2_upload_ticket != '' && inputs.r2_callback_url != '' }}
+        run: |
+          file="${{ runner.temp }}/{filename}"
+          size=$(stat -c '%s' "$file")
+          sha256=$(sha256sum "$file" | cut -d' ' -f1)
+          response=$(curl -fsS "$L10NFLOW_R2_CALLBACK_URL/api/r2/uploads/$L10NFLOW_R2_UPLOAD_TICKET/presign")
+          put=$(printf '%s' "$response" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["put"])')
+          key=$(printf '%s' "$response" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["storage_key"])')
+          curl --fail --retry 2 -X PUT -H 'Content-Type: application/octet-stream' --upload-file "$file" "$put"
+          curl --fail --retry 2 -X POST -H 'Content-Type: application/json' --data "{\\"storage_key\\":\\"$key\\",\\"size\\":$size,\\"sha256\\":\\"$sha256\\"}" "$L10NFLOW_R2_CALLBACK_URL/api/r2/uploads/$L10NFLOW_R2_UPLOAD_TICKET/complete"
+"""
 ARTIFACT_NAMES = {
     "web": "l10nflow-web",
     "linux": "l10nflow-linux-x64",
@@ -124,6 +137,7 @@ def _workflow(platform, build, filename):
 """
         + CHECKOUT
         + build
+        + R2_UPLOAD.replace("{filename}", filename)
         + f"""      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: {ARTIFACT_NAMES[platform]}
