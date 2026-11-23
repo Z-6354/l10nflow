@@ -70,7 +70,7 @@ def runner(settings, *, once=False, stop=None):
                     HostedCollection(builds, settings.workspace_root, platform),
                     platform=platform,
                 )
-                for platform in ("web", "linux")
+                for platform in ("web", "linux", "android")
             },
             deploy_service=DeployService(sessions, settings, store),
             preview_build=PreviewBuild(

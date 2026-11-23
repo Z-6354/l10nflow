@@ -64,14 +64,40 @@ LINUX = """      - name: Install Linux packaging prerequisites
           cp "${files[0]}" "$RUNNER_TEMP/T3-Code-$BUILD_VERSION-x64.AppImage"
 """
 
-ARTIFACT_NAMES = {"web": "l10nflow-web", "linux": "l10nflow-linux-x64"}
-BUILD_KINDS = {"windows": "installer", "linux": "installer", "web": "web_bundle"}
-BUILD_ARCHES = {"windows": "x64", "linux": "x64", "web": "any"}
+ANDROID = """      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Build signed Android APK
+        working-directory: source
+        run: |
+          corepack pnpm install --frozen-lockfile
+          npx expo prebuild --platform android --no-install
+          ./gradlew :app:assembleRelease
+          apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          apksigner verify --verbose "$apk"
+          cp "$apk" "$RUNNER_TEMP/app-release.apk"
+"""
+ARTIFACT_NAMES = {
+    "web": "l10nflow-web",
+    "linux": "l10nflow-linux-x64",
+    "android": "l10nflow-android",
+}
+BUILD_KINDS = {
+    "windows": "installer",
+    "linux": "installer",
+    "web": "web_bundle",
+    "android": "installer",
+}
+BUILD_ARCHES = {"windows": "x64", "linux": "x64", "web": "any", "android": "arm64-v8a"}
 
 
 def output_name(platform, version):
     if platform == "web":
         return "web-bundle.zip"
+    if platform == "android":
+        return "app-release.apk"
     suffix = "exe" if platform == "windows" else "AppImage"
     return f"T3-Code-{version}-x64.{suffix}"
 
@@ -107,4 +133,5 @@ WORKFLOWS = {
     "windows": DISPATCH_WORKFLOW,
     "web": _workflow("web", WEB, "web-bundle.zip"),
     "linux": _workflow("linux", LINUX, "T3-Code-${{ env.BUILD_VERSION }}-x64.AppImage"),
+    "android": _workflow("android", ANDROID, "app-release.apk"),
 }

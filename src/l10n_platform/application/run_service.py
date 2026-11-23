@@ -333,9 +333,15 @@ class RunService:
                         result = self._write(run_id, spec, token)
                     elif step.name == "COMMIT":
                         result = self._commit(run_id, token)
-                    elif step.name in {"ANDROID_BUILD", "WINDOWS_LOCAL_BUILD"}:
-                        platform = "android" if step.name == "ANDROID_BUILD" else "windows"
-                        result = self._preview(platform, run_id, token)
+                    elif step.name == "ANDROID_BUILD":
+                        result = (
+                            self._actions_build(run_id, token, "android")
+                            if spec.get("build_execution", "cloud") == "cloud"
+                            and "android" in self.hosted_builds
+                            else self._preview("android", run_id, token)
+                        )
+                    elif step.name == "WINDOWS_LOCAL_BUILD":
+                        result = self._preview("windows", run_id, token)
                     elif step.name == "WINDOWS_BUILD":
                         result = self._windows_build(run_id, token)
                     elif step.name in {"WEB_BUILD", "LINUX_BUILD"}:

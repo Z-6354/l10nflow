@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from l10n_platform.adapters.deploy.web_atomic import extract_archive
 from l10n_platform.adapters.github.trusted_hosted_workflow import output_name
 from l10n_platform.adapters.github.windows_artifact import verify_single_file_archive
+from l10n_platform.application.preview_build import validate_apk
 from l10n_platform.domain.errors import DomainError
 
 
@@ -37,6 +38,8 @@ class HostedCollection:
                 entry = extracted / "index.html"
                 if not entry.is_file() or entry.stat().st_size == 0:
                     raise DomainError("BUILD_INVALID", 409, "Web 构建缺少入口")
+            elif self.platform == "android":
+                validate_apk(output, output.stat().st_size)
             else:
                 with output.open("rb") as source:
                     header = source.read(20)
