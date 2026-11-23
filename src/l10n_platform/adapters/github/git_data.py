@@ -6,11 +6,18 @@ from l10n_platform.domain.errors import DomainError
 
 
 class GithubGitData:
-    def __init__(self, network, base_url=None):
-        self.network, self.base_url = network, (base_url or "https://api.github.com").rstrip("/")
+    def __init__(self, network, base_url=None, token=None):
+        self.network, self.base_url, self.token = (
+            network,
+            (base_url or "https://api.github.com").rstrip("/"),
+            token,
+        )
 
     def _json(self, method, path, body=None):
-        response = self.network.request(method, f"{self.base_url}{path}", json=body)
+        options = {"json": body}
+        if self.token is not None:
+            options["token"] = self.token
+        response = self.network.request(method, f"{self.base_url}{path}", **options)
         if response.status_code not in {200, 201}:
             raise DomainError(
                 "GITHUB_DELIVERY_FAILED", 503, "GitHub Git Data 操作失败", retryable=True
@@ -26,6 +33,9 @@ class GithubGitData:
         return self._json(
             "POST", f"/repos/{repository}/git/trees", {"base_tree": base_tree, "tree": entries}
         )["sha"]
+
+    def get_commit(self, repository, sha):
+        return self._json("GET", f"/repos/{repository}/git/commits/{sha}")
 
     def commit(self, repository, message, tree, parent):
         return self._json(

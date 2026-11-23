@@ -68,11 +68,13 @@ class GithubCandidateDelivery:
             _, owner, name, repo_id, _, _, _ = destination
             snapshot = self.github.network_snapshot(db, project_id)
         client = self.github.client(snapshot)
+        token = client.installation_token(self.settings)
         guard()
-        git = GithubGitData(client.network, self.settings.github_api_base_url)
+        git = GithubGitData(client.network, self.settings.github_api_base_url, token)
         parent = subprocess.check_output(
-            ["git", "-C", directory, "rev-parse", "HEAD"], text=True
+            ["git", "-C", directory, "rev-parse", f"{sha}^"], text=True
         ).strip()
+        parent_tree = git.get_commit(f"{owner}/{name}", parent)["tree"]["sha"]
         paths = subprocess.check_output(
             ["git", "-C", directory, "ls-tree", "-r", "--name-only", "HEAD"], text=True
         ).splitlines()
@@ -82,7 +84,7 @@ class GithubCandidateDelivery:
             data = subprocess.check_output(["git", "-C", directory, "show", f"HEAD:{path}"])
             blob = git.blob(f"{owner}/{name}", data.decode("utf-8"))
             entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob})
-        tree = git.tree(f"{owner}/{name}", parent, entries)
+        tree = git.tree(f"{owner}/{name}", parent_tree, entries)
         commit = git.commit(f"{owner}/{name}", f"l10nflow candidate {run_id}", tree, parent)
         ref = f"heads/l10nflow/candidate/{run_id}"
         git.update_ref(f"{owner}/{name}", ref, commit, force=False)
