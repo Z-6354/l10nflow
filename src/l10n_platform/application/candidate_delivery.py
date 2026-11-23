@@ -58,6 +58,41 @@ class GithubCandidateDelivery:
             raise DomainError("CREDENTIAL_REVOKED", 409, "本地化仓库连接已撤销")
         return (binding.id, owner, name, repo_id, target, connection.id, connection.installation_id)
 
+    def _push_git_data(self, project_id, run_id, directory, sha, guard):
+        import subprocess
+
+        from l10n_platform.adapters.github.git_data import GithubGitData
+
+        with self.sessions() as db:
+            destination = self._destination(db, project_id)
+            _, owner, name, repo_id, _, _, _ = destination
+            snapshot = self.github.network_snapshot(db, project_id)
+        client = self.github.client(snapshot)
+        guard()
+        git = GithubGitData(client.network, self.settings.github_api_base_url)
+        parent = subprocess.check_output(
+            ["git", "-C", directory, "rev-parse", "HEAD"], text=True
+        ).strip()
+        paths = subprocess.check_output(
+            ["git", "-C", directory, "ls-tree", "-r", "--name-only", "HEAD"], text=True
+        ).splitlines()
+        entries = []
+        for path in paths:
+            guard()
+            data = subprocess.check_output(["git", "-C", directory, "show", f"HEAD:{path}"])
+            blob = git.blob(f"{owner}/{name}", data.decode("utf-8"))
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob})
+        tree = git.tree(f"{owner}/{name}", parent, entries)
+        commit = git.commit(f"{owner}/{name}", f"l10nflow candidate {run_id}", tree, parent)
+        ref = f"heads/l10nflow/candidate/{run_id}"
+        git.update_ref(f"{owner}/{name}", ref, commit, force=False)
+        return {
+            "candidate_sha": commit,
+            "candidate_ref": f"refs/{ref}",
+            "github_repo_id": repo_id,
+            "_delivery_destination": destination,
+        }
+
     def authorize_receipt(self, db, project_id, destination):
         # The caller supplies the same BEGIN IMMEDIATE transaction that persists the receipt.
         if self._destination(db, project_id) != destination:
@@ -65,6 +100,8 @@ class GithubCandidateDelivery:
 
     def push(self, project_id, run_id, directory, sha, guard):
         guard()
+        if self.settings.github_incremental_mode:
+            return self._push_git_data(project_id, run_id, directory, sha, guard)
         with self.sessions() as db:
             destination = self._destination(db, project_id)
             _, owner, name, repo_id, target, _, installation_id = destination

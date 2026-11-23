@@ -89,7 +89,10 @@ class GithubService:
         return route
 
     def client(self, snapshot):
-        return GithubClient(self.network_factory(self.sessions, self.vault, snapshot))
+        return GithubClient(
+            self.network_factory(self.sessions, self.vault, snapshot),
+            self.settings.github_api_base_url,
+        )
 
     def authorize(self, db, actor, installation_id):
         self.require_configured()

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     github_proxy_required: bool = True
     github_api_base_url: str = "https://api.github.com"
     github_web_base_url: str = "https://github.com"
+    github_incremental_mode: bool = False
     github_app_id: int | None = None
     github_client_id: str | None = None
     github_client_secret: SecretStr | None = None

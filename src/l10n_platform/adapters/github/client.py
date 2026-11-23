@@ -14,15 +14,16 @@ REQUIRED_PERMISSIONS = {
 
 
 class GithubClient:
-    def __init__(self, network):
+    def __init__(self, network, base_url=None):
         self.network = network
+        self.base_url = (base_url or API).rstrip("/")
 
     def json(self, method, path, token, *, body=None, missing_ok=False):
         if not path.startswith("/") or path.startswith("//"):
             raise DomainError("DESTINATION_DENIED", 422, "GitHub API 路径无效")
         response = self.network.request(
             method,
-            API + path,
+            self.base_url + path,
             token=token,
             json=body,
             headers={"X-GitHub-Api-Version": "2022-11-28"},
