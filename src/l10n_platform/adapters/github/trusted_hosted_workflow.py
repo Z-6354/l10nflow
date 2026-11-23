@@ -84,6 +84,9 @@ ANDROID = """      - uses: actions/setup-java@v4
 """
 R2_UPLOAD = """      - name: Direct upload to configured R2
         if: ${{ inputs.r2_upload_ticket != '' && inputs.r2_callback_url != '' }}
+        env:
+          L10NFLOW_R2_UPLOAD_TICKET: ${{ inputs.r2_upload_ticket }}
+          L10NFLOW_R2_CALLBACK_URL: ${{ inputs.r2_callback_url }}
         run: |
           file="${{ runner.temp }}/{filename}"
           size=$(stat -c '%s' "$file")
@@ -131,14 +134,13 @@ def _workflow(platform, build, filename):
     env:
       BUILD_VERSION: ${{ inputs.installer_version }}
       L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-      L10NFLOW_R2_UPLOAD_TICKET: ${{ inputs.r2_upload_ticket }}
-      L10NFLOW_R2_CALLBACK_URL: ${{ inputs.r2_callback_url }}
     steps:
 """
         + CHECKOUT
         + build
         + R2_UPLOAD.replace("{filename}", filename)
         + f"""      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ inputs.r2_upload_ticket == '' || inputs.r2_callback_url == '' }}
         with:
           name: {ARTIFACT_NAMES[platform]}
           path: ${{{{ runner.temp }}}}/{filename}

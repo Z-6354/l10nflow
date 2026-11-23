@@ -79,7 +79,7 @@ def presign(ticket: str, request: Request):
     return {
         "data": {
             "put": request.app.state.r2.presign_put(
-                row.storage_key, expires_in=max(60, row.expires_at - int(time.time()))
+                row.storage_key, expires_in=max(1, row.expires_at - int(time.time()))
             )[0],
             "storage_key": row.storage_key,
         }
