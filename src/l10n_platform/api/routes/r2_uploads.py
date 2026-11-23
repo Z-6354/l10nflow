@@ -9,7 +9,6 @@ from l10n_platform.api.dependencies import DB, Actor
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import Artifact, R2UploadTicket, Run
-from l10n_platform.storage.transactions import write_transaction
 
 router = APIRouter(prefix="/api", tags=["r2-uploads"])
 
@@ -82,24 +81,23 @@ def complete(ticket: str, request: Request, body: dict, db: DB):
     head = request.app.state.r2.head_object(row.storage_key)
     if head is None or head["content_length"] != body["size"] or len(body["sha256"]) != 64:
         raise DomainError("ARTIFACT_MISMATCH", 409, "R2 对象校验失败")
-    with write_transaction(request.app.state.sessions) as tx:
-        locked = tx.get(R2UploadTicket, row.id)
-        if locked.used_at is not None:
-            raise DomainError("SOURCE_CONFLICT", 409, "直传票据已使用")
-        locked.used_at = int(time.time())
-        artifact = Artifact(
-            project_id=locked.project_id,
-            kind=body.get("kind", "installer"),
-            stage="unsigned",
-            sha256=body["sha256"],
-            size=body["size"],
-            storage_ref=locked.storage_key,
-            storage_backend="r2",
-            storage_key=locked.storage_key,
-            visibility="private",
-            candidate_sha=locked.candidate_sha,
-            created_at=int(time.time()),
-        )
-        tx.add(artifact)
-        tx.flush()
+    locked = db.get(R2UploadTicket, row.id)
+    if locked is None or locked.used_at is not None or locked.expires_at <= int(time.time()):
+        raise DomainError("SOURCE_CONFLICT", 409, "直传票据已使用或过期")
+    locked.used_at = int(time.time())
+    artifact = Artifact(
+        project_id=locked.project_id,
+        kind=body.get("kind", "installer"),
+        stage="unsigned",
+        sha256=body["sha256"],
+        size=body["size"],
+        storage_ref=locked.storage_key,
+        storage_backend="r2",
+        storage_key=locked.storage_key,
+        visibility="private",
+        candidate_sha=locked.candidate_sha,
+        created_at=int(time.time()),
+    )
+    db.add(artifact)
+    db.flush()
     return {"data": {"artifact_id": artifact.id, "storage_key": row.storage_key}}

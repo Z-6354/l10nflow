@@ -26,6 +26,7 @@ from l10n_platform.storage.models import (
     ChannelHead,
     Operation,
     Project,
+    Release,
     RepositoryBinding,
     RepositoryJob,
     Run,
@@ -685,6 +686,10 @@ class RunService:
         if self.platform_releases is None:
             raise DomainError("CAPABILITY_MISSING", 409, "Android 渠道发布服务尚未配置")
         built = self._step_result(run_id, "ANDROID_BUILD")
+        built_artifacts = built.get("artifacts") or []
+        built_artifact_id = built.get("artifact_id") or (
+            built_artifacts[0].get("artifact_id") if len(built_artifacts) == 1 else None
+        )
         manual = False
         with write_transaction(self.sessions) as db:
             run = self._fence(db, run_id, token)
@@ -696,16 +701,17 @@ class RunService:
                 if artifact is None or artifact.release_id != release.id:
                     raise DomainError("ARTIFACT_MISMATCH", 409, "Android 发布检查点不一致")
             else:
-                artifact = db.get(Artifact, built.get("artifact_id"))
+                artifact = db.get(Artifact, built_artifact_id)
                 if (
                     artifact is None
                     or artifact.project_id != project.id
-                    or artifact.candidate_sha != run.spec["source_head"]
+                    or artifact.release_id is None
                 ):
                     raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建制品回执不一致")
-                release = versioning.reserve(db, project.id, "android")
-                artifact.release_id = release.id
-                release.source_sha = run.spec["source_head"]
+                release = db.get(Release, artifact.release_id)
+                if release is None or release.platform != "android":
+                    raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建发行不一致")
+                release.source_sha = artifact.candidate_sha or run.spec["source_head"]
                 release.release_lock = {
                     "delivery_intent": "android_website",
                     "hosted_download": {

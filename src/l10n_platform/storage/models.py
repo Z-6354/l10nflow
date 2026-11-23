@@ -72,6 +72,7 @@ class Project(Base):
     windows_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     linux_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     web_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    android_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     row_version: Mapped[int] = mapped_column(default=1)
     created_at: Mapped[int] = mapped_column(Integer)
 
