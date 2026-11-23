@@ -83,7 +83,7 @@ ANDROID = """      - uses: actions/setup-java@v4
           cp "$apk" "$RUNNER_TEMP/app-release.apk"
 """
 R2_UPLOAD = """      - name: Direct upload to configured R2
-        if: ${{ inputs.r2_upload_ticket != '' && inputs.r2_callback_url != '' }}
+        if: ${{{{ inputs.r2_upload_ticket != '' && inputs.r2_callback_url != '' }}}}
         env:
           L10NFLOW_R2_UPLOAD_TICKET: ${{ inputs.r2_upload_ticket }}
           L10NFLOW_R2_CALLBACK_URL: ${{ inputs.r2_callback_url }}

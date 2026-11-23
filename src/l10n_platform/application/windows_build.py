@@ -83,7 +83,9 @@ class WindowsBuild:
             allow_public=allow_public,
             require_public=target.public,
             workflow=WORKFLOWS[self.platform],
-            previous_blobs=PREVIOUS_DISPATCH_BLOBS if self.platform == "windows" else (),
+            previous_blobs=PREVIOUS_DISPATCH_BLOBS
+            if self.platform in {"windows", "web", "linux", "android"}
+            else (),
         )
         guard()
         return repo, token, preflight
