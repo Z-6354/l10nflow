@@ -68,22 +68,36 @@ class GithubCandidateDelivery:
             _, owner, name, repo_id, _, _, _ = destination
             snapshot = self.github.network_snapshot(db, project_id)
         client = self.github.client(snapshot)
-        token = client.installation_token(self.settings)
+        app_token = client.installation_token(self.settings)
+        token = client.verify_repository(owner, name, repo_id, destination[6], app_token)
         guard()
         git = GithubGitData(client.network, self.settings.github_api_base_url, token)
         parent = subprocess.check_output(
             ["git", "-C", directory, "rev-parse", f"{sha}^"], text=True
         ).strip()
         parent_tree = git.get_commit(f"{owner}/{name}", parent)["tree"]["sha"]
-        paths = subprocess.check_output(
-            ["git", "-C", directory, "ls-tree", "-r", "--name-only", sha], text=True
-        ).splitlines()
+        listing = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                directory,
+                "ls-tree",
+                "-r",
+                "-z",
+                "--format=%(objectmode) %(objecttype) %(objectname) %(path)",
+                sha,
+            ]
+        )
         entries = []
-        for path in paths:
+        for record in listing.rstrip(b"\\0").split(b"\\0"):
+            mode, kind, blob_sha, raw_path = record.split(b" ", 3)
+            if kind != b"blob":
+                continue
             guard()
+            path = raw_path.decode("utf-8")
             data = subprocess.check_output(["git", "-C", directory, "show", f"{sha}:{path}"])
-            blob = git.blob(f"{owner}/{name}", data.decode("utf-8"))
-            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob})
+            blob = git.blob(f"{owner}/{name}", data)
+            entries.append({"path": path, "mode": mode.decode(), "type": "blob", "sha": blob})
         tree = git.tree(f"{owner}/{name}", parent_tree, entries)
         commit = git.commit(f"{owner}/{name}", f"l10nflow candidate {run_id}", tree, parent)
         ref = f"heads/l10nflow/candidate/{run_id}"

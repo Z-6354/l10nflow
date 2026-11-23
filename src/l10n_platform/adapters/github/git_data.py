@@ -25,8 +25,14 @@ class GithubGitData:
         return response.json()
 
     def blob(self, repository, content):
+        import base64
+
+        if isinstance(content, bytes):
+            content, encoding = base64.b64encode(content).decode(), "base64"
+        else:
+            encoding = "utf-8"
         return self._json(
-            "POST", f"/repos/{repository}/git/blobs", {"content": content, "encoding": "utf-8"}
+            "POST", f"/repos/{repository}/git/blobs", {"content": content, "encoding": encoding}
         )["sha"]
 
     def tree(self, repository, base_tree, entries):
@@ -41,16 +47,25 @@ class GithubGitData:
         return self._json(
             "POST",
             f"/repos/{repository}/git/commits",
-            {"message": message, "tree": tree, "parents": [parent]},
+            {
+                "message": message,
+                "tree": tree,
+                "parents": [parent],
+                "author": {"name": "L10nFlow", "email": "l10nflow@users.noreply.github.com"},
+                "committer": {"name": "L10nFlow", "email": "l10nflow@users.noreply.github.com"},
+            },
         )["sha"]
 
     def update_ref(self, repository, ref, sha, force=False):
         path = f"/repos/{repository}/git/refs/{quote(ref, safe='')}"
         try:
-            return self._json("PATCH", path, {"sha": sha, "force": force})
+            current = self._json("GET", path)
         except DomainError:
-            if force:
-                raise
             return self._json(
-                "POST", "/repos/" + repository + "/git/refs", {"ref": "refs/" + ref, "sha": sha}
+                "POST", f"/repos/{repository}/git/refs", {"ref": f"refs/{ref}", "sha": sha}
             )
+        if current.get("object", {}).get("sha") == sha:
+            return current
+        if not force:
+            raise DomainError("SOURCE_CONFLICT", 409, "GitHub candidate ref 已指向其他提交")
+        return self._json("PATCH", path, {"sha": sha, "force": True})
