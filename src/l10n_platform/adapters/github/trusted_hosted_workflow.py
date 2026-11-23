@@ -72,10 +72,12 @@ ANDROID = """      - uses: actions/setup-java@v4
       - name: Build signed Android APK
         working-directory: source
         run: |
+          cd apps/mobile
           corepack pnpm install --frozen-lockfile
           npx expo prebuild --platform android --no-install
-          ./gradlew :app:assembleRelease
-          apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          cd android
+          ./gradlew :app:assembleRelease -Pandroid.injected.build.abi=arm64-v8a
+          apk=app/build/outputs/apk/release/app-release.apk
           apksigner verify --verbose "$apk"
           cp "$apk" "$RUNNER_TEMP/app-release.apk"
 """

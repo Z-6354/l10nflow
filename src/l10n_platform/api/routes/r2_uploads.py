@@ -46,7 +46,9 @@ def issue(run_id: str, request: Request, db: DB, actor: Actor):
             "ticket": token,
             "storage_key": key,
             "expires_at": row.expires_at,
-            "put": request.app.state.r2.presign_put(key)[0],
+            "put": request.app.state.r2.presign_put(
+                key, expires_in=request.app.state.settings.r2_upload_ticket_ttl_seconds
+            )[0],
         },
     )
 
@@ -78,7 +80,16 @@ def complete(ticket: str, request: Request, body: dict, db: DB):
         or not isinstance(body.get("sha256"), str)
     ):
         raise DomainError("ARTIFACT_MISMATCH", 409, "直传回执无效")
+    run = db.get(Run, row.run_id)
+    if (
+        run is None
+        or run.state in {"SUCCEEDED", "FAILED", "CANCELLED"}
+        or (run.spec or {}).get("source_head") != row.candidate_sha
+    ):
+        raise DomainError("SOURCE_CONFLICT", 409, "运行票据已失效")
+    db.rollback()
     head = request.app.state.r2.head_object(row.storage_key)
+    db.begin()
     if head is None or head["content_length"] != body["size"] or len(body["sha256"]) != 64:
         raise DomainError("ARTIFACT_MISMATCH", 409, "R2 对象校验失败")
     locked = db.get(R2UploadTicket, row.id)
