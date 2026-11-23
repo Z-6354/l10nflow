@@ -93,7 +93,10 @@ class GithubGitData:
                     time.sleep(0.25 * (attempt + 1))
             if current is None or current.get("object", {}).get("sha") != sha:
                 raise DomainError(
-                    "SOURCE_CONFLICT", 409, "GitHub candidate ref 创建回执不一致"
+                    "GITHUB_DELIVERY_FAILED",
+                    503,
+                    "GitHub candidate ref 创建回执暂不可确认",
+                    retryable=True,
                 ) from None
             return created
         if current.get("object", {}).get("sha") == sha:
