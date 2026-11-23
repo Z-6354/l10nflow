@@ -141,7 +141,11 @@ def download(artifact_id: str, filename: str, request: Request):
         request.headers.get("if-none-match"),
     )
     cache_control = "no-store" if artifact.website_only else "public, max-age=3600"
-    if artifact.storage_backend == "r2" and artifact.storage_key and request.app.state.r2.enabled:
+    if (
+        artifact.storage_backend == "r2_public"
+        and artifact.storage_key
+        and request.app.state.r2.enabled
+    ):
         if event_id is not None:
             _finish(sessions, event_id, "redirect", 0)
         return RedirectResponse(
