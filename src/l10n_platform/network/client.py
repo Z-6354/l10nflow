@@ -50,7 +50,7 @@ class NetworkClient:
         purpose="github",
         allowed_hosts=None,
     ):
-        validate_destination(url, purpose, allowed_hosts)
+        validate_destination(url, purpose, allowed_hosts, self.github_api_base_url)
         accept = "application/vnd.github+json" if purpose == "github" else "application/json"
         request_headers = {
             "Accept": accept,

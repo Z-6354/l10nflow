@@ -16,6 +16,8 @@ def materialize(client, repository, head, destination, paths, guard=lambda: None
     if tree_response.status_code != 200 or tree_response.json().get("truncated"):
         raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 文件树不完整")
     allowed = tuple(paths or ())
+    if not allowed:
+        raise DomainError("CONFIG_BLOCKED", 409, "增量模式必须配置明确源文件路径")
     root = Path(destination)
     staging = root.parent / f".{root.name}.{uuid.uuid4().hex}.tmp"
     staging.mkdir(parents=True, exist_ok=True)

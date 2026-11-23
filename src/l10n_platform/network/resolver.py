@@ -106,7 +106,9 @@ def actions_artifact_url(url: str) -> httpx.URL:
     return parsed
 
 
-def validate_destination(url: str, purpose: str = "github", allowed_hosts=None):
+def validate_destination(
+    url: str, purpose: str = "github", allowed_hosts=None, github_api_base_url=None
+):
     if purpose == "github_actions_artifact":
         return actions_artifact_url(url)
     try:
@@ -122,7 +124,7 @@ def validate_destination(url: str, purpose: str = "github", allowed_hosts=None):
         if parsed.fragment or any(ord(c) < 32 or c.isspace() for c in url):
             raise DomainError("DESTINATION_DENIED", 422, "目的地址无效")
         return
-    if purpose != "github" or parsed.hostname not in {
+    github_hosts = {
         "api.github.com",
         "github.com",
         "raw.githubusercontent.com",
@@ -130,7 +132,12 @@ def validate_destination(url: str, purpose: str = "github", allowed_hosts=None):
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
         "uploads.github.com",
-    }:
+    }
+    if github_api_base_url:
+        custom_host = urlsplit(github_api_base_url).hostname
+        if custom_host:
+            github_hosts.add(custom_host)
+    if purpose != "github" or parsed.hostname not in github_hosts:
         raise DomainError("DESTINATION_DENIED", 422, "目的地址不在批准范围内")
     if parsed.fragment or any(ord(c) < 32 or c.isspace() for c in url):
         raise DomainError("DESTINATION_DENIED", 422, "目的地址无效")
