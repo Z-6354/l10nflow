@@ -39,6 +39,7 @@ def release_data(db, release, project):
 
     return {
         "version": release.version,
+        "platform": release.platform,
         "source_sha": release.source_sha,
         "published_at": release.published_at or release.created_at,
         "files": [
@@ -123,15 +124,19 @@ def releases(
 
 
 @router.get("/projects/{slug}/releases/{version}")
-def release(slug: str, version: str, request: Request, db: DB):
+def release(slug: str, version: str, request: Request, db: DB, platform: str | None = None):
     row = public_project(db, slug)
-    value = db.scalar(
-        select(Release).where(
-            Release.project_id == row.id,
-            Release.version == version,
-            Release.state == "PUBLISHED",
-        )
+    query = select(Release).where(
+        Release.project_id == row.id,
+        Release.version == version,
+        Release.state == "PUBLISHED",
     )
+    if platform is not None:
+        query = query.where(Release.platform == platform)
+    values = list(db.scalars(query))
+    if len(values) > 1:
+        raise DomainError("CONFIG_INVALID", 409, "同版本存在多个平台，请指定 platform")
+    value = values[0] if values else None
     if value is None:
         raise DomainError("NOT_FOUND", 404, "版本不存在")
     return {"data": release_data(db, value, row), "meta": {"request_id": request.state.request_id}}

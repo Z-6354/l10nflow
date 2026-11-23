@@ -22,6 +22,7 @@ class ReleaseView(Contract):
     id: str
     version: str
     state: str
+    platform: str = "legacy"
     source_sha: str | None
     created_at: int
     website_download_only: bool = False

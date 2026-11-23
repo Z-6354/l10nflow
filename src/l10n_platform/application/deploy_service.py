@@ -93,7 +93,7 @@ class DeployService:
         with write_transaction(self.sessions) as db:
             if authorize is not None:
                 authorize(db)
-            release = versioning.require(db, project_id, release_version)
+            release = versioning.require(db, project_id, release_version, "web")
             if release.state != "PUBLISHED":
                 raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
             artifact = db.get(Artifact, artifact_id)

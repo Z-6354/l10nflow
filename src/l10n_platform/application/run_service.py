@@ -570,7 +570,7 @@ class RunService:
                 with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     for path, content in run.spec["rendered_catalogs"].items():
                         archive.writestr(path, content)
-                release = versioning.reserve(db, run.project_id)
+                release = versioning.reserve(db, run.project_id, "legacy")
                 release.source_sha = run.spec["source_head"]
                 artifact = self.artifact_store.put(
                     db,
@@ -593,7 +593,7 @@ class RunService:
                 saved = {"version": release.version, "artifact_id": artifact.id}
                 run.spec = {**run.spec, "catalog_release": saved}
             else:
-                release = versioning.require(db, run.project_id, saved["version"])
+                release = versioning.require(db, run.project_id, saved["version"], "legacy")
             policy = effective_config(db, run.project_id)["schedule"]["content"] or {}
             project = db.get(Project, run.project_id)
             if release.state != "PUBLISHED" and (
@@ -685,7 +685,7 @@ class RunService:
             project = db.get(Project, run.project_id)
             checkpoint = dict(run.spec.get("android_publish") or {})
             if checkpoint:
-                release = versioning.require(db, project.id, checkpoint["version"])
+                release = versioning.require(db, project.id, checkpoint["version"], "android")
                 artifact = db.get(Artifact, checkpoint["artifact_id"])
                 if artifact is None or artifact.release_id != release.id:
                     raise DomainError("ARTIFACT_MISMATCH", 409, "Android 发布检查点不一致")
@@ -697,7 +697,7 @@ class RunService:
                     or artifact.candidate_sha != run.spec["source_head"]
                 ):
                     raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建制品回执不一致")
-                release = versioning.reserve(db, project.id)
+                release = versioning.reserve(db, project.id, "android")
                 artifact.release_id = release.id
                 release.source_sha = run.spec["source_head"]
                 release.release_lock = {
@@ -786,7 +786,7 @@ class RunService:
 
         with self.sessions() as db:
             authorize(db)
-            release = versioning.require(db, project_id, published["version"])
+            release = versioning.require(db, project_id, published["version"], "web")
             if release.state == "RESERVED":
                 raise RunDeferred("WAITING_RESOURCE", "WEB_APPROVAL_PENDING", 60)
         row = self.deploy_service.deploy(

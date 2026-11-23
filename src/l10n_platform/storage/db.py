@@ -31,13 +31,14 @@ def migrate(engine):
     with engine.begin() as connection:
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
+    engine.dispose()
 
 
 def session_factory(engine):
     return sessionmaker(engine, expire_on_commit=False)
 
 
-SCHEMA_VERSION = "0021_project_onboarding"
+SCHEMA_VERSION = "0022_release_platform_scope"
 
 
 def check_schema(engine):

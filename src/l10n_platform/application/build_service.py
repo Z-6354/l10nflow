@@ -65,7 +65,7 @@ class BuildService:
             raise DomainError("SOURCE_INVALID", 409, "候选提交无效")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", toolchain_digest):
             raise DomainError("CONFIG_INVALID", 422, "工具链摘要无效")
-        release = versioning.require(db, project_id, release_version)
+        release = versioning.require(db, project_id, release_version, platform)
         now = int(time.time())
         job = BuildJob(
             project_id=project_id,

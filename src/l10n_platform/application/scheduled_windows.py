@@ -112,7 +112,7 @@ class ScheduledWindows:
                 raise DomainError("CONFIG_INVALID", 409, "Windows 构建仓不可使用上游仓库")
             checkpoint = spec.get(self.checkpoint_key)
             if checkpoint is None:
-                release = versioning.reserve(db, project_id)
+                release = versioning.reserve(db, project_id, self.platform)
                 release.release_lock = {"delivery_intent": f"{self.platform}_website"}
                 checkpoint = {
                     "target": target,
@@ -299,7 +299,7 @@ class ScheduledWindows:
     def _recover_verified(self, db, project_id, checkpoint):
         job = db.get(BuildJob, checkpoint["job_id"])
         submitted = checkpoint["submitted"]
-        release = versioning.require(db, project_id, checkpoint["version"])
+        release = versioning.require(db, project_id, checkpoint["version"], self.platform)
         candidate_sha = submitted["candidate_sha"]
         if (
             job is None

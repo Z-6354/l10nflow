@@ -35,6 +35,7 @@ def release_data(row):
     return {
         "id": row.id,
         "version": row.version,
+        "platform": row.platform,
         "state": row.state,
         "source_sha": row.source_sha,
         "created_at": row.created_at,
@@ -94,11 +95,20 @@ def list_releases(
 @router.post(
     "/projects/{project_id}/releases", status_code=201, response_model=Envelope[ReleaseView]
 )
-def reserve_release(project_id: str, request: Request, db: DB, actor: Actor):
+def reserve_release(
+    project_id: str, request: Request, db: DB, actor: Actor, platform: str = "legacy"
+):
     if db.get(Project, project_id) is None:
         raise DomainError("NOT_FOUND", 404, "项目不存在")
-    row = versioning.reserve(db, project_id)
-    audit(db, actor.id, "RELEASE_VERSION_RESERVED", row.id, project_id, {"version": row.version})
+    row = versioning.reserve(db, project_id, platform)
+    audit(
+        db,
+        actor.id,
+        "RELEASE_VERSION_RESERVED",
+        row.id,
+        project_id,
+        {"version": row.version, "platform": row.platform},
+    )
     return result(request, release_data(row))
 
 

@@ -2236,6 +2236,16 @@
               "type": "string",
               "title": "Project Id"
             }
+          },
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "legacy",
+              "title": "Platform"
+            }
           }
         ],
         "responses": {
@@ -3861,6 +3871,22 @@
             "schema": {
               "type": "string",
               "title": "Version"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Platform"
             }
           }
         ],
@@ -7041,6 +7067,11 @@
           "state": {
             "type": "string",
             "title": "State"
+          },
+          "platform": {
+            "type": "string",
+            "title": "Platform",
+            "default": "legacy"
           },
           "source_sha": {
             "anyOf": [

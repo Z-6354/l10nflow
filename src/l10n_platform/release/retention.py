@@ -115,7 +115,11 @@ def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> 
     )
     protected = _channel_artifact_ids(db, project_id, now)
     archived: list[str] = []
-    for release in releases[keep:]:
+    grouped = {}
+    for release in releases:
+        grouped.setdefault(release.platform, []).append(release)
+    candidates = [release for rows in grouped.values() for release in rows[keep:]]
+    for release in candidates:
         if release.id in protect:
             continue
         web_run_id = (release.release_lock or {}).get("web_deploy_run_id")

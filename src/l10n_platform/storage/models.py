@@ -525,11 +525,12 @@ class TemplateVersion(Base):
 class Release(Base):
     __tablename__ = "releases"
     __table_args__ = (
-        UniqueConstraint("project_id", "version"),
+        UniqueConstraint("project_id", "platform", "version"),
         UniqueConstraint("project_id", "id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    platform: Mapped[str] = mapped_column(String(16), default="legacy")
     version: Mapped[str] = mapped_column(String(32))
     source_sha: Mapped[str | None] = mapped_column(String(64))
     source_tag: Mapped[str | None] = mapped_column(String(64))

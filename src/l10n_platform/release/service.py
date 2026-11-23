@@ -196,7 +196,7 @@ class ReleaseService:
         expected_sequence,
         ttl=None,
     ):
-        release = versioning.require(db, project_id, release_version)
+        release = versioning.require(db, project_id, release_version, platform)
         if (release.release_lock or {}).get("delivery_intent") == "windows_website":
             raise DomainError("PRECONDITION_FAILED", 409, "此发行仅供网页下载")
         if release.state != "PUBLISHED":
