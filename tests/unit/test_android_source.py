@@ -1,3 +1,4 @@
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -48,8 +49,18 @@ def test_android_source_updates_existing_app_name_without_duplicate(tmp_path):
         '<resources><string name="app_name">Old</string></resources>'
     )
     result = patch_android_source(tmp_path, AndroidUpdateConfig("https://example.test/feed"))
-    assert Path(result["config"]).read_text().count('name="l10nflow_app_name"') == 1
+    values_root = tmp_path / "app/src/main/res/values"
+    names = [
+        node.get("name")
+        for path in values_root.glob("*.xml")
+        for node in ET.parse(path).getroot()
+        if node.tag == "string"
+    ]
+    assert len(names) == len(set(names))
+    assert names.count("app_name") == 1
+    assert names.count("l10nflow_app_name") == 1
     assert "T3 Code中文版" in Path(result["config"]).read_text()
+    assert 'android:label="@string/l10nflow_app_name"' in manifest.read_text()
 
 
 def test_android_source_rejects_dangling_output_symlink(tmp_path):
