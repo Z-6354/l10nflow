@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
+from l10n_platform.application.incremental_workspace import materialize
 from l10n_platform.application.project_service import T3_REFERENCE_GITLINKS
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import Project, UpstreamRelease
@@ -55,3 +56,17 @@ class UpstreamReleaseSource:
             )
             guard()
             yield directory
+
+    def incremental_root(self, project_id, release_id, sha, paths, guard):
+        with self.sessions() as db:
+            release = db.get(UpstreamRelease, (project_id, release_id))
+            project = db.get(Project, project_id)
+            snapshot = self.github.network_snapshot(db, project_id)
+            if release is None or project is None or release.commit_sha != sha:
+                raise DomainError("SOURCE_CONFLICT", 409, "项目与增量来源锁不匹配")
+        guard()
+        repository = release.repository
+        client = self.github.client(snapshot)
+        client.base_url = self.settings.github_api_base_url
+        workspace = self.settings.workspace_root / project_id / "incremental" / sha[:16]
+        return materialize(client, repository, sha, workspace, paths)

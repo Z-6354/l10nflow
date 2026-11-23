@@ -408,15 +408,28 @@ class RunService:
         if "upstream_release_id" in spec:
             if self.release_source is None:
                 raise DomainError("CAPABILITY_MISSING", 409, "发行源码拉取器尚未配置")
+            if self.settings.github_incremental_mode and hasattr(
+                self.release_source, "incremental_root"
+            ):
+                root = self.release_source.incremental_root(
+                    project.id,
+                    spec["upstream_release_id"],
+                    head,
+                    spec.get("generic_paths") or self.settings.extractor_source_path_list(),
+                    self._guard(run_id, token),
+                )
+            else:
+                root = None
 
             def guard():
                 with self.sessions() as db:
                     self._fence(db, run_id, token)
 
-            with self.release_source.open(
-                project.id, spec["upstream_release_id"], head, guard
-            ) as mirror:
-                root = materialize(mirror)
+            if root is None:
+                with self.release_source.open(
+                    project.id, spec["upstream_release_id"], head, guard
+                ) as mirror:
+                    root = materialize(mirror)
         else:
             root = materialize(
                 source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
