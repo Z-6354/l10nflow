@@ -570,7 +570,7 @@ class RunService:
             )
         return {
             **delivery,
-            "candidate_sha": candidate,
+            "candidate_sha": delivery.get("candidate_sha", candidate),
             "source_head": head,
             **({"_rendered_catalogs": rendered} if rendered is not None else {}),
         }

@@ -45,8 +45,12 @@ class GithubGitData:
         )["sha"]
 
     def update_ref(self, repository, ref, sha, force=False):
-        return self._json(
-            "PATCH",
-            f"/repos/{repository}/git/refs/{quote(ref, safe='')}",
-            {"sha": sha, "force": force},
-        )
+        path = f"/repos/{repository}/git/refs/{quote(ref, safe='')}"
+        try:
+            return self._json("PATCH", path, {"sha": sha, "force": force})
+        except DomainError:
+            if force:
+                raise
+            return self._json(
+                "POST", "/repos/" + repository + "/git/refs", {"ref": "refs/" + ref, "sha": sha}
+            )

@@ -76,12 +76,12 @@ class GithubCandidateDelivery:
         ).strip()
         parent_tree = git.get_commit(f"{owner}/{name}", parent)["tree"]["sha"]
         paths = subprocess.check_output(
-            ["git", "-C", directory, "ls-tree", "-r", "--name-only", "HEAD"], text=True
+            ["git", "-C", directory, "ls-tree", "-r", "--name-only", sha], text=True
         ).splitlines()
         entries = []
         for path in paths:
             guard()
-            data = subprocess.check_output(["git", "-C", directory, "show", f"HEAD:{path}"])
+            data = subprocess.check_output(["git", "-C", directory, "show", f"{sha}:{path}"])
             blob = git.blob(f"{owner}/{name}", data.decode("utf-8"))
             entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob})
         tree = git.tree(f"{owner}/{name}", parent_tree, entries)
