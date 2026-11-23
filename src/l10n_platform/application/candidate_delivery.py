@@ -89,7 +89,7 @@ class GithubCandidateDelivery:
             ]
         )
         entries = []
-        for record in listing.rstrip(b"\\0").split(b"\\0"):
+        for record in listing.rstrip(b"\0").split(b"\0"):
             mode, kind, blob_sha, raw_path = record.split(b" ", 3)
             if kind != b"blob":
                 continue
@@ -98,6 +98,21 @@ class GithubCandidateDelivery:
             data = subprocess.check_output(["git", "-C", directory, "show", f"{sha}:{path}"])
             blob = git.blob(f"{owner}/{name}", data)
             entries.append({"path": path, "mode": mode.decode(), "type": "blob", "sha": blob})
+        candidate_paths = {entry["path"] for entry in entries}
+        parent_tree_data = git.get_tree(f"{owner}/{name}", parent_tree)
+        for parent_entry in parent_tree_data.get("tree", []):
+            if (
+                parent_entry.get("type") == "blob"
+                and parent_entry.get("path") not in candidate_paths
+            ):
+                entries.append(
+                    {
+                        "path": parent_entry["path"],
+                        "mode": parent_entry.get("mode", "100644"),
+                        "type": "blob",
+                        "sha": None,
+                    }
+                )
         tree = git.tree(f"{owner}/{name}", parent_tree, entries)
         commit = git.commit(f"{owner}/{name}", f"l10nflow candidate {run_id}", tree, parent)
         ref = f"heads/l10nflow/candidate/{run_id}"

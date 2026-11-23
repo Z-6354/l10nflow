@@ -43,6 +43,9 @@ class GithubGitData:
     def get_commit(self, repository, sha):
         return self._json("GET", f"/repos/{repository}/git/commits/{sha}")
 
+    def get_tree(self, repository, sha):
+        return self._json("GET", f"/repos/{repository}/git/trees/{sha}?recursive=1")
+
     def commit(self, repository, message, tree, parent):
         return self._json(
             "POST",
@@ -51,8 +54,16 @@ class GithubGitData:
                 "message": message,
                 "tree": tree,
                 "parents": [parent],
-                "author": {"name": "L10nFlow", "email": "l10nflow@users.noreply.github.com"},
-                "committer": {"name": "L10nFlow", "email": "l10nflow@users.noreply.github.com"},
+                "author": {
+                    "name": "L10nFlow",
+                    "email": "l10nflow@users.noreply.github.com",
+                    "date": "1970-01-01T00:00:00Z",
+                },
+                "committer": {
+                    "name": "L10nFlow",
+                    "email": "l10nflow@users.noreply.github.com",
+                    "date": "1970-01-01T00:00:00Z",
+                },
             },
         )["sha"]
 
