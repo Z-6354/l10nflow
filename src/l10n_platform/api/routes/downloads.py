@@ -4,7 +4,7 @@ import time
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import windows_download
@@ -79,6 +79,8 @@ def _start(sessions, artifact_id, range_header, if_none_match):
             size=artifact.size,
             kind=artifact.kind,
             website_only=website_only,
+            storage_backend=artifact.storage_backend,
+            storage_key=artifact.storage_key,
         )
         if if_none_match == etag:
             return snapshot, None, etag
@@ -139,6 +141,12 @@ def download(artifact_id: str, filename: str, request: Request):
         request.headers.get("if-none-match"),
     )
     cache_control = "no-store" if artifact.website_only else "public, max-age=3600"
+    if artifact.storage_backend == "r2" and artifact.storage_key and request.app.state.r2.enabled:
+        if event_id is not None:
+            _finish(sessions, event_id, "redirect", 0)
+        return RedirectResponse(
+            request.app.state.r2.public_url(artifact.storage_key), status_code=302
+        )
     if event_id is None:
         # A conditional hit still proves the stored bytes match the record;
         # otherwise a corrupted blob could be masked by a 304 forever.

@@ -551,6 +551,8 @@ class Artifact(Base):
     sha256: Mapped[str] = mapped_column(String(64))
     size: Mapped[int] = mapped_column(Integer)
     storage_ref: Mapped[str] = mapped_column(String(256))
+    storage_backend: Mapped[str] = mapped_column(String(16), default="local")
+    storage_key: Mapped[str | None] = mapped_column(String(512))
     visibility: Mapped[str] = mapped_column(default="private")
     candidate_sha: Mapped[str | None] = mapped_column(String(40))
     created_at: Mapped[int] = mapped_column(Integer)

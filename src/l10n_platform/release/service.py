@@ -131,6 +131,12 @@ class ReleaseService:
         return signed
 
     def artifact_url(self, artifact, suffix=""):
+        if (
+            getattr(artifact, "storage_backend", "local") == "r2"
+            and getattr(artifact, "storage_key", None)
+            and self.settings.r2_public_base_url
+        ):
+            return f"{self.settings.r2_public_base_url.rstrip('/')}/{artifact.storage_key}"
         base = public_base(self.settings)
         filename = f"{artifact.kind}-{artifact.sha256[:12]}{suffix}"
         return f"{base}/downloads/{artifact.id}/{filename}"

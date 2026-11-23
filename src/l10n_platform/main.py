@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException
 
+from l10n_platform.adapters.storage.r2 import R2Client
 from l10n_platform.api.ratelimit import FixedWindowLimiter
 from l10n_platform.api.routes import (
     auth,
@@ -96,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.artifact_store = ArtifactStore(
         settings.artifact_root, settings.artifact_min_free_bytes
     )
+    app.state.r2 = R2Client(settings)
     app.state.releases = ReleaseService(app.state.sessions, settings, app.state.artifact_store)
     app.state.templates = TemplateRegistry()
     app.state.build_service = BuildService(app.state.sessions, app.state.artifact_store, settings)
