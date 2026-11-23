@@ -70,11 +70,19 @@ class GithubCandidateDelivery:
         client = self.github.client(snapshot)
         app_token = client.installation_token(self.settings)
         token = client.verify_repository(owner, name, repo_id, destination[6], app_token)
-        guard()
+
+        def delivery_guard():
+            guard()
+            with self.sessions() as db:
+                self.authorize_receipt(db, project_id, destination)
+
+        delivery_guard()
         git = GithubGitData(client.network, self.settings.github_api_base_url, token)
+        delivery_guard()
         parent = subprocess.check_output(
             ["git", "-C", directory, "rev-parse", f"{sha}^"], text=True
         ).strip()
+        delivery_guard()
         parent_tree = git.get_commit(f"{owner}/{name}", parent)["tree"]["sha"]
         listing = subprocess.check_output(
             [
@@ -91,7 +99,7 @@ class GithubCandidateDelivery:
         entries = []
         for record in listing.rstrip(b"\0").split(b"\0"):
             mode, kind, blob_sha, raw_path = record.split(b" ", 3)
-            guard()
+            delivery_guard()
             path = raw_path.decode("utf-8")
             if kind == b"commit":
                 entries.append(
@@ -125,9 +133,12 @@ class GithubCandidateDelivery:
                         "sha": None,
                     }
                 )
+        delivery_guard()
         tree = git.tree(f"{owner}/{name}", parent_tree, entries)
+        delivery_guard()
         commit = git.commit(f"{owner}/{name}", f"l10nflow candidate {run_id}", tree, parent)
         ref = f"heads/l10nflow/candidate/{run_id}"
+        delivery_guard()
         git.update_ref(f"{owner}/{name}", ref, commit, force=False)
         return {
             "candidate_sha": commit,
