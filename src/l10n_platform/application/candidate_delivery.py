@@ -77,7 +77,9 @@ class GithubCandidateDelivery:
                 self.authorize_receipt(db, project_id, destination)
 
         delivery_guard()
-        git = GithubGitData(client.network, self.settings.github_api_base_url, token)
+        git = GithubGitData(
+            client.network, self.settings.github_api_base_url, token, delivery_guard
+        )
         delivery_guard()
         parent = subprocess.check_output(
             ["git", "-C", directory, "rev-parse", f"{sha}^"], text=True
@@ -121,20 +123,22 @@ class GithubCandidateDelivery:
         if parent_tree_data.get("truncated"):
             raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 父树不完整")
         for parent_entry in parent_tree_data.get("tree", []):
-            if (
-                parent_entry.get("type") == "blob"
-                and parent_entry.get("path") not in candidate_paths
-            ):
+            if parent_entry.get("path") not in candidate_paths:
                 entries.append(
                     {
                         "path": parent_entry["path"],
                         "mode": parent_entry.get("mode", "100644"),
-                        "type": "blob",
+                        "type": parent_entry.get("type", "blob"),
                         "sha": None,
                     }
                 )
         delivery_guard()
         tree = git.tree(f"{owner}/{name}", parent_tree, entries)
+        local_tree = subprocess.check_output(
+            ["git", "-C", directory, "rev-parse", f"{sha}^{{tree}}"], text=True
+        ).strip()
+        if tree != local_tree:
+            raise DomainError("SOURCE_CONFLICT", 409, "Git Data tree 与冻结候选不一致")
         delivery_guard()
         commit = git.commit(f"{owner}/{name}", f"l10nflow candidate {run_id}", tree, parent)
         ref = f"heads/l10nflow/candidate/{run_id}"

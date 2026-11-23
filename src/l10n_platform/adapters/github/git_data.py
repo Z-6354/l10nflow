@@ -6,14 +6,16 @@ from l10n_platform.domain.errors import DomainError
 
 
 class GithubGitData:
-    def __init__(self, network, base_url=None, token=None):
-        self.network, self.base_url, self.token = (
+    def __init__(self, network, base_url=None, token=None, guard=lambda: None):
+        self.network, self.base_url, self.token, self.guard = (
             network,
             (base_url or "https://api.github.com").rstrip("/"),
             token,
+            guard,
         )
 
     def _json(self, method, path, body=None):
+        self.guard()
         options = {"json": body}
         if self.token is not None:
             options["token"] = self.token
@@ -69,7 +71,7 @@ class GithubGitData:
             },
         )["sha"]
 
-    def update_ref(self, repository, ref, sha, force=False):
+    def update_ref(self, repository, ref, sha, force=False, guard=None):
         path = f"/repos/{repository}/git/refs/{quote(ref, safe='')}"
         try:
             current = self._json("GET", path)
