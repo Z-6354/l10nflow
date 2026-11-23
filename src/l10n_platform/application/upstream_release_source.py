@@ -69,4 +69,4 @@ class UpstreamReleaseSource:
         client = self.github.client(snapshot)
         client.base_url = self.settings.github_api_base_url
         workspace = self.settings.workspace_root / project_id / "incremental" / sha[:16]
-        return materialize(client, repository, sha, workspace, paths)
+        return materialize(client, repository, sha, workspace, paths, guard)

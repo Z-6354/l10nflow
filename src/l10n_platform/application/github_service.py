@@ -90,7 +90,12 @@ class GithubService:
 
     def client(self, snapshot):
         return GithubClient(
-            self.network_factory(self.sessions, self.vault, snapshot),
+            self.network_factory(
+                self.sessions,
+                self.vault,
+                snapshot,
+                github_api_base_url=self.settings.github_api_base_url,
+            ),
             self.settings.github_api_base_url,
         )
 

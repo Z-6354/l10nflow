@@ -23,12 +23,14 @@ class NetworkClient:
         *,
         client_factory=httpx.Client,
         async_client_factory=httpx.AsyncClient,
+        github_api_base_url="https://api.github.com",
     ):
         self.sessions = sessions
         self.vault = vault
         self.snapshot = snapshot
         self.client_factory = client_factory
         self.async_client_factory = async_client_factory
+        self.github_api_base_url = github_api_base_url.rstrip("/")
 
     def egresses(self):
         with self.sessions() as db:
@@ -58,7 +60,7 @@ class NetworkClient:
         if headers:
             request_headers.update(headers)
         if token:
-            if not url.startswith("https://api.github.com/"):
+            if not url.startswith(self.github_api_base_url + "/"):
                 raise DomainError("DESTINATION_DENIED", 422, "凭据不能发送到其他来源")
             request_headers["Authorization"] = f"Bearer {token}"
         for egress in self.egresses():
