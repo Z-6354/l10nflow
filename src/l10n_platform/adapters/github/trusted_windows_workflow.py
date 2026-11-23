@@ -114,6 +114,14 @@ DISPATCH_WORKFLOW = (
       dispatch_id:
         required: true
         type: string
+      r2_upload_ticket:
+        required: false
+        default: ''
+        type: string
+      r2_callback_url:
+        required: false
+        default: ''
+        type: string
 run-name: l10nflow:${{ inputs.candidate_sha }}:${{ inputs.installer_version }}:"""
         "${{ inputs.dispatch_id }}",
     )

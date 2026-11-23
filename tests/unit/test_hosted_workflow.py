@@ -12,6 +12,7 @@ def test_android_hosted_workflow_is_pinned_and_uses_apk_validation():
     assert "java-version: '21'" in workflow
     assert "expo prebuild --platform android --no-install" in workflow
     assert "apksigner verify" in workflow
+    assert "-PreactNativeArchitectures=arm64-v8a" in workflow
     assert BUILD_ARCHES["android"] == "arm64-v8a"
     assert BUILD_KINDS["android"] == "installer"
     assert output_name("android", "1.0.1") == "app-release.apk"

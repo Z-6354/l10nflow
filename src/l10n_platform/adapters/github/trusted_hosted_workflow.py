@@ -76,7 +76,7 @@ ANDROID = """      - uses: actions/setup-java@v4
           corepack pnpm install --frozen-lockfile
           npx expo prebuild --platform android --no-install
           cd android
-          ./gradlew :app:assembleRelease -Pandroid.injected.build.abi=arm64-v8a
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
           apk=app/build/outputs/apk/release/app-release.apk
           apksigner verify --verbose "$apk"
           cp "$apk" "$RUNNER_TEMP/app-release.apk"
@@ -118,6 +118,8 @@ def _workflow(platform, build, filename):
     env:
       BUILD_VERSION: ${{ inputs.installer_version }}
       L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      L10NFLOW_R2_UPLOAD_TICKET: ${{ inputs.r2_upload_ticket }}
+      L10NFLOW_R2_CALLBACK_URL: ${{ inputs.r2_callback_url }}
     steps:
 """
         + CHECKOUT
