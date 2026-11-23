@@ -24,6 +24,7 @@ def test_android_source_patch_injects_https_config_and_permission(tmp_path):
     assert (tmp_path / "app/src/main/res/xml/l10nflow_paths.xml").is_file()
     assert Path(result["source"]).is_file()
     assert "https://l10nflow.example" in Path(result["config"]).read_text()
+    assert "T3 Code中文版" in Path(result["config"]).read_text()
     kotlin = Path(result["source"]).read_text()
     assert "JSONObject.quote" not in kotlin
     assert "ch.code > 0x7f" not in kotlin

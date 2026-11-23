@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from l10n_platform.application.display_name import localized_name
 from l10n_platform.domain.errors import DomainError
 
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
@@ -24,6 +25,7 @@ class AndroidUpdateConfig:
     channel_url: str
     public_key_pem: str | None = None
     max_download_bytes: int = 2 * 1024 * 1024 * 1024
+    application_name: str = "T3 Code"
 
     def validate(self):
         parsed = urlsplit(self.channel_url)
@@ -36,6 +38,7 @@ class AndroidUpdateConfig:
             or parsed.fragment
         ):
             raise DomainError("CONFIG_INVALID", 422, "Android 更新渠道必须是无凭据的 HTTPS URL")
+        localized_name(self.application_name)
         if not 0 < self.max_download_bytes <= 2 * 1024 * 1024 * 1024:
             raise DomainError("CONFIG_INVALID", 422, "Android 下载上限无效")
         if self.public_key_pem is not None:
@@ -214,8 +217,10 @@ def patch_android_source(root: Path, config: AndroidUpdateConfig):
     values = _safe_output(root, VALUES_PATH)
     values.parent.mkdir(parents=True, exist_ok=True)
     key = html.escape(config.public_key_pem or "", quote=False)
+    app_name = html.escape(localized_name(config.application_name), quote=False)
     values.write_text(
         "<resources>\n"
+        f'    <string name="app_name">{app_name}</string>\n'
         f'    <string name="l10nflow_channel_url" translatable="false">{html.escape(config.channel_url)}</string>\n'
         f'    <string name="l10nflow_public_key" translatable="false">{key}</string>\n'
         "</resources>\n",
