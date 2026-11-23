@@ -1,5 +1,6 @@
 """GitHub Git Data API candidate commit builder."""
 
+import time
 from urllib.parse import quote
 
 from l10n_platform.domain.errors import DomainError
@@ -81,8 +82,16 @@ class GithubGitData:
             created = self._json(
                 "POST", f"/repos/{repository}/git/refs", {"ref": f"refs/{ref}", "sha": sha}
             )
-            current = self._json("GET", path)
-            if current.get("object", {}).get("sha") != sha:
+            current = None
+            for attempt in range(3):
+                try:
+                    current = self._json("GET", path)
+                    break
+                except DomainError as error:
+                    if error.code != "GITHUB_NOT_FOUND" or attempt == 2:
+                        raise
+                    time.sleep(0.25 * (attempt + 1))
+            if current is None or current.get("object", {}).get("sha") != sha:
                 raise DomainError(
                     "SOURCE_CONFLICT", 409, "GitHub candidate ref 创建回执不一致"
                 ) from None

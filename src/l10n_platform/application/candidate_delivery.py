@@ -123,7 +123,10 @@ class GithubCandidateDelivery:
         if parent_tree_data.get("truncated"):
             raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 父树不完整")
         for parent_entry in parent_tree_data.get("tree", []):
-            if parent_entry.get("path") not in candidate_paths:
+            if (
+                parent_entry.get("type") in {"blob", "commit"}
+                and parent_entry.get("path") not in candidate_paths
+            ):
                 entries.append(
                     {
                         "path": parent_entry["path"],
