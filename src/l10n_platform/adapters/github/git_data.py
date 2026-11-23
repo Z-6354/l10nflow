@@ -1,0 +1,42 @@
+"""GitHub Git Data API candidate commit builder."""
+
+from urllib.parse import quote
+
+from l10n_platform.domain.errors import DomainError
+
+
+class GithubGitData:
+    def __init__(self, network, base_url=None):
+        self.network, self.base_url = network, (base_url or "https://api.github.com").rstrip("/")
+
+    def _json(self, method, path, body=None):
+        response = self.network.request(method, f"{self.base_url}{path}", json=body)
+        if response.status_code not in {200, 201}:
+            raise DomainError(
+                "GITHUB_DELIVERY_FAILED", 503, "GitHub Git Data 操作失败", retryable=True
+            )
+        return response.json()
+
+    def blob(self, repository, content):
+        return self._json(
+            "POST", f"/repos/{repository}/git/blobs", {"content": content, "encoding": "utf-8"}
+        )["sha"]
+
+    def tree(self, repository, base_tree, entries):
+        return self._json(
+            "POST", f"/repos/{repository}/git/trees", {"base_tree": base_tree, "tree": entries}
+        )["sha"]
+
+    def commit(self, repository, message, tree, parent):
+        return self._json(
+            "POST",
+            f"/repos/{repository}/git/commits",
+            {"message": message, "tree": tree, "parents": [parent]},
+        )["sha"]
+
+    def update_ref(self, repository, ref, sha, force=False):
+        return self._json(
+            "PATCH",
+            f"/repos/{repository}/git/refs/{quote(ref, safe='')}",
+            {"sha": sha, "force": force},
+        )
