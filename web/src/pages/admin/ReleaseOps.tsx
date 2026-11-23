@@ -81,9 +81,9 @@ export function ReleaseOps({ project }: { project: Project }) {
     setChannels(channelRows);
     setDeployments(deploymentRows);
     setVersion((current) =>
-      releaseRows.some((row) => row.version === current)
+      releaseRows.some((row) => row.id === current)
         ? current
-        : (releaseRows[0]?.version ?? ""),
+        : (releaseRows[0]?.id ?? ""),
     );
     setSelected((current) =>
       current.filter((id) => artifactRows.some((row) => row.id === id)),
@@ -145,7 +145,7 @@ export function ReleaseOps({ project }: { project: Project }) {
     if (value) setSource(value);
   }, [project, source]);
 
-  const current = releases.find((row) => row.version === version);
+  const current = releases.find((row) => row.id === version);
   const releaseArtifacts = current
     ? artifacts.filter((row) => row.release_id === current.id)
     : [];
@@ -201,6 +201,7 @@ export function ReleaseOps({ project }: { project: Project }) {
         api(`/projects/${project.id}/releases/${current.version}/publish`, {
           method: "POST",
           body: {
+            platform: current.platform,
             artifact_ids: ids,
             source_sha: current.website_download_only
               ? current.source_sha
@@ -234,6 +235,7 @@ export function ReleaseOps({ project }: { project: Project }) {
           method: "POST",
           body: {
             release_version: current.version,
+            platform: current.platform,
             artifact_ids: selected.filter((id) =>
               finalArtifacts.some((row) => row.id === id),
             ),
@@ -322,7 +324,7 @@ export function ReleaseOps({ project }: { project: Project }) {
                       onChange={(e) => setVersion(e.target.value)}
                     >
                       {releases.map((row) => (
-                        <option key={row.id} value={row.version}>
+                        <option key={row.id} value={row.id}>
                           {row.version} ·{" "}
                           {releaseStates[row.state] ?? row.state}
                         </option>

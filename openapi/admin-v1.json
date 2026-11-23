@@ -7013,6 +7013,24 @@
       },
       "ReleasePublishInput": {
         "properties": {
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "windows",
+                  "linux",
+                  "web",
+                  "android",
+                  "legacy"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
           "artifact_ids": {
             "items": {
               "type": "string"

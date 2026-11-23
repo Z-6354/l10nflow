@@ -29,6 +29,7 @@ class ReleaseView(Contract):
 
 
 class ReleasePublishInput(Contract):
+    platform: Literal["windows", "linux", "web", "android", "legacy"] | None = None
     artifact_ids: list[str] = Field(min_length=1, max_length=100)
     source_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
     source_tag: str | None = Field(default=None, max_length=64)

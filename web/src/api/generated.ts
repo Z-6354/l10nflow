@@ -2024,7 +2024,7 @@ export interface components {
              * Platform
              * @enum {string}
              */
-            platform: "windows" | "linux" | "android";
+            platform: "windows" | "linux" | "android" | "web";
             /** Arch */
             arch: string;
             /** Channel */
@@ -2230,6 +2230,11 @@ export interface components {
             version: string;
             /** State */
             state: string;
+            /**
+             * Platform
+             * @default legacy
+             */
+            platform: string;
             /** Source Sha */
             source_sha: string | null;
             /** Created At */
@@ -4066,7 +4071,9 @@ export interface operations {
     };
     reserve_release_api_admin_v1_projects__project_id__releases_post: {
         parameters: {
-            query?: never;
+            query?: {
+                platform?: string;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -4935,7 +4942,9 @@ export interface operations {
     };
     release_api_public_v1_projects__slug__releases__version__get: {
         parameters: {
-            query?: never;
+            query?: {
+                platform?: string | null;
+            };
             header?: never;
             path: {
                 slug: string;

@@ -124,7 +124,7 @@ def publish_release(
     db: DB,
     actor: Actor,
 ):
-    release = versioning.require(db, project_id, version)
+    release = versioning.require(db, project_id, version, body.platform)
     if (
         windows_download.website_only(release)
         and (release.release_lock or {}).get("delivery_intent") != "android_website"

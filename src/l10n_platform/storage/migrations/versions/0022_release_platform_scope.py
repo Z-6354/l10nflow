@@ -53,9 +53,6 @@ def upgrade():
             sa.text("UPDATE releases SET platform = :platform WHERE id = :id"),
             {"platform": platform, "id": row.id},
         )
-    connection.execute(
-        sa.text("UPDATE releases SET platform = 'windows' WHERE platform = 'legacy'")
-    )
 
 
 def downgrade():
