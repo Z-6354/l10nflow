@@ -132,7 +132,7 @@ class ReleaseService:
 
     def artifact_url(self, artifact, suffix=""):
         if (
-            getattr(artifact, "storage_backend", "local") == "r2"
+            getattr(artifact, "storage_backend", "local") == "r2_public"
             and getattr(artifact, "storage_key", None)
             and self.settings.r2_public_base_url
         ):
