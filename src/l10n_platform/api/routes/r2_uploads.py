@@ -55,24 +55,25 @@ def issue(run_id: str, request: Request, db: DB, actor: Actor):
 
 
 @router.post("/r2/uploads/{ticket}/complete")
-def complete(ticket: str, request: Request, body: dict, db: DB):
+def complete(ticket: str, request: Request, body: dict):
     secret = request.app.state.settings.r2_upload_ticket_secret
     if not secret:
         raise DomainError("CAPABILITY_MISSING", 409, "R2 直传未配置")
-    rows = db.query(R2UploadTicket).all()
-    row = next(
-        (
-            candidate
-            for candidate in rows
-            if hmac.compare_digest(
-                hmac.new(
-                    secret.get_secret_value().encode(), candidate.id.encode(), hashlib.sha256
-                ).hexdigest(),
-                ticket,
-            )
-        ),
-        None,
-    )
+    with request.app.state.sessions() as read_db:
+        rows = read_db.query(R2UploadTicket).all()
+        row = next(
+            (
+                candidate
+                for candidate in rows
+                if hmac.compare_digest(
+                    hmac.new(
+                        secret.get_secret_value().encode(), candidate.id.encode(), hashlib.sha256
+                    ).hexdigest(),
+                    ticket,
+                )
+            ),
+            None,
+        )
     if row is None or row.used_at is not None or row.expires_at <= int(time.time()):
         raise DomainError("UNAUTHENTICATED", 401, "直传票据无效")
     if (
