@@ -180,6 +180,8 @@ def patch_android_source(root: Path, config: AndroidUpdateConfig):
     application = next((node for node in manifest if node.tag == "application"), None)
     if application is None:
         raise DomainError("SOURCE_INVALID", 409, "Android Application 节点无效")
+    label_attr = f"{{{ANDROID_NS}}}label"
+    application.set(label_attr, "@string/l10nflow_app_name")
     provider_name = "androidx.core.content.FileProvider"
     if not any(
         node.tag == "provider"
@@ -225,7 +227,7 @@ def patch_android_source(root: Path, config: AndroidUpdateConfig):
     except ET.ParseError:
         raise DomainError("SOURCE_INVALID", 409, "Android values XML 无效") from None
     names = {
-        "app_name": localized_name(config.application_name),
+        "l10nflow_app_name": localized_name(config.application_name),
         "l10nflow_channel_url": config.channel_url,
         "l10nflow_public_key": config.public_key_pem or "",
     }

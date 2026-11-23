@@ -48,7 +48,7 @@ def test_android_source_updates_existing_app_name_without_duplicate(tmp_path):
         '<resources><string name="app_name">Old</string></resources>'
     )
     result = patch_android_source(tmp_path, AndroidUpdateConfig("https://example.test/feed"))
-    assert Path(result["config"]).read_text().count('name="app_name"') == 1
+    assert Path(result["config"]).read_text().count('name="l10nflow_app_name"') == 1
     assert "T3 Code中文版" in Path(result["config"]).read_text()
 
 
