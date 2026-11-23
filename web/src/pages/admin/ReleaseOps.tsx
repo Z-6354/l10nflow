@@ -235,7 +235,6 @@ export function ReleaseOps({ project }: { project: Project }) {
           method: "POST",
           body: {
             release_version: current.version,
-            platform: current.platform,
             artifact_ids: selected.filter((id) =>
               finalArtifacts.some((row) => row.id === id),
             ),
@@ -325,7 +324,7 @@ export function ReleaseOps({ project }: { project: Project }) {
                     >
                       {releases.map((row) => (
                         <option key={row.id} value={row.id}>
-                          {row.version} ·{" "}
+                          {row.version} · {row.platform} ·{" "}
                           {releaseStates[row.state] ?? row.state}
                         </option>
                       ))}
