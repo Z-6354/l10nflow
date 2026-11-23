@@ -27,6 +27,7 @@ from l10n_platform.api.routes import (
     platform_releases,
     projects,
     public,
+    r2_uploads,
     releases,
     resources,
     runs,
@@ -296,6 +297,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(stats.router)
     app.include_router(public.router)
     app.include_router(downloads.router)
+    app.include_router(r2_uploads.router)
     app.include_router(metrics.router)
 
     @app.get("/{path:path}", include_in_schema=False)

@@ -540,6 +540,18 @@ class Release(Base):
     published_at: Mapped[int | None] = mapped_column(Integer)
 
 
+class R2UploadTicket(Base):
+    __tablename__ = "r2_upload_tickets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"))
+    candidate_sha: Mapped[str] = mapped_column(String(40))
+    storage_key: Mapped[str] = mapped_column(String(512), unique=True)
+    expires_at: Mapped[int] = mapped_column(Integer)
+    used_at: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[int] = mapped_column(Integer)
+
+
 class Artifact(Base):
     __tablename__ = "artifacts"
     __table_args__ = (UniqueConstraint("project_id", "id"),)

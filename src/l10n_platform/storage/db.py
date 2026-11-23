@@ -38,7 +38,7 @@ def session_factory(engine):
     return sessionmaker(engine, expire_on_commit=False)
 
 
-SCHEMA_VERSION = "0023_r2_storage"
+SCHEMA_VERSION = "0024_r2_upload_tickets"
 
 
 def check_schema(engine):

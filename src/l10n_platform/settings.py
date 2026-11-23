@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     r2_secret_access_key: SecretStr | None = None
     r2_public_base_url: str | None = None
     r2_prefix: str = "l10nflow"
+    r2_upload_ticket_secret: SecretStr | None = None
+    r2_upload_ticket_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     channel_ttl_seconds: int = Field(default=86400, ge=300, le=2592000)
     release_retention_count: int = Field(default=5, ge=0, le=1000)
     extractor_bridge: Path | None = None
