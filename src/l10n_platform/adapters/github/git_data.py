@@ -18,6 +18,8 @@ class GithubGitData:
         if self.token is not None:
             options["token"] = self.token
         response = self.network.request(method, f"{self.base_url}{path}", **options)
+        if response.status_code == 404:
+            raise DomainError("GITHUB_NOT_FOUND", 404, "GitHub Git Data 对象不存在")
         if response.status_code not in {200, 201}:
             raise DomainError(
                 "GITHUB_DELIVERY_FAILED", 503, "GitHub Git Data 操作失败", retryable=True
@@ -71,10 +73,18 @@ class GithubGitData:
         path = f"/repos/{repository}/git/refs/{quote(ref, safe='')}"
         try:
             current = self._json("GET", path)
-        except DomainError:
-            return self._json(
+        except DomainError as error:
+            if error.code != "GITHUB_NOT_FOUND":
+                raise
+            created = self._json(
                 "POST", f"/repos/{repository}/git/refs", {"ref": f"refs/{ref}", "sha": sha}
             )
+            current = self._json("GET", path)
+            if current.get("object", {}).get("sha") != sha:
+                raise DomainError(
+                    "SOURCE_CONFLICT", 409, "GitHub candidate ref 创建回执不一致"
+                ) from None
+            return created
         if current.get("object", {}).get("sha") == sha:
             return current
         if not force:

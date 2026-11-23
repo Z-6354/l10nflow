@@ -10,7 +10,9 @@ class Network:
     def request(self, method, url, json=None):
         self.calls.append((method, url, json))
         if method == "GET":
-            return httpx.Response(404, json={})
+            return httpx.Response(
+                404 if len(self.calls) == 4 else 200, json={"object": {"sha": "d" * 40}}
+            )
         return httpx.Response(201, json={"sha": "a" * 40})
 
 

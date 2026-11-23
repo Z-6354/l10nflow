@@ -91,15 +91,27 @@ class GithubCandidateDelivery:
         entries = []
         for record in listing.rstrip(b"\0").split(b"\0"):
             mode, kind, blob_sha, raw_path = record.split(b" ", 3)
-            if kind != b"blob":
-                continue
             guard()
             path = raw_path.decode("utf-8")
+            if kind == b"commit":
+                entries.append(
+                    {
+                        "path": path,
+                        "mode": mode.decode(),
+                        "type": "commit",
+                        "sha": blob_sha.decode(),
+                    }
+                )
+                continue
+            if kind != b"blob":
+                continue
             data = subprocess.check_output(["git", "-C", directory, "show", f"{sha}:{path}"])
             blob = git.blob(f"{owner}/{name}", data)
             entries.append({"path": path, "mode": mode.decode(), "type": "blob", "sha": blob})
         candidate_paths = {entry["path"] for entry in entries}
         parent_tree_data = git.get_tree(f"{owner}/{name}", parent_tree)
+        if parent_tree_data.get("truncated"):
+            raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 父树不完整")
         for parent_entry in parent_tree_data.get("tree", []):
             if (
                 parent_entry.get("type") == "blob"
