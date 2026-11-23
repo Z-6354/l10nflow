@@ -21,6 +21,8 @@ PREVIOUS_DISPATCH_BLOBS = {
     "a56c2635f208ae83dfcd0c6b7847a9863c115a5d",
     "d47e6e344507fdb27defea92b1a633b84f4c0a6f",
     "b96ae9659dd27f2d91bf53bcb978a2804cf2d4ba",
+    "334082905f3a41de8c9faef1f2144eb30ffc8150",
+    "6740640b429bbcda65f6c1a5603718be6504ad28",
 }
 
 
