@@ -1,10 +1,14 @@
 """Durable localization runs: extract, translate and write back, resumable per step."""
 
 import io
+import shutil
+import subprocess
 import threading
 import time
 import zipfile
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
@@ -551,23 +555,75 @@ class RunService:
 
         head = spec["source_head"]
         rendered = {} if "PUBLISH_CATALOG" in spec["steps"] else None
-        with self.release_source.open(project_id, spec["upstream_release_id"], head, guard) as repo:
-            candidate = write_candidate(
-                repo,
-                head,
-                frozen,
-                timestamp,
-                guard=guard,
-                generic="generic_paths" in spec,
-                rendered=rendered,
-                strip_workflows="build_execution" in spec
-                or "WINDOWS_BUILD" in spec.get("steps", ()),
-            )
-            delivery = (
-                self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
-                if self.candidate_delivery is not None
-                else {}
-            )
+        if self.settings.github_incremental_mode and hasattr(
+            self.release_source, "incremental_root"
+        ):
+            with TemporaryDirectory(
+                prefix="incremental-commit-", dir=self.settings.workspace_root
+            ) as temporary:
+                root = self.release_source.incremental_root(
+                    project_id,
+                    spec["upstream_release_id"],
+                    head,
+                    spec.get("generic_paths") or self.settings.extractor_source_path_list(),
+                    guard,
+                )
+                repo = Path(temporary)
+                shutil.copytree(root, repo, dirs_exist_ok=True)
+                subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+                subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+                subprocess.run(
+                    [
+                        "git",
+                        "-c",
+                        "user.name=L10nFlow",
+                        "-c",
+                        "user.email=l10nflow@example.invalid",
+                        "commit",
+                        "-qm",
+                        "source",
+                    ],
+                    cwd=repo,
+                    check=True,
+                )
+                candidate = write_candidate(
+                    repo,
+                    subprocess.check_output(
+                        ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+                    ).strip(),
+                    frozen,
+                    timestamp,
+                    guard=guard,
+                    generic="generic_paths" in spec,
+                    rendered=rendered,
+                    strip_workflows="build_execution" in spec
+                    or "WINDOWS_BUILD" in spec.get("steps", ()),
+                )
+                delivery = (
+                    self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
+                    if self.candidate_delivery is not None
+                    else {}
+                )
+        else:
+            with self.release_source.open(
+                project_id, spec["upstream_release_id"], head, guard
+            ) as repo:
+                candidate = write_candidate(
+                    repo,
+                    head,
+                    frozen,
+                    timestamp,
+                    guard=guard,
+                    generic="generic_paths" in spec,
+                    rendered=rendered,
+                    strip_workflows="build_execution" in spec
+                    or "WINDOWS_BUILD" in spec.get("steps", ()),
+                )
+                delivery = (
+                    self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
+                    if self.candidate_delivery is not None
+                    else {}
+                )
         return {
             **delivery,
             "candidate_sha": delivery.get("candidate_sha", candidate),

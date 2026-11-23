@@ -19,8 +19,9 @@ def materialize(client, repository, head, destination, paths, guard=lambda: None
     allowed = tuple(paths or ())
     if not allowed:
         raise DomainError("CONFIG_BLOCKED", 409, "增量模式必须配置明确源文件路径")
-    root = Path(destination)
-    staging = root.parent / f".{root.name}.{uuid.uuid4().hex}.tmp"
+    requested = Path(destination)
+    root = requested.parent / f"{requested.name}-{uuid.uuid4().hex}"
+    staging = root.parent / f".{root.name}.tmp"
     staging.mkdir(parents=True, exist_ok=True)
     try:
         count = 0
@@ -51,14 +52,9 @@ def materialize(client, repository, head, destination, paths, guard=lambda: None
         if not count:
             raise DomainError("SOURCE_INVALID", 409, "未找到配置的源文件")
         guard()
-        if root.exists() and root.is_symlink():
-            raise DomainError("SOURCE_CONFLICT", 409, "增量工作区包含链接")
-        old = root.with_name(f".{root.name}.{uuid.uuid4().hex}.old")
         if root.exists():
-            root.rename(old)
+            raise DomainError("SOURCE_CONFLICT", 409, "增量工作区目标已存在")
         staging.rename(root)
-        if old.exists():
-            shutil.rmtree(old, ignore_errors=True)
         return root
     finally:
         if staging.exists():
