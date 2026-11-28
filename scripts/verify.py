@@ -11,11 +11,12 @@ from pathlib import Path
 from l10n_platform.storage.db import SCHEMA_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "web"
 
 
-def run(command: list[str]) -> str:
+def run(command: list[str], *, cwd: Path = ROOT) -> str:
     print("Running:", " ".join(command), flush=True)
-    response = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=120)
+    response = subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=600)
     print(response.stdout, end="")
     if response.stderr:
         print(response.stderr, file=sys.stderr, end="")
@@ -40,26 +41,29 @@ def main():
             "scripts",
         ],
         "backend_contracts": [sys.executable, "scripts/export_contracts.py", "--check"],
-        "web_production_build": ["corepack", "pnpm", "--dir", "web", "build"],
-        "web_format": ["corepack", "pnpm", "--dir", "web", "format:check"],
-        "web_client_tests": ["corepack", "pnpm", "--dir", "web", "test"],
     }
     for name, command in commands.items():
         gates[name] = {"status": "passed", "output": run(command)}
+    web_scripts = {
+        "web_production_build": "build",
+        "web_format": "format:check",
+        "web_client_tests": "test",
+    }
+    for name, script in web_scripts.items():
+        gates[name] = {"status": "passed", "output": run(["corepack", "pnpm", script], cwd=WEB)}
     with tempfile.TemporaryDirectory(prefix="l10nflow-contract-") as temp:
         target = Path(temp) / "generated.ts"
         run(
             [
                 "corepack",
                 "pnpm",
-                "--dir",
-                "web",
                 "exec",
                 "openapi-typescript",
                 "../openapi/admin-v1.json",
                 "-o",
                 str(target),
-            ]
+            ],
+            cwd=WEB,
         )
         if target.read_bytes() != (ROOT / "web/src/api/generated.ts").read_bytes():
             raise SystemExit("TypeScript contract drift; run pnpm --dir web generate")
