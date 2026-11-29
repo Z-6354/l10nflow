@@ -10,11 +10,8 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     WORKFLOWS,
     output_name,
 )
-from l10n_platform.application.windows_build import (
-    REVIEWED_PACKAGER_POLICY,
-    WindowsBuild,
-    WindowsBuildRepository,
-)
+from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_POLICY_V2
+from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
 from l10n_platform.application.windows_repository import WindowsRepositoryProvisioner
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
@@ -118,7 +115,7 @@ class ScheduledWindows:
                     "target": target,
                     "version": release.version,
                     "expires_at": now + 7200,
-                    "candidate_policy": REVIEWED_PACKAGER_POLICY
+                    "candidate_policy": WINDOWS_PACKAGER_POLICY_V2
                     if self.platform == "windows"
                     else None,
                 }

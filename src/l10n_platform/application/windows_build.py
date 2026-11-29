@@ -12,10 +12,8 @@ from l10n_platform.adapters.github.build_repository import (
 from l10n_platform.adapters.github.trusted_hosted_workflow import ARTIFACT_NAMES, WORKFLOWS
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
-from l10n_platform.application.candidate_commit import write_candidate
+from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_LIMITS, write_candidate
 from l10n_platform.domain.errors import DomainError
-
-REVIEWED_PACKAGER_POLICY = "reviewed-packager-v1"
 
 
 @dataclass(frozen=True)
@@ -157,7 +155,7 @@ class WindowsBuild:
         explicit_dispatch=False,
         candidate_policy=None,
     ):
-        if candidate_policy not in (None, REVIEWED_PACKAGER_POLICY):
+        if candidate_policy not in (None, *WINDOWS_PACKAGER_LIMITS):
             raise DomainError("CONFIG_INVALID", 409, "Windows 候选生成规则不可用")
         repo, token, preflight = self._authorize(
             source_ids, guard, submitting=True, dispatch=explicit_dispatch
@@ -170,8 +168,7 @@ class WindowsBuild:
             guard=guard,
             windows_version=None if explicit_dispatch else version,
             strip_workflows=explicit_dispatch,
-            windows_compatibility=explicit_dispatch
-            and candidate_policy == REVIEWED_PACKAGER_POLICY,
+            windows_packager_policy=candidate_policy if explicit_dispatch else None,
         )
         source = self.source_factory(
             self.settings.workspace_root,

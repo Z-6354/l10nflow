@@ -195,10 +195,7 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         assert build.submit.call_args.kwargs["candidate_policy"] is None
         return
     assert tick() == {"state": "WAITING"}
-    assert (
-        build.submit.call_args.kwargs["candidate_policy"]
-        == scheduled_windows.REVIEWED_PACKAGER_POLICY
-    )
+    assert build.submit.call_args.kwargs["candidate_policy"] == "reviewed-packager-v2"
     if runner_timeout:
         assert tick() == {"state": "WAITING"}
         assert tick() == {"state": "WAITING"}
