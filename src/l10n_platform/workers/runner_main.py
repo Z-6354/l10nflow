@@ -9,6 +9,7 @@ from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.deploy_service import DeployService
 from l10n_platform.application.github_service import GithubService
 from l10n_platform.application.hosted_collection import HostedCollection
+from l10n_platform.application.platform_release_service import PlatformReleaseService
 from l10n_platform.application.preview_build import PreviewBuild
 from l10n_platform.application.run_service import LeaseLost, RunService
 from l10n_platform.application.scheduled_windows import ScheduledWindows
@@ -17,6 +18,7 @@ from l10n_platform.application.upstream_release_source import UpstreamReleaseSou
 from l10n_platform.application.windows_collection import WindowsCollection
 from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.artifacts.store import ArtifactStore
+from l10n_platform.release.service import ReleaseService
 from l10n_platform.security.secrets import SecretVault
 from l10n_platform.storage.db import check_schema, make_engine, session_factory
 from l10n_platform.translation.extractor import ExtractorBridge, MissingExtractor
@@ -43,6 +45,8 @@ def runner(settings, *, once=False, stop=None):
         deploy_service = DeployService(sessions, settings, store)
         deploy_service.recover_interrupted()
         builds = BuildService(sessions, store, settings)
+        releases = ReleaseService(sessions, settings, store)
+        platform_releases = PlatformReleaseService(sessions, settings, store, releases)
         scheduled_windows = ScheduledWindows(
             sessions,
             settings,
@@ -75,6 +79,7 @@ def runner(settings, *, once=False, stop=None):
                 for platform in ("web", "linux", "android")
             },
             deploy_service=deploy_service,
+            platform_releases=platform_releases,
             preview_build=PreviewBuild(
                 sessions,
                 settings,
