@@ -186,6 +186,125 @@ def test_web_deploy_switches_atomically_and_records_receipt(app, m3):
         assert all(row.receipt_digest.startswith("sha256:") for row in rows)
 
 
+@pytest.mark.parametrize(
+    ("interrupt_at", "has_previous", "scheduled"),
+    [
+        ("health_check", False, False),
+        ("health_check", True, False),
+        ("receipt", False, False),
+        ("receipt", True, False),
+        ("health_check", True, True),
+    ],
+)
+def test_interrupted_web_deploy_rolls_back_on_restart(
+    app, m3, monkeypatch, interrupt_at, has_previous, scheduled
+):
+    from fastapi.testclient import TestClient
+
+    from l10n_platform.main import create_app
+    from l10n_platform.workers import runner_main
+
+    class Interrupted(BaseException):
+        pass
+
+    project_id = m3["project_id"]
+    release_id, version = make_release(app, project_id)
+    with write_transaction(app.state.sessions) as db:
+        old = app.state.artifact_store.put(
+            db, project_id, bundle("old"), "web_bundle", release_id=release_id, stage="final"
+        )
+        new = app.state.artifact_store.put(
+            db, project_id, bundle("new"), "web_bundle", release_id=release_id, stage="final"
+        )
+        old_id, artifact_id, target_ref = old.id, new.id, f"versions/{new.sha256}"
+
+    service = app.state.deploy_service
+    current = app.state.settings.deploy_root / project_id / "current"
+    previous = service.deploy(project_id, version, old_id).current_ref if has_previous else None
+    real_replace = os.replace
+
+    def replace(source, destination, *args, **kwargs):
+        if destination == current and os.readlink(source) == target_ref:
+            with app.state.sessions() as db:
+                pending = db.scalar(select(Deployment).where(Deployment.artifact_id == artifact_id))
+                assert pending.state == "DEPLOYING"
+                assert pending.previous_ref == previous
+                assert pending.receipt["target_version_ref"] == target_ref
+        return real_replace(source, destination, *args, **kwargs)
+
+    def interrupt(*args, **kwargs):
+        raise Interrupted
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", replace)
+        if interrupt_at == "health_check":
+            patch.setattr(service.deployer, "health_hook", interrupt)
+        else:
+            patch.setattr(service, "_finish", interrupt)
+        with pytest.raises(Interrupted):
+            service.deploy(
+                project_id, version, artifact_id, operation_id=new_id() if scheduled else None
+            )
+    assert os.readlink(current) == target_ref
+
+    restarted = create_app(app.state.settings)
+    with TestClient(restarted):
+        if scheduled:
+            assert os.readlink(current) == target_ref
+            # Exercise runner startup without starting the worker loop.
+            monkeypatch.setattr(runner_main, "run_workers", lambda *args, **kwargs: None)
+            runner_main.runner(app.state.settings)
+        assert restarted.state.deploy_service.deployer.current_ref(project_id) == previous
+        if has_previous:
+            assert (current / "index.html").read_text() == "old"
+        else:
+            assert not current.is_symlink()
+        with restarted.state.sessions() as db:
+            recovered = db.scalar(select(Deployment).where(Deployment.artifact_id == artifact_id))
+            assert recovered.state == "DEPLOY_FAILED"
+            assert recovered.previous_ref == recovered.current_ref == previous
+
+
+def test_retry_after_interrupted_switch_uses_last_healthy_pointer(app, m3):
+    class Interrupted(BaseException):
+        pass
+
+    project_id = m3["project_id"]
+    release_id, version = make_release(app, project_id)
+    with write_transaction(app.state.sessions) as db:
+        old = app.state.artifact_store.put(
+            db, project_id, bundle("old"), "web_bundle", release_id=release_id, stage="final"
+        )
+        new = app.state.artifact_store.put(
+            db, project_id, bundle("new"), "web_bundle", release_id=release_id, stage="final"
+        )
+        old_id, artifact_id = old.id, new.id
+
+    service = app.state.deploy_service
+    previous = service.deploy(project_id, version, old_id).current_ref
+    operation_id = new_id()
+
+    def interrupt(artifact):
+        raise Interrupted
+
+    service.deployer.health_hook = interrupt
+    with pytest.raises(Interrupted):
+        service.deploy(project_id, version, artifact_id, operation_id=operation_id)
+
+    def unhealthy(artifact):
+        raise OSError("injected health failure")
+
+    service.deployer.health_hook = unhealthy
+    with pytest.raises(DomainError) as error:
+        service.deploy(project_id, version, artifact_id, operation_id=operation_id)
+    assert error.value.code == "DEPLOY_FAILED"
+    assert service.deployer.current_ref(project_id) == previous
+    with app.state.sessions() as db:
+        failed = db.scalars(select(Deployment).where(Deployment.artifact_id == artifact_id)).one()
+        assert failed.state == "DEPLOY_FAILED"
+        assert failed.previous_ref == failed.current_ref == previous
+
+
 def test_invalid_bundle_does_not_replace_current(app, m3):
     admin = m3["admin"]
     release_id, version = make_release(app, m3["project_id"])
@@ -446,7 +565,7 @@ def test_concurrent_deployments_cannot_roll_back_a_later_success(app, m3):
         assert succeeded.previous_ref == old_current
 
 
-@pytest.mark.parametrize("pause_at", ["before_switch", "before_success", "before_failure"])
+@pytest.mark.parametrize("pause_at", ["before_prepare", "after_health", "before_failure"])
 def test_late_deployment_attempt_cannot_overwrite_takeover(app, m3, monkeypatch, pause_at):
     project_id = m3["project_id"]
     release_id, version = make_release(app, project_id)
@@ -473,32 +592,28 @@ def test_late_deployment_attempt_cannot_overwrite_takeover(app, m3, monkeypatch,
         ).id
 
     service = app.state.deploy_service
-    original = service.deployer.deploy
+    method = "healthy" if pause_at == "after_health" else "prepare"
+    original = getattr(service.deployer, method)
     paused, proceed = Event(), Event()
 
     def pause_first(*args, **kwargs):
         if paused.is_set():
             return original(*args, **kwargs)
-        if pause_at == "before_success":
+        if pause_at == "after_health":
             result = original(*args, **kwargs)
         paused.set()
         assert proceed.wait(timeout=10)
         if pause_at == "before_failure":
             raise RuntimeError("late I/O failure")
-        if pause_at == "before_success":
+        if pause_at == "after_health":
             return result
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(service.deployer, "deploy", pause_first)
+    monkeypatch.setattr(service.deployer, method, pause_first)
 
     def deploy(token):
-        # Keep authorization valid for the late success case so it independently
-        # exercises the attempt ownership check in the finalization transaction.
         def authorize(db):
-            effective = (
-                2 if token == 1 and pause_at == "before_success" and proceed.is_set() else token
-            )
-            app.state.runs._fence(db, run_id, effective)
+            app.state.runs._fence(db, run_id, token)
 
         return service.deploy(
             project_id, version, artifact_id, authorize=authorize, operation_id=run_id
@@ -510,14 +625,17 @@ def test_late_deployment_attempt_cannot_overwrite_takeover(app, m3, monkeypatch,
             assert paused.wait(timeout=10)
             with write_transaction(app.state.sessions) as db:
                 db.get(Run, run_id).lease_token = 2
+            if pause_at == "after_health":
+                # The old attempt holds the project lock up to finalization.
+                proceed.set()
+                with pytest.raises(LeaseLost):
+                    late.result(timeout=10)
             winner = deploy(2)
             assert winner.state == "DEPLOYED"
         finally:
             proceed.set()
-        with pytest.raises(DomainError if pause_at == "before_success" else LeaseLost) as error:
+        with pytest.raises(LeaseLost):
             late.result(timeout=10)
-        if pause_at == "before_success":
-            assert error.value.code == "SOURCE_CONFLICT"
 
     with app.state.sessions() as db:
         (stored,) = db.scalars(select(Deployment)).all()

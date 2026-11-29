@@ -40,6 +40,8 @@ def runner(settings, *, once=False, stop=None):
         release_source = UpstreamReleaseSource(sessions, github, settings)
         delivery = GithubCandidateDelivery(sessions, github, settings)
         store = ArtifactStore(settings.artifact_root, settings.artifact_min_free_bytes)
+        deploy_service = DeployService(sessions, settings, store)
+        deploy_service.recover_interrupted()
         builds = BuildService(sessions, store, settings)
         scheduled_windows = ScheduledWindows(
             sessions,
@@ -72,7 +74,7 @@ def runner(settings, *, once=False, stop=None):
                 )
                 for platform in ("web", "linux", "android")
             },
-            deploy_service=DeployService(sessions, settings, store),
+            deploy_service=deploy_service,
             preview_build=PreviewBuild(
                 sessions,
                 settings,
