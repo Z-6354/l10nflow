@@ -184,6 +184,7 @@ class RunService:
             if upstream_release is not None and platform is None and len(set(platforms)) > 1:
                 platforms = list(dict.fromkeys(platforms))
                 shared_localization = True
+
         def _active_platforms(other):
             if other.spec.get("scheduled_platform"):
                 return {other.spec["scheduled_platform"]}
@@ -1423,9 +1424,7 @@ class RunService:
             )
         )
         available = (extract.result or {}).get("available_platforms") if extract else None
-        platform_steps = self._shared_platform_steps(
-            run, project, available_platforms=available
-        )
+        platform_steps = self._shared_platform_steps(run, project, available_platforms=available)
         if not platform_steps:
             return
         release_id = run.spec["upstream_release_id"]
