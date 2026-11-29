@@ -1,24 +1,42 @@
 """Durable localization runs: extract, translate and write back, resumable per step."""
 
 import io
+import json
 import shutil
 import subprocess
 import threading
 import time
 import zipfile
 from contextlib import contextmanager
+from copy import copy
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 
+from l10n_platform.adapters.github.repository import repository_name
+from l10n_platform.adapters.github.trusted_hosted_workflow import (
+    BUILD_ARCHES,
+    BUILD_KINDS,
+    WORKFLOWS,
+)
+from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.application import source_workspace
-from l10n_platform.application.candidate_commit import write_candidate
+from l10n_platform.application.candidate_commit import (
+    CATALOGS,
+    WINDOWS_PACKAGER_POLICY_V2,
+    write_candidate,
+)
+from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.cleanup import cleanup_run_workspace
 from l10n_platform.application.config_service import effective_config
 from l10n_platform.application.onboarding import pending_initial_release
+from l10n_platform.application.preview_build import PreviewBuild
+from l10n_platform.application.scheduled_windows import ScheduledWindows
 from l10n_platform.application.translation_service import TranslationService
+from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
@@ -36,12 +54,21 @@ from l10n_platform.storage.models import (
     Run,
     RunStep,
     TranslationJob,
+    UpstreamPlatformRun,
+    UpstreamRelease,
 )
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.translation import generic_catalog, selector
 from l10n_platform.translation.extractor import MissingExtractor
 
 STEPS = ("EXTRACT", "TRANSLATE", "WRITE")
+# Match the source catalog coverage of extractor.v1.
+T3_CATALOG_APPS = {
+    "web": ("web",),
+    "windows": ("web", "desktop"),
+    "linux": ("web", "desktop"),
+    "android": ("mobile",),
+}
 ACTIVE = {"PENDING", "RUNNING", "WAITING_RESOURCE", "WAITING_NETWORK", "CONFIG_BLOCKED"}
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
 BLOCKING = {
@@ -109,6 +136,8 @@ class RunService:
         *,
         upstream_release=None,
         platform=None,
+        platforms=None,
+        shared_localization=False,
     ):
         project = db.get(Project, project_id)
         if project is None:
@@ -141,12 +170,28 @@ class RunService:
             raise DomainError("CONFIG_INVALID", 422, "资源池不属于此项目")
         if platform is not None and (upstream_release is None or platform not in project.platforms):
             raise DomainError("CONFIG_INVALID", 422, "调度平台未在项目中启用")
-        platforms = [platform] if platform is not None else list(project.platforms)
-        active = db.scalars(select(Run).where(Run.project_id == project_id, Run.state.in_(ACTIVE)))
-        if any(
-            platform is None or other.spec.get("scheduled_platform") in (None, platform)
-            for other in active
+        if (shared_localization or platforms is not None) and (
+            upstream_release is None or platform is not None
         ):
+            raise DomainError("CONFIG_INVALID", 422, "共享本地化需要发行来源且不能指定单个平台")
+        if platforms is not None:
+            platforms = list(dict.fromkeys(platforms))
+            if not platforms or not set(platforms) <= set(project.platforms):
+                raise DomainError("CONFIG_INVALID", 422, "共享运行只能选择已启用的平台")
+            shared_localization = True
+        else:
+            platforms = [platform] if platform is not None else list(project.platforms)
+            if upstream_release is not None and platform is None and len(set(platforms)) > 1:
+                platforms = list(dict.fromkeys(platforms))
+                shared_localization = True
+        def _active_platforms(other):
+            if other.spec.get("scheduled_platform"):
+                return {other.spec["scheduled_platform"]}
+            return set(other.spec.get("platforms") or project.platforms)
+
+        active = db.scalars(select(Run).where(Run.project_id == project_id, Run.state.in_(ACTIVE)))
+        requested = set(platforms)
+        if any(requested & _active_platforms(other) for other in active):
             raise DomainError("OPERATION_RUNNING", 409, "已有重叠的本地化运行正在进行")
         now = int(time.time())
         steps = (*STEPS, "COMMIT") if upstream_release is not None else STEPS
@@ -159,7 +204,7 @@ class RunService:
             and (not onboarding.get("public_builds") or upstream_release.github_release_id < 0)
         ):
             steps = (*steps, "PUBLISH_CATALOG")
-        elif upstream_release is not None:
+        elif upstream_release is not None and not shared_localization:
             if "windows" in platforms:
                 steps = (
                     (*steps, "WINDOWS_BUILD", "PUBLISH")
@@ -191,6 +236,7 @@ class RunService:
                 "build_execution": execution,
                 "locale": locale,
                 "platforms": platforms,
+                **({"shared_localization": True} if shared_localization else {}),
                 **({"scheduled_platform": platform} if platform is not None else {}),
                 "steps": list(steps),
                 "source_head": head,
@@ -234,10 +280,43 @@ class RunService:
             "LOCALIZATION_RUN_QUEUED",
             run.id,
             project_id,
-            {"pool_id": pool_id, "locale": locale, "platforms": list(project.platforms)},
+            {
+                "pool_id": pool_id,
+                "locale": locale,
+                "platforms": platforms if shared_localization else list(project.platforms),
+            },
         )
         db.flush()
         return run
+
+    def _shared_platform_steps(self, run, project, *, available_platforms=None):
+        if not run.spec.get("shared_localization") or "PUBLISH_CATALOG" in run.spec["steps"]:
+            return {}
+        if not project.enabled or (
+            project.onboarding
+            and (not project.onboarding.get("public_builds") or project.page_visibility != "public")
+        ):
+            return {}
+        cloud = run.spec["build_execution"] == "cloud"
+        steps = {
+            "windows": ("WINDOWS_BUILD", "PUBLISH") if cloud else ("WINDOWS_LOCAL_BUILD",),
+            "android": ("ANDROID_BUILD", "PUBLISH")
+            if project.page_visibility == "public"
+            else ("ANDROID_BUILD",),
+        }
+        if cloud:
+            steps["linux"] = ("LINUX_BUILD", "PUBLISH")
+            steps["web"] = ("WEB_BUILD", "PUBLISH")
+            if self.settings.web_autodeploy_project_id == project.id:
+                steps["web"] += ("WEB_DEPLOY",)
+        allowed = set(available_platforms) if available_platforms is not None else None
+        return {
+            platform: steps[platform]
+            for platform in run.spec["platforms"]
+            if platform in project.platforms
+            and platform in steps
+            and (allowed is None or platform in allowed)
+        }
 
     @staticmethod
     def _locked_head(db, project_id, binding):
@@ -274,11 +353,28 @@ class RunService:
                 .correlate(Run)
                 .scalar_subquery()
             )
+            # A waiting build holds its own platform lane so a newer run cannot
+            # publish ahead of it. Other platforms and shared translation can proceed.
+            earlier = aliased(Run)
+            platform_predecessor = (
+                select(earlier.id)
+                .where(
+                    earlier.project_id == Run.project_id,
+                    earlier.state.in_(ACTIVE),
+                    earlier.spec["scheduled_platform"].as_string()
+                    == Run.spec["scheduled_platform"].as_string(),
+                    (earlier.created_at < Run.created_at)
+                    | ((earlier.created_at == Run.created_at) & (earlier.id < Run.id)),
+                )
+                .correlate(Run)
+                .exists()
+            )
             for _ in range(maximum):
                 run = db.scalar(
                     select(Run)
                     .where(
                         Run.state.in_(ACTIVE),
+                        ~platform_predecessor,
                         Run.next_retry_at <= now,
                         Run.lease_expires_at <= now,
                         in_flight < self.settings.runner_project_concurrency,
@@ -391,6 +487,23 @@ class RunService:
                     }
                 self._fail(run_id, token, "INTERNAL_ERROR", False, None, diagnostic=diagnostic)
 
+    def _source_paths(self, spec):
+        paths = spec.get("generic_paths") or self.settings.extractor_source_path_list()
+        if "generic_paths" in spec or not spec.get("shared_localization"):
+            return paths
+        if not paths:
+            return paths  # Full mirror by default; incremental mode still requires configuration.
+        apps = {app for platform in spec["platforms"] for app in T3_CATALOG_APPS[platform]}
+        prefixes = tuple(f"apps/{app}/" for app in apps)
+        shared_paths = (
+            path
+            for source, target in CATALOGS.items()
+            if source.startswith(prefixes)
+            for path in (source, target)
+            if not any(path == scope or path.startswith(scope.rstrip("/") + "/") for scope in paths)
+        )
+        return tuple(dict.fromkeys((*paths, *shared_paths)))
+
     def _extract(self, run_id, spec, token):
         head = spec.get("source_head")
         if not isinstance(head, str) or not source_workspace.SHA.fullmatch(head):
@@ -399,6 +512,7 @@ class RunService:
             project = db.get(Project, self._project_of(db, run_id))
             platforms = list(spec.get("platforms") or project.platforms)
             source_digest = spec.get("source_digest") or digest({"head": head})
+        paths = self._source_paths(spec)
 
         def materialize(mirror):
             return source_workspace.materialize(
@@ -406,12 +520,17 @@ class RunService:
                 head,
                 self.settings.workspace_root / project.id / "sources",
                 timeout=self.settings.git_timeout_seconds,
-                paths=spec.get("generic_paths") or self.settings.extractor_source_path_list(),
+                paths=paths,
             )
 
         if "upstream_release_id" in spec:
             if self.release_source is None:
                 raise DomainError("CAPABILITY_MISSING", 409, "发行源码拉取器尚未配置")
+
+            def guard():
+                with self.sessions() as db:
+                    self._fence(db, run_id, token)
+
             if self.settings.github_incremental_mode and hasattr(
                 self.release_source, "incremental_root"
             ):
@@ -419,15 +538,11 @@ class RunService:
                     project.id,
                     spec["upstream_release_id"],
                     head,
-                    spec.get("generic_paths") or self.settings.extractor_source_path_list(),
-                    self._guard(run_id, token),
+                    paths,
+                    guard,
                 )
             else:
                 root = None
-
-            def guard():
-                with self.sessions() as db:
-                    self._fence(db, run_id, token)
 
             if root is None:
                 with self.release_source.open(
@@ -438,16 +553,48 @@ class RunService:
             root = materialize(
                 source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
             )
-        units = (
-            generic_catalog.extract(root, spec["generic_paths"])
-            if "generic_paths" in spec
-            else self.extractor.extract(
+        available_platforms = list(platforms)
+        skipped_platforms = {}
+        if "generic_paths" in spec:
+            units = generic_catalog.extract(root, spec["generic_paths"])
+        elif spec.get("shared_localization") and len(platforms) > 1:
+            try:
+                units = self.extractor.extract(
+                    root,
+                    source_digest,
+                    platforms,
+                    adapter_revision=self.settings.extractor_revision,
+                )
+            except DomainError as error:
+                if error.code not in {"SOURCE_CATALOG_UNAVAILABLE", "SOURCE_INVALID"}:
+                    raise
+                units, available_platforms = [], []
+                last_error = error
+                for item in platforms:
+                    try:
+                        units.extend(
+                            self.extractor.extract(
+                                root,
+                                source_digest,
+                                [item],
+                                adapter_revision=self.settings.extractor_revision,
+                            )
+                        )
+                        available_platforms.append(item)
+                    except DomainError as item_error:
+                        if item_error.code not in {"SOURCE_CATALOG_UNAVAILABLE", "SOURCE_INVALID"}:
+                            raise
+                        skipped_platforms[item] = item_error.code
+                        last_error = item_error
+                if not available_platforms:
+                    raise last_error from None
+        else:
+            units = self.extractor.extract(
                 root,
                 source_digest,
                 platforms,
                 adapter_revision=self.settings.extractor_revision,
             )
-        )
         prepared = self.translation_service.prepare(
             project.id,
             units,
@@ -461,9 +608,12 @@ class RunService:
             "units": len(prepared["unit_ids"]),
             "source_head": head,
             "source_digest": source_digest,
+            "available_platforms": available_platforms,
+            **({"skipped_platforms": skipped_platforms} if skipped_platforms else {}),
         }
 
     def _translate(self, run_id, spec, token):
+        # TranslationService plans by unique unit ID across all snapshot occurrences.
         snapshot_id = self._step_result(run_id, "EXTRACT")["snapshot_id"]
         project_id = self._project(run_id)
         result = self.translation_service.translate(
@@ -502,6 +652,7 @@ class RunService:
                         snapshot_id,
                         spec["source_head"],
                         spec["locale"],
+                        # Freeze the accepted snapshot across all language files for one commit.
                         run.spec.get("accepted_inputs"),
                         **(
                             {"allowed_paths": spec["generic_paths"]}
@@ -555,8 +706,27 @@ class RunService:
 
         head = spec["source_head"]
         rendered = {} if "PUBLISH_CATALOG" in spec["steps"] else None
-        if self.settings.github_incremental_mode and hasattr(
-            self.release_source, "incremental_root"
+        # Incremental roots contain catalogs only. A build candidate needs the full tree.
+        shared_build = spec.get("shared_localization") and rendered is None
+        extracted_platforms = (
+            self._step_result(run_id, "EXTRACT").get("available_platforms") or spec["platforms"]
+            if shared_build
+            else spec["platforms"]
+        )
+        delivery_service = self.candidate_delivery
+        if (
+            shared_build
+            and self.settings.github_incremental_mode
+            and isinstance(delivery_service, GithubCandidateDelivery)
+        ):
+            delivery_service = copy(delivery_service)
+            delivery_service.settings = self.settings.model_copy(
+                update={"github_incremental_mode": False}
+            )
+        if (
+            not shared_build
+            and self.settings.github_incremental_mode
+            and hasattr(self.release_source, "incremental_root")
         ):
             with TemporaryDirectory(
                 prefix="incremental-commit-", dir=self.settings.workspace_root
@@ -565,7 +735,7 @@ class RunService:
                     project_id,
                     spec["upstream_release_id"],
                     head,
-                    spec.get("generic_paths") or self.settings.extractor_source_path_list(),
+                    self._source_paths(spec),
                     guard,
                 )
                 repo = Path(temporary)
@@ -618,10 +788,17 @@ class RunService:
                     rendered=rendered,
                     strip_workflows="build_execution" in spec
                     or "WINDOWS_BUILD" in spec.get("steps", ()),
+                    windows_packager_policy=(
+                        WINDOWS_PACKAGER_POLICY_V2
+                        if bool(shared_build)
+                        and spec["build_execution"] == "cloud"
+                        and "windows" in extracted_platforms
+                        else None
+                    ),
                 )
                 delivery = (
-                    self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
-                    if self.candidate_delivery is not None
+                    delivery_service.push(project_id, run_id, repo, candidate, guard)
+                    if delivery_service is not None
                     else {}
                 )
         return {
@@ -686,14 +863,107 @@ class RunService:
             )
             return {**saved, "state": "PUBLISHED"}
 
+    def _build_inputs(self, run_id):
+        with self.sessions() as db:
+            spec = db.get(Run, run_id).spec
+        if spec.get("shared_run_id"):
+            return spec["shared_candidate"], spec["write_summary"]["digest"]
+        return self._step_result(run_id, "COMMIT"), self._step_result(run_id, "WRITE")["digest"]
+
+    @contextmanager
+    def _open_shared_candidate(self, project_id, parent_id, destination, commit, guard):
+        delivery = self.candidate_delivery
+        if not isinstance(delivery, GithubCandidateDelivery) or not destination:
+            raise DomainError("CAPABILITY_MISSING", 409, "共享候选仓库尚未配置")
+        if (
+            commit.get("github_repo_id") != destination[3]
+            or commit.get("candidate_ref") != f"refs/heads/l10nflow/candidate/{parent_id}"
+        ):
+            raise DomainError("SOURCE_CONFLICT", 409, "共享候选交付回执不一致")
+        with self.sessions() as db:
+            delivery.authorize_receipt(db, project_id, destination)
+            snapshot = delivery.github.network_snapshot(db, project_id)
+        client = delivery.github.client(snapshot)
+        _, owner, name, repo_id, target, _, installation_id = destination
+        access = client.verify_repository(
+            owner,
+            name,
+            repo_id,
+            installation_id,
+            client.installation_token(self.settings),
+            permissions={"contents": "read"},
+        )
+        source = delivery.source_factory(
+            self.settings.workspace_root,
+            client.network,
+            timeout=self.settings.git_timeout_seconds,
+            guard=guard,
+        )
+        with TemporaryDirectory(
+            prefix="shared-candidate-", dir=self.settings.workspace_root
+        ) as tmp:
+            repo = Path(tmp)
+            source.run(["init", "--bare"], cwd=repo)
+            source.run(
+                [
+                    "fetch",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    "--",
+                    target,
+                    commit["candidate_ref"],
+                ],
+                cwd=repo,
+                token=access,
+                target=target,
+            )
+            sha = source.run(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd=repo).strip()
+            if sha != commit["candidate_sha"]:
+                raise DomainError("SOURCE_CONFLICT", 409, "共享候选引用已变化")
+            source.run(["update-ref", "refs/heads/candidate", sha], cwd=repo)
+            source.run(["symbolic-ref", "HEAD", "refs/heads/candidate"], cwd=repo)
+            yield repo
+
     def _preview(self, platform, run_id, token):
-        if self.preview_build is None:
+        service = self.preview_build
+        if service is None:
             raise DomainError("CONFIG_BLOCKED", 409, "构建执行器未配置")
-        result = self.preview_build.tick(
+        with self.sessions() as db:
+            run = self._fence(db, run_id, token)
+            spec, project_id = run.spec, run.project_id
+        if spec.get("shared_run_id") and isinstance(service, PreviewBuild):
+            if spec["build_execution"] != "local":
+                raise DomainError("CAPABILITY_MISSING", 409, "共享 Android 候选需要 Actions 构建仓")
+            service = copy(service)
+            runner = service.runner
+            destination = tuple(spec.get("candidate_destination") or ())
+
+            def guard():
+                with self.sessions() as db:
+                    self._fence(db, run_id, token)
+                    self.candidate_delivery.authorize_receipt(db, project_id, destination)
+
+            def run_local(args, **kwargs):
+                with self._open_shared_candidate(
+                    project_id, spec["shared_run_id"], destination, spec["shared_candidate"], guard
+                ) as repo:
+                    request = Path(args[1])
+                    payload = json.loads(request.read_text(encoding="utf-8"))
+                    payload["upstream"] = repo.as_uri()
+                    request.write_text(json.dumps(payload), encoding="utf-8")
+                    return runner(args, **kwargs)
+
+            service.runner = run_local
+        frozen_digest = (
+            spec["write_summary"]["digest"]
+            if spec.get("shared_run_id")
+            else self._step_result(run_id, "WRITE")["digest"]
+        )
+        result = service.tick(
             platform,
             run_id,
             fence=lambda db: self._fence(db, run_id, token),
-            frozen_digest=self._step_result(run_id, "WRITE")["digest"],
+            frozen_digest=frozen_digest,
         )
         if result["state"] == "WAITING":
             raise RunDeferred("WAITING_RESOURCE", "KAGGLE_BUILD_PENDING", 90)
@@ -710,17 +980,156 @@ class RunService:
         )
         if service is None:
             raise DomainError("CAPABILITY_MISSING", 409, "独立 Actions 构建仓尚未配置")
+        commit, frozen_digest = self._build_inputs(run_id)
+        with self.sessions() as db:
+            shared = self._fence(db, run_id, token).spec.get("shared_run_id")
+        if shared and isinstance(service, ScheduledWindows):
+            self._stage_shared_actions(service, run_id, token, platform, commit)
         result = service.tick(
             run_id,
             fence=lambda db: self._fence(db, run_id, token),
-            commit=self._step_result(run_id, "COMMIT"),
-            frozen_digest=self._step_result(run_id, "WRITE")["digest"],
+            commit=commit,
+            frozen_digest=frozen_digest,
         )
         if result["state"] == "WAITING":
             raise RunDeferred("WAITING_RESOURCE", f"{platform.upper()}_BUILD_PENDING", 60)
         if result["state"] != "VERIFIED":
-            raise DomainError("BUILD_INVALID", 409, "Windows 构建未成功")
+            raise DomainError("BUILD_INVALID", 409, f"{platform} 构建未成功")
         return result
+
+    def _stage_shared_actions(self, service, run_id, token, platform, commit):
+        # Prepare the standard submission checkpoint so ScheduledWindows can reuse its
+        # existing dispatch, recovery and collection flow without writing translations.
+        key = service.checkpoint_key
+        with self.sessions() as db:
+            run = self._fence(db, run_id, token)
+            project_id = run.project_id
+            parent_id = run.spec["shared_run_id"]
+            destination = tuple(run.spec.get("candidate_destination") or ())
+        if not destination:
+            raise DomainError("CAPABILITY_MISSING", 409, "共享候选缺少 Git 交付回执")
+
+        def authorize(db):
+            current = self._fence(db, run_id, token)
+            project = db.get(Project, project_id)
+            if platform not in project.platforms or (
+                project.onboarding
+                and (
+                    not project.onboarding.get("public_builds")
+                    or project.page_visibility != "public"
+                )
+            ):
+                raise DomainError("CONFIG_BLOCKED", 409, "项目未授权目标平台构建")
+            service.delivery.authorize_receipt(db, project_id, destination)
+            return current
+
+        with self.sessions() as db:
+            checkpoint = authorize(db).spec.get(key)
+            if checkpoint and "submitted" in checkpoint:
+                if checkpoint["submitted"]["candidate_sha"] != commit["candidate_sha"]:
+                    raise DomainError("SOURCE_CONFLICT", 409, "构建任务的共享候选已变化")
+                return
+        selected = service.override or (
+            WindowsBuildRepository(**checkpoint["target"])
+            if checkpoint
+            else service.provisioner.resolve(project_id, destination, fence=authorize)
+        )
+
+        with write_transaction(self.sessions) as db:
+            run = authorize(db)
+            project = db.get(Project, project_id)
+            upstream = repository_name(project.upstream_url)
+            if upstream is None or f"{selected.owner}/{selected.name}".casefold() == upstream:
+                raise DomainError("CONFIG_INVALID", 409, "独立构建仓不可使用上游仓库")
+            if checkpoint is None:
+                release = versioning.reserve(db, project_id, platform)
+                release.release_lock = {"delivery_intent": f"{platform}_website"}
+                checkpoint = {
+                    "target": asdict(selected),
+                    "version": release.version,
+                    "expires_at": int(time.time()) + 7200,
+                }
+                run.spec = {**run.spec, key: checkpoint}
+            snapshot = service.github.network_snapshot(db, project_id)
+
+        def check_target(db):
+            current = authorize(db)
+            if current.spec.get(key) != checkpoint or checkpoint["target"] != asdict(selected):
+                raise DomainError("SOURCE_CONFLICT", 409, "本轮构建任务锁已变化")
+            if service.override is None:
+                project = db.get(Project, project_id)
+                saved = getattr(project, f"{platform}_repository") or {}
+                if (
+                    not saved.get("installation_verified")
+                    or saved.get("owner") != destination[1]
+                    or saved.get("installation_id") != destination[6]
+                    or any(
+                        saved.get(name) != value
+                        if name != "public"
+                        else (saved.get(name) is True) != value
+                        for name, value in checkpoint["target"].items()
+                    )
+                ):
+                    raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓配置已变更")
+            service._check_deadline(checkpoint)
+            return current
+
+        def guard():
+            with self.sessions() as db:
+                check_target(db)
+
+        builder = WindowsBuild(
+            service.github.client(snapshot),
+            self.settings,
+            selected,
+            service.collection,
+            platform=platform,
+        )
+        if self.settings.windows_public_acceptance_repo_id is not None:
+            builder.public_scope = (project_id, run_id)
+        repo, access, preflight = builder._authorize(
+            {commit["github_repo_id"]}, guard, submitting=True, dispatch=True
+        )
+        with self._open_shared_candidate(
+            project_id, parent_id, destination, commit, guard
+        ) as source:
+            transport = GitHttpsSource(
+                self.settings.workspace_root,
+                builder.client.network,
+                timeout=self.settings.git_timeout_seconds,
+                guard=guard,
+            )
+            ref = transport.push_candidate(
+                source, f"https://github.com/{repo}.git", access, run_id, commit["candidate_sha"]
+            )
+        with write_transaction(self.sessions) as db:
+            run = check_target(db)
+            job = service.builds.create(
+                db,
+                project_id,
+                checkpoint["version"],
+                platform,
+                BUILD_ARCHES[platform],
+                commit["candidate_sha"],
+                digest({"workflow": WORKFLOWS[platform]}),
+                BUILD_KINDS[platform],
+            )
+            job.state = "RUNNING"
+            run.spec = {
+                **run.spec,
+                key: {
+                    **checkpoint,
+                    "job_id": job.id,
+                    "submitted": {
+                        "repository_id": selected.repository_id,
+                        "candidate_sha": commit["candidate_sha"],
+                        "candidate_ref": ref,
+                        "installer_version": checkpoint["version"],
+                        "workflow_id": preflight.get("workflow_id"),
+                        "trigger": "dispatch",
+                    },
+                },
+            }
 
     def _publish_windows(self, run_id, token, *, platform="windows"):
         built = self._step_result(run_id, f"{platform.upper()}_BUILD")
@@ -732,6 +1141,7 @@ class RunService:
                 db, run.project_id, tuple(run.spec.get("candidate_destination") or ())
             )
             release, artifact = windows_download.stage(db, run, built, platform=platform)
+            self._verify_shared_artifact(run, artifact)
             policy = effective_config(db, run.project_id)["schedule"]["content"] or {}
             if (
                 policy.get("release_publish_mode", "automatic") == "manual"
@@ -751,6 +1161,12 @@ class RunService:
             )
             return {"state": "PUBLISHED", "version": release.version, "artifact_id": artifact.id}
 
+    @staticmethod
+    def _verify_shared_artifact(run, artifact):
+        candidate = run.spec.get("shared_candidate")
+        if candidate and artifact.candidate_sha != candidate["candidate_sha"]:
+            raise DomainError("ARTIFACT_MISMATCH", 409, "制品与锁定的共享候选不一致")
+
     def _publish_android(self, run_id, token):
         if self.platform_releases is None:
             raise DomainError("CAPABILITY_MISSING", 409, "Android 渠道发布服务尚未配置")
@@ -763,6 +1179,12 @@ class RunService:
         with write_transaction(self.sessions) as db:
             run = self._fence(db, run_id, token)
             project = db.get(Project, run.project_id)
+            if run.spec.get("shared_run_id"):
+                if self.candidate_delivery is None:
+                    raise DomainError("CAPABILITY_MISSING", 409, "Android 发布授权尚未配置")
+                self.candidate_delivery.authorize_receipt(
+                    db, project.id, tuple(run.spec.get("candidate_destination") or ())
+                )
             checkpoint = dict(run.spec.get("android_publish") or {})
             if checkpoint:
                 release = versioning.require(db, project.id, checkpoint["version"], "android")
@@ -794,6 +1216,7 @@ class RunService:
                 }
                 checkpoint = {"version": release.version, "artifact_id": artifact.id}
                 run.spec = {**run.spec, "android_publish": checkpoint}
+            self._verify_shared_artifact(run, artifact)
             if project.page_visibility != "public":
                 raise DomainError("CONFIG_BLOCKED", 409, "请先公开客户项目页")
             policy = effective_config(db, project.id)["schedule"]["content"] or {}
@@ -980,12 +1403,133 @@ class RunService:
                 rendered = result.pop("_rendered_catalogs", None)
                 if rendered is not None:
                     run.spec = {**run.spec, "rendered_catalogs": rendered}
-                if {"WINDOWS_BUILD", "WEB_BUILD", "LINUX_BUILD", "PUBLISH_CATALOG"}.intersection(
-                    run.spec.get("steps", ())
-                ):
+                if run.spec.get("shared_localization") or {
+                    "WINDOWS_BUILD",
+                    "WEB_BUILD",
+                    "LINUX_BUILD",
+                    "PUBLISH_CATALOG",
+                }.intersection(run.spec.get("steps", ())):
                     run.spec = {**run.spec, "candidate_destination": destination}
+            if step.name == "COMMIT" and run.spec.get("shared_localization"):
+                self._dispatch_shared_platforms(db, run, result, now)
             step.state, step.result = "SUCCEEDED", result
             step.finished_at, step.updated_at = now, now
+
+    def _dispatch_shared_platforms(self, db, run, commit, now):
+        project = db.get(Project, run.project_id)
+        extract = db.scalar(
+            select(RunStep).where(
+                RunStep.run_id == run.id, RunStep.name == "EXTRACT", RunStep.state == "SUCCEEDED"
+            )
+        )
+        available = (extract.result or {}).get("available_platforms") if extract else None
+        platform_steps = self._shared_platform_steps(
+            run, project, available_platforms=available
+        )
+        if not platform_steps:
+            return
+        release_id = run.spec["upstream_release_id"]
+        release = db.get(UpstreamRelease, (project.id, release_id))
+        if release is None or release.commit_sha != run.spec["source_head"]:
+            raise DomainError("SOURCE_CONFLICT", 409, "共享运行的发行来源锁已变化")
+        write = db.scalar(
+            select(RunStep).where(
+                RunStep.run_id == run.id, RunStep.name == "WRITE", RunStep.state == "SUCCEEDED"
+            )
+        )
+        summary = write.result if write else None
+        catalogs = run.spec.get("frozen_catalogs") or {}
+        candidate = commit.get("candidate_sha")
+        if (
+            not isinstance(candidate, str)
+            or not source_workspace.SHA.fullmatch(candidate)
+            or not summary
+            or not catalogs
+            or summary.get("digest") != digest(catalogs)
+        ):
+            raise DomainError("SOURCE_CONFLICT", 409, "共享候选与写回摘要不一致")
+
+        links = db.scalars(
+            select(UpstreamPlatformRun)
+            .join(
+                UpstreamRelease,
+                (UpstreamRelease.project_id == UpstreamPlatformRun.project_id)
+                & (UpstreamRelease.github_release_id == UpstreamPlatformRun.github_release_id),
+            )
+            .where(
+                UpstreamRelease.project_id == project.id,
+                UpstreamRelease.repository == release.repository,
+                UpstreamRelease.tag == release.tag,
+                UpstreamRelease.commit_sha == release.commit_sha,
+                UpstreamPlatformRun.platform.in_(platform_steps),
+            )
+        ).all()
+        for platform, steps in platform_steps.items():
+            existing = [link for link in links if link.platform == platform]
+            if any(link.run_id != run.id for link in existing):
+                continue
+            preview = steps[0] == "WINDOWS_LOCAL_BUILD" or (
+                platform == "android" and run.spec["build_execution"] == "local"
+            )
+            child = Run(
+                project_id=project.id,
+                kind="LOCALIZE",
+                state="PENDING",
+                phase="QUEUED",
+                spec={
+                    "shared_run_id": run.id,
+                    "upstream_release_id": release_id,
+                    "source_head": candidate if preview else run.spec["source_head"],
+                    "source_digest": run.spec["source_digest"],
+                    "build_execution": run.spec["build_execution"],
+                    "locale": run.spec["locale"],
+                    "platforms": [platform],
+                    "scheduled_platform": platform,
+                    "steps": list(steps),
+                    "shared_candidate": commit,
+                    "candidate_destination": run.spec.get("candidate_destination"),
+                    "write_summary": summary,
+                    **({"frozen_catalogs": catalogs} if preview else {}),
+                },
+                created_by=run.created_by,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(child)
+            db.flush()
+            db.add_all(
+                RunStep(
+                    run_id=child.id,
+                    project_id=project.id,
+                    name=name,
+                    position=position,
+                    state="PENDING",
+                    created_at=now,
+                    updated_at=now,
+                )
+                for position, name in enumerate(steps, start=1)
+            )
+            for link in existing:
+                link.run_id = child.id
+            if not any(link.github_release_id == release_id for link in existing):
+                db.add(
+                    UpstreamPlatformRun(
+                        project_id=project.id,
+                        github_release_id=release_id,
+                        platform=platform,
+                        run_id=child.id,
+                    )
+                )
+            audit(
+                db,
+                "runner",
+                "LOCALIZATION_RUN_QUEUED",
+                child.id,
+                project.id,
+                {"shared_run_id": run.id, "platforms": [platform]},
+            )
+        if release.localization_run_id is None:
+            release.localization_run_id = run.id
 
     def _complete_run(self, run_id, token):
         now = int(time.time())
@@ -1065,7 +1609,7 @@ class RunService:
     @staticmethod
     def _finish_windows_job(db, run, state, code, now):
         platform = (run.spec or {}).get("scheduled_platform")
-        key = f"{platform}_build" if platform in {"web", "linux"} else "windows_build"
+        key = f"{platform}_build" if platform in {"web", "linux", "android"} else "windows_build"
         checkpoint = (run.spec or {}).get(key) or {}
         job_id = checkpoint.get("job_id")
         if job_id is None:
