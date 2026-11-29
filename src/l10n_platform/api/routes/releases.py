@@ -125,12 +125,11 @@ def publish_release(
     actor: Actor,
 ):
     release = versioning.require(db, project_id, version, body.platform)
-    if (
-        windows_download.website_only(release)
-        and (release.release_lock or {}).get("delivery_intent") != "android_website"
-    ):
+    intent = (release.release_lock or {}).get("delivery_intent")
+    if windows_download.website_only(release) and intent != "android_website":
         if body.source_sha not in (None, release.source_sha):
             raise DomainError("SOURCE_CONFLICT", 409, "网页下载发行的上游来源已锁定")
+        was_published = release.state == "PUBLISHED"
         windows_download.publish(
             db,
             release,
@@ -138,6 +137,36 @@ def publish_release(
             actor=actor.id,
             retention_count=request.app.state.settings.release_retention_count,
         )
+        if intent in {"web_website", "linux_website"} and not was_published:
+            platform = "web" if intent == "web_website" else "linux"
+            artifact_id = body.artifact_ids[0]
+            outcome = request.app.state.platform_releases.publish_website_channel(
+                db, project_id, release.version, platform, artifact_id
+            )
+            publish_key = f"{platform}_publish"
+            for run in db.scalars(select(Run).where(Run.project_id == project_id)):
+                built = (run.spec or {}).get(f"{platform}_build") or {}
+                if built.get("version") == release.version:
+                    run.spec = {
+                        **run.spec,
+                        publish_key: {
+                            "version": release.version,
+                            "artifact_id": artifact_id,
+                            "manifest": outcome["manifest"],
+                            "state": "PUBLISHED",
+                        },
+                    }
+            audit(
+                db,
+                actor.id,
+                "CHANNEL_PUBLISHED",
+                f"{platform}/{outcome['arch']}/{outcome['channel']}",
+                project_id,
+                {
+                    "sequence": outcome["manifest"]["signed"]["sequence"],
+                    "version": release.version,
+                },
+            )
         return result(request, release_data(release))
     if (release.release_lock or {}).get("delivery_intent") == "android_website":
         lock = release.release_lock or {}

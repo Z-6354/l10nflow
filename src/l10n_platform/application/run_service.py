@@ -1136,6 +1136,8 @@ class RunService:
         built = self._step_result(run_id, f"{platform.upper()}_BUILD")
         if self.candidate_delivery is None:
             raise DomainError("CAPABILITY_MISSING", 409, "Windows 发布授权尚未配置")
+        if platform in {"web", "linux"} and self.platform_releases is None:
+            raise DomainError("CAPABILITY_MISSING", 409, f"{platform} 渠道发布服务尚未配置")
         with write_transaction(self.sessions) as db:
             run = self._fence(db, run_id, token)
             self.candidate_delivery.authorize_receipt(
@@ -1160,7 +1162,36 @@ class RunService:
                 actor="runner",
                 retention_count=self.settings.release_retention_count,
             )
-            return {"state": "PUBLISHED", "version": release.version, "artifact_id": artifact.id}
+            result = {"state": "PUBLISHED", "version": release.version, "artifact_id": artifact.id}
+            if platform in {"web", "linux"}:
+                publish_key = f"{platform}_publish"
+                saved = dict(run.spec.get(publish_key) or {})
+                if (
+                    saved.get("version") == release.version
+                    and saved.get("artifact_id") == artifact.id
+                    and isinstance(saved.get("manifest"), dict)
+                ):
+                    manifest = saved["manifest"]
+                else:
+                    outcome = self.platform_releases.publish_website_channel(
+                        db,
+                        run.project_id,
+                        release.version,
+                        platform,
+                        artifact.id,
+                    )
+                    manifest = outcome["manifest"]
+                    run.spec = {
+                        **run.spec,
+                        publish_key: {
+                            "version": release.version,
+                            "artifact_id": artifact.id,
+                            "manifest": manifest,
+                            "state": "PUBLISHED",
+                        },
+                    }
+                result["manifest"] = manifest
+            return result
 
     @staticmethod
     def _verify_shared_artifact(run, artifact):
