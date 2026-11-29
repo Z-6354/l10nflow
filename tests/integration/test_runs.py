@@ -1820,3 +1820,142 @@ def test_heartbeat_reads_clock_after_lock_wait(app, m2, tmp_path):
     holder.join(timeout=3)
     with app.state.sessions() as db:
         assert db.get(Run, run_id).lease_expires_at == expiry
+
+
+def _prepare_mobile_mirror(app, m2, tmp_path, *, repo_id, release_id, page_visibility):
+    project_id, pool_id = m2["project_id"], m2["pool"]["id"]
+    mirror, _ = make_mirror(tmp_path, app.state.settings, project_id)
+    catalog = "apps/mobile/src/i18n/translations/en.json"
+    work = tmp_path / f"mobile-work-{release_id}"
+    git("clone", str(mirror), str(work), cwd=tmp_path)
+    (work / catalog).parent.mkdir(parents=True, exist_ok=True)
+    (work / catalog).write_text('{"aaaaaaaa":"Settings"}', encoding="utf-8")
+    git("add", ".", cwd=work)
+    git("commit", "-m", "add mobile catalog", cwd=work)
+    head = git("rev-parse", "HEAD", cwd=work)
+    release_mirror = tmp_path / f"mobile-release-{release_id}.git"
+    git("clone", "--bare", str(work), str(release_mirror), cwd=tmp_path)
+    bind(app, project_id, head, repo_id=repo_id)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, project_id)
+        project.platforms = ["android"]
+        project.page_visibility = page_visibility
+        project.enabled = True
+        slug = project.slug
+        upstream = UpstreamRelease(
+            project_id=project_id,
+            github_release_id=release_id,
+            repository="pingdotgg/t3code",
+            tag=f"v9.0.{release_id}",
+            commit_sha=head,
+            discovered_at=int(time.time()),
+        )
+        db.add(upstream)
+        db.flush()
+        run = app.state.runs.enqueue(
+            db,
+            SimpleNamespace(id="scheduler"),
+            project_id,
+            pool_id,
+            upstream_release=upstream,
+            platform="android",
+        )
+        run_id = run.id
+    app.state.runs.extractor = FixtureExtractor(
+        [
+            ExtractedUnit(
+                source="Settings",
+                context="nav",
+                format="plain",
+                occurrences=[
+                    OccurrenceInput(platform="android", path=catalog, runtime_key="aaaaaaaa")
+                ],
+            )
+        ]
+    )
+    app.state.runs.release_source = SimpleNamespace(
+        open=lambda *args: contextmanager(lambda: (yield release_mirror))()
+    )
+    return project_id, slug, head, run_id
+
+
+def test_single_platform_cloud_android_persists_candidate_destination(app, m2, tmp_path):
+    _, _, head, run_id = _prepare_mobile_mirror(
+        app, m2, tmp_path, repo_id=777014, release_id=901, page_visibility="private"
+    )
+    destination = ["binding", "fixture", "mirror", 999, "url", "connection", 41]
+
+    def push_candidate(*args):
+        return {
+            "candidate_sha": head,
+            "candidate_ref": f"refs/heads/l10nflow/candidate/{run_id}",
+            "github_repo_id": 999,
+            "_delivery_destination": destination,
+        }
+
+    app.state.runs.candidate_delivery = SimpleNamespace(
+        push=push_candidate,
+        authorize_receipt=lambda db, project, dest: None,
+    )
+    observed = {}
+
+    def hosted_tick(identity, *, fence, commit, frozen_digest):
+        with app.state.sessions() as db:
+            observed["dest"] = fence(db).spec.get("candidate_destination")
+        return {"state": "VERIFIED", "artifact_id": None}
+
+    app.state.runs.hosted_builds["android"] = SimpleNamespace(tick=hosted_tick)
+    assert app.state.runs.tick() == 1
+    assert observed["dest"] == destination
+    data = get(m2["admin"], run_id)
+    assert data["state"] == "SUCCEEDED", data
+
+
+def test_publish_android_accepts_unattached_preview_artifact(app, m2, tmp_path):
+    from l10n_platform.release.service import initialize_signing_key
+
+    app.state.settings.public_base_url = "https://downloads.example.test"
+    initialize_signing_key(app.state.settings.signing_key_file)
+    project_id, slug, head, run_id = _prepare_mobile_mirror(
+        app, m2, tmp_path, repo_id=777015, release_id=902, page_visibility="public"
+    )
+    with write_transaction(app.state.sessions) as db:
+        artifact = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"PK\x03\x04unsigned-apk",
+            "installer",
+            visibility="private",
+            stage="unsigned",
+            candidate_sha=head,
+        )
+        artifact_id = artifact.id
+    app.state.runs.hosted_builds.pop("android", None)
+    app.state.runs.candidate_delivery = SimpleNamespace(
+        push=lambda *args: {
+            "candidate_sha": head,
+            "candidate_ref": f"refs/heads/l10nflow/candidate/{run_id}",
+            "github_repo_id": 999,
+            "_delivery_destination": ["binding", "fixture", "mirror", 999, "url", "connection", 41],
+        },
+        authorize_receipt=lambda *args, **kwargs: None,
+    )
+    app.state.runs.preview_build = SimpleNamespace(
+        tick=lambda platform, identity, *, fence, frozen_digest: {
+            "state": "VERIFIED",
+            "artifact_id": artifact_id,
+            "provider": "kaggle",
+        }
+    )
+    app.state.runs.platform_releases = app.state.platform_releases
+    assert app.state.runs.tick() == 1
+    data = get(m2["admin"], run_id)
+    assert data["state"] == "SUCCEEDED", data
+    published = next(step["result"] for step in data["steps"] if step["name"] == "PUBLISH")
+    assert published["state"] == "PUBLISHED"
+    assert published["artifact_id"] == artifact_id
+    channel = m2["admin"].get(
+        f"/api/public/v1/projects/{slug}/channels/android/arm64-v8a/stable.json"
+    )
+    assert channel.status_code == 200, channel.text
+    assert channel.json()["signed"]["release"]["version"] == published["version"]

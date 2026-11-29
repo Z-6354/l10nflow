@@ -72,13 +72,23 @@ ANDROID = """      - uses: actions/setup-java@v4
       - uses: android-actions/setup-android@v3
       - name: Build signed Android APK
         working-directory: source
+        env:
+          APP_VARIANT: preview
+          CI: '1'
+          EXPO_NO_GIT_STATUS: '1'
+          GIT_TERMINAL_PROMPT: '0'
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           cd apps/mobile
-          corepack pnpm install --frozen-lockfile
-          npx expo prebuild --platform android --no-install
+          pnpm exec expo prebuild --platform android --no-install
           cd android
-          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --max-workers=2 --console=plain
           apk=app/build/outputs/apk/release/app-release.apk
+          if ! command -v apksigner >/dev/null 2>&1; then
+            apksigner_path=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)
+            test -n "$apksigner_path"
+            export PATH="$(dirname "$apksigner_path"):$PATH"
+          fi
           apksigner verify --verbose "$apk"
           cp "$apk" "$RUNNER_TEMP/app-release.apk"
 """
@@ -120,20 +130,20 @@ def output_name(platform, version):
     return f"T3-Code-{version}-x64.{suffix}"
 
 
-def _workflow(platform, build, filename):
+def _workflow(platform, build, filename, *, timeout_minutes=45):
     header = DISPATCH_WORKFLOW.split("jobs:\n", 1)[0].replace("Windows installer", platform)
     return (
         header
-        + """jobs:
+        + f"""jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: {timeout_minutes}
     defaults:
       run:
         shell: bash
     env:
-      BUILD_VERSION: ${{ inputs.installer_version }}
-      L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      BUILD_VERSION: ${{{{ inputs.installer_version }}}}
+      L10NFLOW_CANDIDATE_SHA: ${{{{ inputs.candidate_sha }}}}
     steps:
 """
         + CHECKOUT
@@ -153,5 +163,5 @@ WORKFLOWS = {
     "windows": DISPATCH_WORKFLOW,
     "web": _workflow("web", WEB, "web-bundle.zip"),
     "linux": _workflow("linux", LINUX, "T3-Code-${{ env.BUILD_VERSION }}-x64.AppImage"),
-    "android": _workflow("android", ANDROID, "app-release.apk"),
+    "android": _workflow("android", ANDROID, "app-release.apk", timeout_minutes=90),
 }

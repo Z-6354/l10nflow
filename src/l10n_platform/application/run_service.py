@@ -1228,12 +1228,22 @@ class RunService:
                 if (
                     artifact is None
                     or artifact.project_id != project.id
-                    or artifact.release_id is None
+                    or artifact.kind != "installer"
                 ):
                     raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建制品回执不一致")
-                release = db.get(Release, artifact.release_id)
-                if release is None or release.platform != "android":
-                    raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建发行不一致")
+                if artifact.release_id is None:
+                    if artifact.candidate_sha != run.spec["source_head"]:
+                        raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建制品回执不一致")
+                    release = versioning.reserve(db, project.id, "android")
+                    artifact.release_id = release.id
+                else:
+                    release = db.get(Release, artifact.release_id)
+                    if (
+                        release is None
+                        or release.project_id != project.id
+                        or release.platform != "android"
+                    ):
+                        raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建发行不一致")
                 release.source_sha = artifact.candidate_sha or run.spec["source_head"]
                 release.release_lock = {
                     "delivery_intent": "android_website",
@@ -1439,6 +1449,7 @@ class RunService:
                     "WINDOWS_BUILD",
                     "WEB_BUILD",
                     "LINUX_BUILD",
+                    "ANDROID_BUILD",
                     "PUBLISH_CATALOG",
                 }.intersection(run.spec.get("steps", ())):
                     run.spec = {**run.spec, "candidate_destination": destination}
