@@ -3,7 +3,7 @@ import os
 import shutil
 import uuid
 import zipfile
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 
 from l10n_platform.domain.errors import DomainError
@@ -75,15 +75,10 @@ class WebAtomicDeployer:
         current = target / "current"
         return os.readlink(current) if current.is_symlink() else None
 
-    def deploy(
-        self,
-        project_id: str,
-        artifact,
-        source,
-        entry: str = "index.html",
-        *,
-        switch_authority=nullcontext,
-    ):
+    def lock(self, project_id: str):
+        return project_lock((self.root / project_id).resolve())
+
+    def prepare(self, project_id: str, artifact, source, entry: str) -> str:
         if not _safe_name(entry):
             raise DomainError("CONFIG_INVALID", 422, "部署入口路径无效")
         target = (self.root / project_id).resolve()
@@ -109,31 +104,27 @@ class WebAtomicDeployer:
             except BaseException:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise
-        with project_lock(target), switch_authority():
-            current = target / "current"
-            previous = os.readlink(current) if current.is_symlink() else None
-            link = target / f".current.{uuid.uuid4().hex}"
-            os.symlink(os.path.relpath(version, target), link)
+        return os.path.relpath(version, target)
+
+    def switch_ref(self, project_id: str, ref: str | None):
+        """Replace the live pointer while the caller holds the project lock."""
+        target = (self.root / project_id).resolve()
+        current = target / "current"
+        if ref is None:
+            current.unlink(missing_ok=True)
+            return
+        link = target / f".current.{uuid.uuid4().hex}"
+        os.symlink(ref, link)
+        try:
             os.replace(link, current)
-            try:
-                if self.health_hook:
-                    self.health_hook(artifact)
-                page = current / entry
-                healthy = page.is_file() and page.stat().st_size > 0
-            except Exception:
-                # Any post-switch health failure (I/O, permissions, hook) must roll back.
-                healthy = False
-            if not healthy:
-                if previous:
-                    rollback = target / f".rollback.{uuid.uuid4().hex}"
-                    os.symlink(previous, rollback)
-                    os.replace(rollback, current)
-                else:
-                    current.unlink(missing_ok=True)
-                error = DomainError("DEPLOY_FAILED", 503, "部署入口健康检查失败，已回退")
-                error.deploy_state = {
-                    "previous": previous,
-                    "current": os.readlink(current) if current.is_symlink() else None,
-                }
-                raise error
-            return {"previous": previous, "current": os.readlink(current)}
+        finally:
+            link.unlink(missing_ok=True)
+
+    def healthy(self, project_id: str, artifact, entry: str) -> bool:
+        try:
+            if self.health_hook:
+                self.health_hook(artifact)
+            page = self.root / project_id / "current" / entry
+            return page.is_file() and page.stat().st_size > 0
+        except Exception:
+            return False

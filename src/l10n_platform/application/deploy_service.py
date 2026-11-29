@@ -1,5 +1,4 @@
 import time
-from contextlib import contextmanager
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -63,6 +62,7 @@ class DeployService:
         if row is None:
             raise DomainError("NOT_FOUND", 404, "部署回执不存在")
         receipt = dict(row.receipt or {})
+        receipt.pop("target_version_ref", None)
         receipt.update(
             {
                 "previous": result.get("previous"),
@@ -78,7 +78,60 @@ class DeployService:
         row.receipt = receipt
         row.receipt_digest = digest(receipt)
         db.flush()
+        operation_id = receipt.get("operation_id")
+        if operation_id is not None and state != "DEPLOYING":
+            audit(
+                db,
+                "runner",
+                "WEB_DEPLOYED" if state == "DEPLOYED" else "WEB_DEPLOY_FAILED",
+                row.id,
+                row.project_id,
+                {"run_id": operation_id, "state": state, "current": row.current_ref},
+            )
         return row
+
+    @staticmethod
+    def _interrupted(*, manual_only=False):
+        query = select(Deployment).where(
+            Deployment.state == "DEPLOYING",
+            Deployment.receipt["target_version_ref"].as_string().is_not(None),
+        )
+        if manual_only:
+            query = query.where(Deployment.receipt["operation_id"].as_string().is_(None))
+        return query
+
+    def _recover_project(self, db, project_id, *, retry_id=None, manual_only=False):
+        """Run under the project lock, so only an abandoned switch can be pending."""
+        rows = db.scalars(
+            self._interrupted(manual_only=manual_only).where(
+                Deployment.project_id == project_id,
+                Deployment.target_ref == str(self.settings.deploy_root / project_id),
+            )
+        )
+        for row in rows:
+            current = self.deployer.current_ref(project_id)
+            previous = row.previous_ref
+            if current == row.receipt["target_version_ref"] and current != previous:
+                self.deployer.switch_ref(project_id, previous)
+                current = previous
+            self._finish(
+                db,
+                row,
+                "DEPLOYING" if row.id == retry_id else "DEPLOY_FAILED",
+                {"previous": previous, "current": current},
+                row.receipt["entry"],
+            )
+
+    def recover_interrupted(self, *, manual_only=False):
+        with self.sessions() as db:
+            projects = {
+                row.project_id
+                for row in db.scalars(self._interrupted(manual_only=manual_only))
+                if row.target_ref == str(self.settings.deploy_root / row.project_id)
+            }
+        for project_id in sorted(projects):
+            with self.deployer.lock(project_id), write_transaction(self.sessions) as db:
+                self._recover_project(db, project_id, manual_only=manual_only)
 
     def deploy(
         self,
@@ -150,47 +203,55 @@ class DeployService:
                 raise DomainError("SOURCE_CONFLICT", 409, "部署尝试已失去所有权")
             return row
 
-        @contextmanager
-        def switch_authority():
-            with write_transaction(self.sessions) as db:
-                owned_attempt(db)
-                yield
-
-        def finish(state, result=None):
-            with write_transaction(self.sessions) as db:
-                row = owned_attempt(db)
-                if result is None:
-                    current = self.deployer.current_ref(project_id)
-                    result = {"previous": current, "current": current}
-                row = self._finish(db, row, state, result, entry)
-                if operation_id is not None:
-                    audit(
-                        db,
-                        "runner",
-                        "WEB_DEPLOYED" if state == "DEPLOYED" else "WEB_DEPLOY_FAILED",
-                        row.id,
-                        project_id,
-                        {"run_id": operation_id, "state": state, "current": row.current_ref},
-                    )
-                return row
-
+        preparation_error = None
         try:
             with self.store.open_verified(snapshot) as handle:
-                result = self.deployer.deploy(
-                    project_id,
-                    snapshot,
-                    handle,
-                    entry,
-                    **(
-                        {"switch_authority": switch_authority}
-                        if authorize is not None or attempt is not None
-                        else {}
-                    ),
-                )
+                target_ref = self.deployer.prepare(project_id, snapshot, handle, entry)
         except DomainError as error:
-            finish("DEPLOY_FAILED", getattr(error, "deploy_state", None))
-            raise
+            preparation_error = error
         except Exception:
-            finish("DEPLOY_FAILED")
-            raise DomainError("DEPLOY_FAILED", 503, "部署执行失败") from None
-        return finish("DEPLOYED", result)
+            preparation_error = DomainError("DEPLOY_FAILED", 503, "部署执行失败")
+
+        # Keep the project lock from recovery through final receipt. Another
+        # process can only see a journal as abandoned after this lock is released.
+        with self.deployer.lock(project_id):
+            with write_transaction(self.sessions) as db:
+                row = owned_attempt(db)
+                self._recover_project(db, project_id, retry_id=row.id)
+                previous = self.deployer.current_ref(project_id)
+                result = {"previous": previous, "current": previous}
+                if preparation_error is not None:
+                    self._finish(db, row, "DEPLOY_FAILED", result, entry)
+                else:
+                    row.previous_ref = previous
+                    row.current_ref = previous
+                    row.receipt = {**row.receipt, **result, "target_version_ref": target_ref}
+                    row.receipt_digest = digest(row.receipt)
+            if preparation_error is not None:
+                raise preparation_error
+
+            # The journal above is already committed. Recheck authority under
+            # the writer lock at the filesystem switch and final receipt.
+            try:
+                with write_transaction(self.sessions) as db:
+                    owned_attempt(db)
+                    if previous != target_ref:
+                        self.deployer.switch_ref(project_id, target_ref)
+                healthy = self.deployer.healthy(project_id, snapshot, entry)
+                with write_transaction(self.sessions) as db:
+                    row = owned_attempt(db)
+                    if not healthy and previous != target_ref:
+                        self.deployer.switch_ref(project_id, previous)
+                    result["current"] = target_ref if healthy else previous
+                    row = self._finish(
+                        db, row, "DEPLOYED" if healthy else "DEPLOY_FAILED", result, entry
+                    )
+            except OSError:
+                # Recovery still has the journal if the actual switch state is unknown.
+                raise DomainError("DEPLOY_FAILED", 503, "部署指针更新失败") from None
+
+            if not healthy:
+                error = DomainError("DEPLOY_FAILED", 503, "部署入口健康检查失败，已回退")
+                error.deploy_state = result
+                raise error
+            return row

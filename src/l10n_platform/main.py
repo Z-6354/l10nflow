@@ -61,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         check_schema(engine)
+        app.state.deploy_service.recover_interrupted(manual_only=True)
         yield
         engine.dispose()
 
