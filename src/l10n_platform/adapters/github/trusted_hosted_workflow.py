@@ -69,7 +69,15 @@ ANDROID = """      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK toolchain
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager=$(find "$sdk/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)
+          test -x "$sdkmanager"
+          printf 'y\\n%.0s' {1..50} | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null || true
+          "$sdkmanager" --sdk_root="$sdk" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
       - name: Build signed Android APK
         working-directory: source
         env:
