@@ -273,6 +273,10 @@ def test_scheduler_queues_the_locked_release_for_translation(
             project.page_visibility = "public"
     if full_website:
         settings = app.state.settings
+        if full_website in {"linux", "web"}:
+            from l10n_platform.release.service import initialize_signing_key
+
+            initialize_signing_key(settings.signing_key_file)
         settings.windows_build_repository = "fixture/builds"
         settings.windows_build_repository_id = 1000
         settings.windows_build_installation_id = 41
@@ -595,9 +599,28 @@ def test_scheduler_queues_the_locked_release_for_translation(
         page = client.get("/api/public/v1/projects/t3code")
         assert page.status_code == 200, page.text
         (record,) = page.json()["data"]["current_releases"]
-        (file,) = record["files"]
+        if full_website == "linux":
+            download_files = [item for item in record["files"] if item["kind"] != "update_feed"]
+            feeds = [item for item in record["files"] if item["kind"] == "update_feed"]
+            assert len(feeds) == 1
+            (file,) = download_files
+        else:
+            (file,) = record["files"]
         assert file["sha256"] == hashlib.sha256(payload).hexdigest()
         assert client.get(file["url"]).content == payload
+        if full_website in {"linux", "web"}:
+            arch = "any" if full_website == "web" else "x64"
+            channel = client.get(
+                f"/api/public/v1/projects/t3code/channels/{full_website}/{arch}/stable.json"
+            )
+            assert channel.status_code == 200, channel.text
+            signed = channel.json()["signed"]
+            assert signed["release"]["version"] == record["version"]
+            expected_kind = "web_bundle" if full_website == "web" else "installer"
+            artifact_entry = next(
+                item for item in signed["artifacts"] if item["kind"] == expected_kind
+            )
+            assert artifact_entry["sha256"] == hashlib.sha256(payload).hexdigest()
     result = get(m2["admin"], run_id)
     if moved_tag:
         assert result["error_code"] == "SOURCE_CONFLICT", result

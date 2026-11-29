@@ -1,13 +1,14 @@
 import base64
 import time
 
+from l10n_platform.adapters.github.trusted_hosted_workflow import BUILD_ARCHES
 from l10n_platform.adapters.updates.android_apk import build_android_feed
 from l10n_platform.adapters.updates.electron_feed import build_latest_yml
 from l10n_platform.adapters.updates.linux_feed import build_linux_feed
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
 from l10n_platform.release.service import download_suffix
-from l10n_platform.storage.models import Artifact
+from l10n_platform.storage.models import Artifact, ChannelHead
 from l10n_platform.storage.transactions import write_transaction
 
 
@@ -143,3 +144,44 @@ class PlatformReleaseService:
             "version_code": version_code,
             "manifest": manifest,
         }
+
+    def publish_website_channel(
+        self,
+        db,
+        project_id,
+        release_version,
+        platform,
+        artifact_id,
+        *,
+        channel="stable",
+    ):
+        """Idempotently publish a signed channel manifest for a hosted website release."""
+        arch = BUILD_ARCHES.get(platform)
+        if arch is None or platform == "windows":
+            raise DomainError("CAPABILITY_MISSING", 409, "此平台不支持签名渠道发布")
+        head = db.get(ChannelHead, (project_id, platform, arch, channel))
+        if head is not None and isinstance(head.manifest_json, dict):
+            signed = head.manifest_json.get("signed") or {}
+            head_release = signed.get("release") or {}
+            artifacts = signed.get("artifacts") or []
+            if head_release.get("version") == release_version and any(
+                isinstance(item, dict) and item.get("id") == artifact_id for item in artifacts
+            ):
+                return {
+                    "platform": platform,
+                    "arch": arch,
+                    "channel": channel,
+                    "manifest": head.manifest_json,
+                }
+        outcome = self.publish_in_transaction(
+            db,
+            project_id,
+            release_version,
+            platform,
+            arch,
+            channel,
+            artifact_id,
+            {},
+            head.sequence if head else 0,
+        )
+        return {**outcome, "arch": arch, "channel": channel}

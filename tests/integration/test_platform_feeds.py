@@ -209,3 +209,210 @@ def test_channel_rejects_cross_runtime_compatibility_values(app, m3, compatibili
         },
     )
     assert response.status_code == 422, response.text
+
+
+def _seed_hosted_publish_run(app, admin, project_id, platform, payload, *, mode="automatic"):
+    import time
+    from types import SimpleNamespace
+
+    from l10n_platform.adapters.github.trusted_hosted_workflow import (
+        BUILD_ARCHES,
+        BUILD_KINDS,
+        WORKFLOWS,
+        output_name,
+    )
+    from l10n_platform.domain.config import digest
+    from l10n_platform.storage.models import BuildJob, Run, RunStep
+
+    config_resp = admin.post(
+        f"{PREFIX}/projects/{project_id}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={
+            "schema_version": 1,
+            "content": {"enabled": True, "release_publish_mode": mode},
+        },
+    )
+    assert config_resp.status_code == 201, config_resp.text
+
+    source_sha = "a" * 40
+    candidate_sha = "b" * 40
+    now = int(time.time())
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, project_id)
+        project.platforms = [platform]
+        project.page_visibility = "public"
+        project.enabled = True
+        release = versioning.reserve(db, project_id, platform)
+        release.release_lock = {"delivery_intent": f"{platform}_website"}
+        artifact = app.state.artifact_store.put(
+            db,
+            project_id,
+            payload,
+            BUILD_KINDS[platform],
+            visibility="private",
+            stage="final",
+            release_id=release.id,
+            candidate_sha=candidate_sha,
+        )
+        job = BuildJob(
+            project_id=project_id,
+            release_id=release.id,
+            platform=platform,
+            arch=BUILD_ARCHES[platform],
+            candidate_sha=candidate_sha,
+            toolchain_digest=digest({"workflow": WORKFLOWS[platform]}),
+            kind=BUILD_KINDS[platform],
+            state="VERIFIED",
+            attempts=1,
+            result_json={
+                "artifacts": [
+                    {
+                        "artifact_id": artifact.id,
+                        "sha256": artifact.sha256,
+                        "logical_name": output_name(platform, release.version),
+                    }
+                ],
+                "actions": {
+                    "candidate_sha": candidate_sha,
+                    "workflow_sha": "c" * 40,
+                    "dispatch_id": "d" * 32,
+                    "actions_run_id": 77,
+                },
+            },
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(job)
+        db.flush()
+        run = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="RUNNING",
+            phase="PUBLISH",
+            lease_token=1,
+            lease_expires_at=now + 600,
+            spec={
+                "scheduled_platform": platform,
+                "source_head": source_sha,
+                f"{platform}_build": {
+                    "job_id": job.id,
+                    "version": release.version,
+                    "submitted": {
+                        "candidate_sha": candidate_sha,
+                        "dispatch_plan": {"workflow_sha": "c" * 40, "dispatch_id": "d" * 32},
+                    },
+                },
+            },
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(run)
+        db.flush()
+        db.add(
+            RunStep(
+                run_id=run.id,
+                project_id=project_id,
+                name=f"{platform.upper()}_BUILD",
+                position=1,
+                state="SUCCEEDED",
+                result={"job_id": job.id, "state": "VERIFIED"},
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.flush()
+        version, artifact_id, run_id = release.version, artifact.id, run.id
+    app.state.runs.candidate_delivery = SimpleNamespace(
+        authorize_receipt=lambda *args, **kwargs: None
+    )
+    return run_id, version, artifact_id
+
+
+@pytest.mark.parametrize(
+    ("platform", "arch", "payload"),
+    [
+        ("web", "any", b"web-bundle-bytes"),
+        ("linux", "x64", b"linux-appimage-bytes"),
+    ],
+)
+def test_hosted_web_and_linux_publish_signed_channels_and_survive_retries(
+    app, m3, client, tmp_path, platform, arch, payload
+):
+    from l10n_platform.updater import verify_manifest
+
+    run_id, version, artifact_id = _seed_hosted_publish_run(
+        app, m3["admin"], m3["project_id"], platform, payload, mode="automatic"
+    )
+    first = app.state.runs._publish_windows(run_id, 1, platform=platform)
+    second = app.state.runs._publish_windows(run_id, 1, platform=platform)
+    assert first["state"] == second["state"] == "PUBLISHED"
+    assert first["manifest"]["signed"]["sequence"] == 1
+    assert second["manifest"]["signed"]["sequence"] == 1
+
+    channel = client.get(f"/api/public/v1/projects/t3code/channels/{platform}/{arch}/stable.json")
+    assert channel.status_code == 200, channel.text
+    public_pem = tmp_path / "release-public.pem"
+    public_pem.write_bytes(app.state.releases.public_key_pem())
+    signed = verify_manifest(channel.content, public_pem, platform=platform)
+    assert signed["sequence"] == 1
+    assert signed["release"]["version"] == version
+    expected_kind = "web_bundle" if platform == "web" else "installer"
+    entry = next(item for item in signed["artifacts"] if item["kind"] == expected_kind)
+    assert entry["id"] == artifact_id
+    assert entry["sha256"] == hashlib.sha256(payload).hexdigest()
+    if platform == "linux":
+        feed_entry = next(item for item in signed["artifacts"] if item["kind"] == "update_feed")
+        assert json.loads(client.get(feed_entry["url"]).text)["version"] == version
+
+
+@pytest.mark.parametrize(
+    ("platform", "arch", "payload"),
+    [
+        ("web", "any", b"web-manual-bytes"),
+        ("linux", "x64", b"linux-manual-bytes"),
+    ],
+)
+def test_hosted_web_and_linux_manual_publish_signs_channel_and_rolls_back_on_missing_key(
+    app, m3, client, tmp_path, platform, arch, payload
+):
+    run_id, version, artifact_id = _seed_hosted_publish_run(
+        app, m3["admin"], m3["project_id"], platform, payload, mode="manual"
+    )
+    waiting = app.state.runs._publish_windows(run_id, 1, platform=platform)
+    assert waiting["state"] == "AWAITING_APPROVAL"
+    assert (
+        client.get(
+            f"/api/public/v1/projects/t3code/channels/{platform}/{arch}/stable.json"
+        ).status_code
+        == 404
+    )
+
+    real_key = app.state.settings.signing_key_file
+    app.state.settings.signing_key_file = tmp_path / "missing-signing.pem"
+    failed = m3["admin"].post(
+        f"{PREFIX}/projects/{m3['project_id']}/releases/{version}/publish",
+        json={"platform": platform, "artifact_ids": [artifact_id]},
+    )
+    assert failed.status_code == 503
+    with app.state.sessions() as db:
+        release = versioning.require(db, m3["project_id"], version, platform)
+        assert release.state == "RESERVED"
+        assert db.get(Artifact, artifact_id).visibility == "private"
+
+    app.state.settings.signing_key_file = real_key
+    published = m3["admin"].post(
+        f"{PREFIX}/projects/{m3['project_id']}/releases/{version}/publish",
+        json={"platform": platform, "artifact_ids": [artifact_id]},
+    )
+    assert published.status_code == 200, published.text
+    replay = m3["admin"].post(
+        f"{PREFIX}/projects/{m3['project_id']}/releases/{version}/publish",
+        json={"platform": platform, "artifact_ids": [artifact_id]},
+    )
+    assert replay.status_code == 200, replay.text
+    assert app.state.runs._publish_windows(run_id, 1, platform=platform)["state"] == "PUBLISHED"
+
+    channel = client.get(f"/api/public/v1/projects/t3code/channels/{platform}/{arch}/stable.json")
+    assert channel.status_code == 200, channel.text
+    assert channel.json()["signed"]["sequence"] == 1
+    assert channel.json()["signed"]["release"]["version"] == version
