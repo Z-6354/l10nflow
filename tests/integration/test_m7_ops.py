@@ -119,9 +119,10 @@ def test_late_discovery_cannot_overwrite_successor(app, admin, project):
         assert row.lease_token == 2
 
 
-def test_restore_validates_and_never_overwrites(app, admin, tmp_path):
+@pytest.mark.parametrize("backup_name", ["backup.sqlite", "backup#daily.sqlite"])
+def test_restore_validates_and_never_overwrites(app, admin, tmp_path, backup_name):
     source = app.state.settings.database_url.removeprefix("sqlite:///")
-    backup = tmp_path / "backup.sqlite"
+    backup = tmp_path / backup_name
     with sqlite3.connect(source) as origin, sqlite3.connect(backup) as target:
         origin.backup(target)
     restored = tmp_path / "restored.sqlite"
