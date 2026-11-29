@@ -2,7 +2,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import aliased
 
 from l10n_platform.adapters.github.repository import repository_name
@@ -174,13 +174,16 @@ class Scheduler:
         upstream = repository_name(project.upstream_url)
         if upstream is None:
             return
-        # A legacy run can still be active during migration and fail extraction later.
-        # Only clear its dispatch records if it stopped before any platform delivery.
+        enabled_platforms = list(dict.fromkeys(project.platforms))
+        if not enabled_platforms:
+            return
+        # Retry pre-platform runs that failed extraction after the dispatch migration.
         legacy_catalog_failures = select(Run.id).where(
             Run.project_id == project_id,
             Run.state == "FAILED",
             Run.error_code == "SOURCE_CATALOG_UNAVAILABLE",
             Run.spec["scheduled_platform"].as_string().is_(None),
+            func.coalesce(Run.spec["shared_localization"].as_boolean(), False).is_(False),
         )
         db.execute(
             delete(UpstreamPlatformRun).where(
@@ -198,26 +201,35 @@ class Scheduler:
             if pinned is not None
             else ~UpstreamRelease.tag.contains("-nightly.")
         )
-        if initial is not None:
-            channel = UpstreamRelease.github_release_id == initial.github_release_id
         linked = aliased(UpstreamRelease)
-        busy = False
-        for platform in dict.fromkeys(project.platforms):
-            has_run = (
-                select(linked.github_release_id)
+
+        def dispatches(release):
+            # Release IDs can change when GitHub recreates a release at the same tag/commit.
+            return (
+                select(UpstreamPlatformRun)
                 .join(
-                    UpstreamPlatformRun,
-                    (UpstreamPlatformRun.project_id == linked.project_id)
-                    & (UpstreamPlatformRun.github_release_id == linked.github_release_id),
+                    linked,
+                    (linked.project_id == UpstreamPlatformRun.project_id)
+                    & (linked.github_release_id == UpstreamPlatformRun.github_release_id),
                 )
                 .where(
-                    linked.project_id == UpstreamRelease.project_id,
-                    linked.repository == UpstreamRelease.repository,
-                    linked.tag == UpstreamRelease.tag,
-                    linked.commit_sha == UpstreamRelease.commit_sha,
-                    UpstreamPlatformRun.platform == platform,
+                    linked.project_id == release.project_id,
+                    linked.repository == release.repository,
+                    linked.tag == release.tag,
+                    linked.commit_sha == release.commit_sha,
+                    UpstreamPlatformRun.platform.in_(enabled_platforms),
                 )
-                .exists()
+            )
+
+        if initial is not None:
+            if initial.repository != upstream:
+                return False
+            selected = initial
+        else:
+            dispatched_count = (
+                dispatches(UpstreamRelease)
+                .with_only_columns(func.count(UpstreamPlatformRun.platform.distinct()))
+                .scalar_subquery()
             )
             selected = db.scalar(
                 select(UpstreamRelease)
@@ -225,35 +237,61 @@ class Scheduler:
                     UpstreamRelease.project_id == project_id,
                     UpstreamRelease.repository == upstream,
                     channel,
-                    ~has_run,
+                    dispatched_count < len(enabled_platforms),
                 )
                 .order_by(UpstreamRelease.discovered_at, UpstreamRelease.github_release_id)
                 .limit(1)
             )
             if selected is None:
-                continue
-            try:
-                run = self.runs.enqueue(
-                    db,
-                    SimpleNamespace(id="scheduler"),
-                    project_id,
-                    pool_id,
-                    upstream_release=selected,
-                    platform=platform,
+                return False
+
+        rows = db.scalars(dispatches(selected).order_by(UpstreamPlatformRun.github_release_id))
+        dispatched = {}
+        exact_platforms = set()
+        for row in rows:
+            dispatched.setdefault(row.platform, row.run_id)
+            if row.github_release_id == selected.github_release_id:
+                exact_platforms.add(row.platform)
+
+        if initial is not None:
+            # Onboarding gates discovery on records under the exact probe release ID.
+            for platform in dispatched.keys() - exact_platforms:
+                db.add(
+                    UpstreamPlatformRun(
+                        project_id=project_id,
+                        github_release_id=selected.github_release_id,
+                        platform=platform,
+                        run_id=dispatched[platform],
+                    )
                 )
-            except DomainError as error:
-                if error.code != "OPERATION_RUNNING":
-                    raise
-                busy = True
-                continue
-            db.add(
-                UpstreamPlatformRun(
-                    project_id=project_id,
-                    github_release_id=selected.github_release_id,
-                    platform=platform,
-                    run_id=run.id,
-                )
+        remaining_platforms = [
+            platform for platform in enabled_platforms if platform not in dispatched
+        ]
+        if not remaining_platforms:
+            return False
+        try:
+            run = self.runs.enqueue(
+                db,
+                SimpleNamespace(id="scheduler"),
+                project_id,
+                pool_id,
+                upstream_release=selected,
+                platforms=remaining_platforms,
+                shared_localization=True,
             )
-            if selected.localization_run_id is None:
-                selected.localization_run_id = run.id  # Legacy first-run pointer.
-        return busy
+        except DomainError as error:
+            if error.code != "OPERATION_RUNNING":
+                raise
+            return True
+        db.add_all(
+            UpstreamPlatformRun(
+                project_id=project_id,
+                github_release_id=selected.github_release_id,
+                platform=platform,
+                run_id=run.id,
+            )
+            for platform in remaining_platforms
+        )
+        if selected.localization_run_id is None:
+            selected.localization_run_id = run.id  # Legacy first-run pointer.
+        return False

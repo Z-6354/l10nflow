@@ -9,6 +9,7 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -337,13 +338,30 @@ def test_scheduler_queues_the_locked_release_for_translation(
         "tag": "v2",
         "commit_sha": locked,
     }
+    runs = app.state.runs
+    if full_website:
+        # Exercise the pre-existing single-platform build/publish steps used by
+        # persisted runs. Shared parent/child dispatch is exercised separately.
+        enqueue = runs.enqueue
+
+        def enqueue_legacy(db, actor, project_id, pool_id, *, upstream_release, **_):
+            return enqueue(
+                db,
+                actor,
+                project_id,
+                pool_id,
+                upstream_release=upstream_release,
+                platform=full_website,
+            )
+
+        runs = SimpleNamespace(enqueue=enqueue_legacy)
     scheduler = Scheduler(
         app.state.sessions,
         app.state.settings,
         GithubReleaseDiscoverer(app.state.sessions, github)
         if full_website
         else SimpleNamespace(discover=lambda identity: {"state": "FOUND", "release": release}),
-        runs=app.state.runs,
+        runs=runs,
     )
     now = int(time.time())
     if full_website:
@@ -637,18 +655,320 @@ def test_scheduled_run_pins_selected_build_execution(app, m2, execution):
     )
     assert scheduler.tick(now=1000) == 1
     with app.state.sessions() as db:
-        for platform, expected in {
-            "windows": ["WINDOWS_LOCAL_BUILD"] if execution else ["WINDOWS_BUILD", "PUBLISH"],
-            "android": ["ANDROID_BUILD"],
-        }.items():
-            link = db.get(UpstreamPlatformRun, (pid, 201, platform))
-            spec = db.get(Run, link.run_id).spec
-            assert spec["build_execution"] == (execution or "cloud")
-            assert spec["platforms"] == [platform]
-            assert spec["steps"][4:] == expected
+        (run,) = db.scalars(select(Run)).all()
+        assert run.spec["build_execution"] == (execution or "cloud")
+        assert run.spec["platforms"] == ["windows", "android"]
+        assert run.spec["steps"][:4] == ["EXTRACT", "TRANSLATE", "WRITE", "COMMIT"]
+        assert all("BUILD" not in step for step in run.spec["steps"])
+        assert {(row.platform, row.run_id) for row in db.scalars(select(UpstreamPlatformRun))} == {
+            ("windows", run.id),
+            ("android", run.id),
+        }
 
 
-def test_missing_windows_catalog_does_not_block_android(app, m2, tmp_path):
+def enable_localization(app, m2, head, platforms, **policy):
+    pid = m2["project_id"]
+    bind(app, pid, head)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, pid)
+        project.enabled = True
+        project.platforms = platforms
+    response = m2["admin"].post(
+        f"{PREFIX}/projects/{pid}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={
+            "schema_version": 1,
+            "content": {"enabled": True, "localization_pool_id": m2["pool"]["id"], **policy},
+        },
+    )
+    assert response.status_code == 201, response.text
+    return pid
+
+
+@pytest.fixture
+def shared_release(app, m2, tmp_path, monkeypatch):
+    def prepare(platforms):
+        upstream = tmp_path / "shared-upstream"
+        upstream.mkdir()
+        git("init", "-b", "main", cwd=upstream)
+        (upstream / "README.md").write_text("locked source\n", encoding="utf-8")
+        paths = {}
+        units = []
+        for platform, app_name, key in (
+            ("windows", "desktop", "aaaaaaaa"),
+            ("android", "mobile", "bbbbbbbb"),
+        ):
+            if platform not in platforms:
+                continue
+            path = f"apps/{app_name}/src/i18n/translations/en.json"
+            paths[path] = {key: "中文：Settings"}
+            (upstream / path).parent.mkdir(parents=True)
+            (upstream / path).write_text(json.dumps({key: "Settings"}), encoding="utf-8")
+            units.append(
+                ExtractedUnit(
+                    source="Settings",
+                    context="shared menu",
+                    format="plain",
+                    occurrences=[OccurrenceInput(platform=platform, path=path, runtime_key=key)],
+                )
+            )
+        git("add", ".", cwd=upstream)
+        git("commit", "-m", "shared source", cwd=upstream)
+        head = git("rev-parse", "HEAD", cwd=upstream)
+        mirror = tmp_path / "shared-upstream.git"
+        git("clone", "--bare", str(upstream), str(mirror), cwd=tmp_path)
+        pid = enable_localization(app, m2, head, platforms, build_execution="local")
+        release = dict(
+            github_release_id=201, repository="pingdotgg/t3code", tag="v2", commit_sha=head
+        )
+        discover = Mock(return_value={"state": "FOUND", "release": release})
+        runs = app.state.runs
+        scheduler = Scheduler(
+            app.state.sessions, app.state.settings, SimpleNamespace(discover=discover), runs=runs
+        )
+
+        @contextmanager
+        def open_source(project_id, release_id, sha, guard):
+            assert (project_id, release_id, sha) == (pid, 201, head)
+            guard()
+            yield mirror
+
+        def push(project_id, run_id, repo, candidate, guard):
+            guard()
+            assert project_id == pid
+            assert git("rev-parse", f"{candidate}^", cwd=repo) == head
+            for path, expected in paths.items():
+                rendered = path.replace("en.json", "zh.json")
+                assert json.loads(git("show", f"{candidate}:{rendered}", cwd=repo)) == expected
+            return {
+                "candidate_ref": f"refs/heads/l10nflow/candidate/{run_id}",
+                "github_repo_id": 999,
+                "_delivery_destination": [
+                    "binding",
+                    "fixture",
+                    "mirror",
+                    999,
+                    "url",
+                    "connection",
+                    41,
+                ],
+            }
+
+        extractor = FixtureExtractor(units)
+        translate = Mock(wraps=runs.translation_service.translate)
+        freeze = Mock(wraps=runs.translation_service.freeze_candidate_catalogs)
+        monkeypatch.setattr(runs.translation_service, "translate", translate)
+        monkeypatch.setattr(runs.translation_service, "freeze_candidate_catalogs", freeze)
+        monkeypatch.setattr(app.state.settings, "extractor_source_paths", "README.md")
+        runs.extractor = extractor
+        runs.release_source = SimpleNamespace(open=open_source)
+        runs.candidate_delivery = SimpleNamespace(
+            push=Mock(side_effect=push), authorize_receipt=Mock()
+        )
+        return SimpleNamespace(
+            runs=runs,
+            scheduler=scheduler,
+            release=release,
+            pid=pid,
+            head=head,
+            paths=paths,
+            extractor=extractor,
+            translate=translate,
+            freeze=freeze,
+        )
+
+    return prepare
+
+
+@pytest.mark.parametrize("platforms", [["android"], ["windows", "android"]])
+def test_scheduled_localization_shares_one_candidate(app, m2, shared_release, platforms):
+    fixture = shared_release(platforms)
+    for now in (1000, 1900):
+        assert fixture.scheduler.tick(now=now) == 1
+    with app.state.sessions() as db:
+        (parent,) = db.scalars(select(Run)).all()
+        parent_id = parent.id
+        assert parent.spec["platforms"] == platforms
+        assert {(row.platform, row.run_id) for row in db.scalars(select(UpstreamPlatformRun))} == {
+            (platform, parent_id) for platform in platforms
+        }
+    ((run_id, token),) = fixture.runs.claim(1)
+    assert run_id == parent_id
+    fixture.runs.execute(run_id, token)
+    result = get(m2["admin"], run_id)
+    assert result["state"] == "SUCCEEDED", result
+    steps = result["steps"]
+    assert [step["name"] for step in steps][:4] == ["EXTRACT", "TRANSLATE", "WRITE", "COMMIT"]
+    assert [step["state"] for step in steps[:4]] == ["SUCCEEDED"] * 4
+    assert steps[0]["result"]["units"] == 1
+    assert steps[1]["result"]["translated"] == 1
+    assert steps[2]["result"]["entries"] == len(platforms)
+    assert steps[3]["result"]["source_head"] == fixture.head
+    ((root, extracted_platforms, _),) = fixture.extractor.calls
+    assert extracted_platforms == platforms
+    assert all((root / path).is_file() for path in fixture.paths)
+    fixture.translate.assert_called_once()
+    fixture.freeze.assert_called_once()
+    fixture.runs.candidate_delivery.push.assert_called_once()
+    (item,) = json.loads(m2["fake"].bodies[-1]["messages"][1]["content"])["items"]
+    assert item["source"] == "Settings"
+    with app.state.sessions() as db:
+        assert db.get(Run, run_id).spec["frozen_catalogs"] == fixture.paths
+        assert db.scalar(select(func.count()).select_from(Translation)) == 1
+        run_ids = set(db.scalars(select(Run.id)))
+    fixture.release["github_release_id"] = 202
+    assert fixture.scheduler.tick(now=2800) == 1
+    with app.state.sessions() as db:
+        assert set(db.scalars(select(Run.id))) == run_ids
+        assert db.get(UpstreamRelease, (fixture.pid, 202)).localization_run_id is None
+
+
+def test_shared_commit_recovers_without_redispatch_and_build_failures_are_isolated(
+    app, m2, shared_release, monkeypatch
+):
+    fixture = shared_release(["windows", "android"])
+    runs = fixture.runs
+    assert fixture.scheduler.tick(now=1000) == 1
+    ((parent_id, token),) = runs.claim(1)
+
+    # Expire the worker immediately after the COMMIT receipt and its platform
+    # dispatches have been persisted, before the parent can finish.
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "_complete_run", Mock(side_effect=run_service.LeaseLost))
+        with pytest.raises(run_service.LeaseLost):
+            runs.execute(parent_id, token)
+    parent = get(m2["admin"], parent_id)
+    assert parent["state"] == "RUNNING"
+    steps = {step["name"]: step for step in parent["steps"]}
+    assert steps["COMMIT"]["state"] == "SUCCEEDED"
+    candidate = steps["COMMIT"]["result"]["candidate_sha"]
+    frozen_digest = steps["WRITE"]["result"]["digest"]
+    assert candidate != fixture.head
+    with write_transaction(app.state.sessions) as db:
+        children = {row.platform: row.run_id for row in db.scalars(select(UpstreamPlatformRun))}
+        assert set(children) == {"windows", "android"}
+        assert len({parent_id, *children.values()}) == 3
+        db.get(Run, parent_id).lease_expires_at = 0
+
+    def preview(platform, run_id, *, fence, frozen_digest):
+        with app.state.sessions() as db:
+            run = fence(db)
+            assert run.id == children[platform]
+            assert run.spec["source_head"] == candidate
+        return {"state": "FAILED" if platform == "windows" else "VERIFIED"}
+
+    build = Mock(side_effect=preview)
+    restarted = run_service.RunService(
+        app.state.sessions,
+        None,
+        app.state.settings,
+        extractor=fixture.extractor,
+        translation_service=runs.translation_service,
+        release_source=runs.release_source,
+        candidate_delivery=runs.candidate_delivery,
+        preview_build=SimpleNamespace(tick=build),
+    )
+    assert restarted.tick() == 3
+    assert get(m2["admin"], parent_id)["state"] == "SUCCEEDED"
+    for platform, expected_step, expected_state, error in (
+        ("windows", "WINDOWS_LOCAL_BUILD", "FAILED", "BUILD_INVALID"),
+        ("android", "ANDROID_BUILD", "SUCCEEDED", None),
+    ):
+        child = get(m2["admin"], children[platform])
+        assert child["scheduled_platform"] == platform
+        assert (child["state"], child["error_code"]) == (expected_state, error)
+        assert [step["name"] for step in child["steps"]] == [expected_step]
+    assert {(call.args, call.kwargs["frozen_digest"]) for call in build.call_args_list} == {
+        ((platform, identity), frozen_digest) for platform, identity in children.items()
+    }
+    assert build.call_count == 2
+    assert len(fixture.extractor.calls) == 1
+    fixture.translate.assert_called_once()
+    fixture.freeze.assert_called_once()
+    runs.candidate_delivery.push.assert_called_once()
+    assert fixture.scheduler.tick(now=1900) == 1
+    with app.state.sessions() as db:
+        assert set(db.scalars(select(Run.id))) == {parent_id, *children.values()}
+        assert db.get(UpstreamRelease, (fixture.pid, 201)).localization_run_id == parent_id
+        assert {
+            row.platform: row.run_id for row in db.scalars(select(UpstreamPlatformRun))
+        } == children
+
+
+@pytest.mark.parametrize("first_probe", [False, True], ids=["legacy-dispatch", "first-probe"])
+def test_scheduler_only_queues_missing_platform_after_legacy_dispatch(app, m2, first_probe):
+    head = "a" * 40
+    pid = enable_localization(app, m2, head, ["web", "android"])
+    legacy_release = dict(
+        github_release_id=201,
+        repository="pingdotgg/t3code",
+        tag="v2",
+        commit_sha=head,
+    )
+    selected_id = -1 if first_probe else 201
+    with write_transaction(app.state.sessions) as db:
+        legacy_run = Run(
+            project_id=pid,
+            state="SUCCEEDED",
+            created_at=1,
+            updated_at=1,
+            spec={"scheduled_platform": "web", "platforms": ["web"]},
+        )
+        db.add(legacy_run)
+        db.flush()
+        legacy_id = legacy_run.id
+        db.add(
+            UpstreamRelease(
+                project_id=pid,
+                discovered_at=1,
+                localization_run_id=legacy_id,
+                **legacy_release,
+            )
+        )
+        db.flush()
+        db.add(
+            UpstreamPlatformRun(
+                project_id=pid,
+                github_release_id=201,
+                platform="web",
+                run_id=legacy_id,
+            )
+        )
+        if first_probe:
+            probe = {**legacy_release, "github_release_id": selected_id}
+            db.get(Project, pid).onboarding = {"initial_release": probe, "public_builds": False}
+            db.add(UpstreamRelease(project_id=pid, discovered_at=2, **probe))
+    discover = Mock(return_value={"state": "NO_CHANGE"})
+    scheduler = Scheduler(
+        app.state.sessions,
+        app.state.settings,
+        SimpleNamespace(discover=discover),
+        runs=app.state.runs,
+    )
+    assert scheduler.tick(now=1000) == 1
+    if first_probe:
+        discover.assert_not_called()
+    else:
+        discover.assert_called_once_with(pid)
+    with app.state.sessions() as db:
+        assert db.get(UpstreamPlatformRun, (pid, selected_id, "web")).run_id == legacy_id
+        android_id = db.get(UpstreamPlatformRun, (pid, selected_id, "android")).run_id
+        android = db.get(Run, android_id)
+        assert android.id != legacy_id
+        assert android.spec["platforms"] == ["android"]
+        assert android.spec["source_head"] == head
+        assert android.spec["steps"][:4] == ["EXTRACT", "TRANSLATE", "WRITE", "COMMIT"]
+        if first_probe:
+            assert android.spec["steps"][4:] == ["PUBLISH_CATALOG"]
+        assert db.get(UpstreamRelease, (pid, 201)).localization_run_id == legacy_id
+    discover.reset_mock()
+    assert scheduler.tick(now=1900) == 1
+    discover.assert_called_once_with(pid)
+    with app.state.sessions() as db:
+        assert set(db.scalars(select(Run.id))) == {legacy_id, android_id}
+
+
+def test_legacy_platform_runs_isolate_missing_windows_catalog(app, m2, tmp_path):
     from l10n_platform.translation.extractor import ExtractorBridge
 
     pid = m2["project_id"]
@@ -673,7 +993,14 @@ def test_missing_windows_catalog_does_not_block_android(app, m2, tmp_path):
     response = m2["admin"].post(
         f"{PREFIX}/projects/{pid}/configs/schedule/revisions",
         headers={"If-Match": '"0"'},
-        json={"schema_version": 1, "content": {"enabled": True, "localization_pool_id": pool}},
+        json={
+            "schema_version": 1,
+            "content": {
+                "enabled": True,
+                "localization_pool_id": pool,
+                "build_execution": "local",
+            },
+        },
     )
     assert response.status_code == 201, response.text
 
@@ -684,6 +1011,10 @@ def test_missing_windows_catalog_does_not_block_android(app, m2, tmp_path):
         yield release_mirror
 
     app.state.runs.release_source = SimpleNamespace(open=open_source)
+    app.state.runs.candidate_delivery = SimpleNamespace(
+        push=lambda project_id, run_id, repo, candidate, guard: {"candidate_sha": candidate},
+        authorize_receipt=lambda *args, **kwargs: None,
+    )
     app.state.runs.extractor = ExtractorBridge(
         Path(__file__).resolve().parents[2] / "adapters/extractor/extractor.v1.mjs"
     )
@@ -710,6 +1041,26 @@ def test_missing_windows_catalog_does_not_block_android(app, m2, tmp_path):
         SimpleNamespace(discover=lambda _: {"state": "FOUND", "release": release}),
         runs=app.state.runs,
     )
+    with write_transaction(app.state.sessions) as db:
+        selected = UpstreamRelease(project_id=pid, discovered_at=900, **release)
+        db.add(selected)
+        for platform in ("windows", "android"):
+            run = app.state.runs.enqueue(
+                db,
+                SimpleNamespace(id="scheduler"),
+                pid,
+                pool,
+                upstream_release=selected,
+                platform=platform,
+            )
+            db.add(
+                UpstreamPlatformRun(
+                    project_id=pid,
+                    github_release_id=201,
+                    platform=platform,
+                    run_id=run.id,
+                )
+            )
     assert scheduler.tick(now=1000) == 1
     assert app.state.runs.tick() == 2
     with app.state.sessions() as db:
@@ -726,6 +1077,156 @@ def test_missing_windows_catalog_does_not_block_android(app, m2, tmp_path):
     assert scheduler.tick(now=1900) == 1
     with app.state.sessions() as db:
         assert db.scalar(select(func.count()).select_from(Run)) == 2
+
+
+def test_shared_localization_isolates_missing_windows_catalog(app, m2, tmp_path):
+    from l10n_platform.translation.extractor import ExtractorBridge
+
+    pid, pool = m2["project_id"], m2["pool"]["id"]
+    mirror, base = make_mirror(tmp_path, app.state.settings, pid)
+    bind(app, pid, base)
+    upstream = tmp_path / "shared-missing-windows-upstream"
+    git("clone", str(mirror), str(upstream), cwd=tmp_path)
+    (upstream / "apps/mobile/src/i18n/translations").mkdir(parents=True)
+    (upstream / "apps/mobile/src/i18n/translations/en.json").write_text(
+        '{"aaaaaaaa":"Settings"}', encoding="utf-8"
+    )
+    git("add", ".", cwd=upstream)
+    git("commit", "-m", "android only", cwd=upstream)
+    head = git("rev-parse", "HEAD", cwd=upstream)
+    release_mirror = tmp_path / "shared-missing-windows-mirror.git"
+    git("clone", "--bare", str(upstream), str(release_mirror), cwd=tmp_path)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, pid)
+        project.enabled = True
+        project.platforms = ["windows", "android"]
+    response = m2["admin"].post(
+        f"{PREFIX}/projects/{pid}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={
+            "schema_version": 1,
+            "content": {
+                "enabled": True,
+                "localization_pool_id": pool,
+                "build_execution": "local",
+            },
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    @contextmanager
+    def open_source(project_id, release_id, sha, guard):
+        assert (project_id, release_id, sha) == (pid, 301, head)
+        guard()
+        yield release_mirror
+
+    app.state.runs.release_source = SimpleNamespace(open=open_source)
+    app.state.runs.candidate_delivery = SimpleNamespace(
+        push=lambda project_id, run_id, repo, candidate, guard: {"candidate_sha": candidate},
+        authorize_receipt=lambda *args, **kwargs: None,
+    )
+    app.state.runs.extractor = ExtractorBridge(
+        Path(__file__).resolve().parents[2] / "adapters/extractor/extractor.v1.mjs"
+    )
+    builds = []
+
+    def preview(platform, run_id, *, fence, frozen_digest):
+        with app.state.sessions() as db:
+            run = fence(db)
+            assert set(run.spec["frozen_catalogs"]) == {"apps/mobile/src/i18n/translations/en.json"}
+        builds.append((platform, run_id))
+        return {"state": "VERIFIED"}
+
+    app.state.runs.preview_build = SimpleNamespace(tick=preview)
+    release = {
+        "github_release_id": 301,
+        "repository": "pingdotgg/t3code",
+        "tag": "v3",
+        "commit_sha": head,
+    }
+    scheduler = Scheduler(
+        app.state.sessions,
+        app.state.settings,
+        SimpleNamespace(discover=lambda _: {"state": "FOUND", "release": release}),
+        runs=app.state.runs,
+    )
+    assert scheduler.tick(now=1000) == 1
+    assert app.state.runs.tick() == 2
+    with app.state.sessions() as db:
+        parent_id = db.scalar(select(Run.id).order_by(Run.created_at))
+    parent_info = get(m2["admin"], parent_id)
+    assert parent_info["state"] == "SUCCEEDED", parent_info
+    with app.state.sessions() as db:
+        runs = db.scalars(select(Run).order_by(Run.created_at)).all()
+    assert len(runs) == 2
+    assert runs[0].state == "SUCCEEDED"
+    assert runs[1].state == "SUCCEEDED"
+    assert runs[1].spec["scheduled_platform"] == "android"
+    assert builds == [("android", runs[1].id)]
+    assert scheduler.tick(now=1900) == 1
+    with app.state.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(Run)) == 2
+
+
+def test_active_legacy_web_run_does_not_block_pending_android_dispatch(app, m2, tmp_path):
+    pid, pool = m2["project_id"], m2["pool"]["id"]
+    _, head = make_mirror(tmp_path, app.state.settings, pid)
+    bind(app, pid, head)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, pid)
+        project.enabled = True
+        project.platforms = ["web", "android"]
+    response = m2["admin"].post(
+        f"{PREFIX}/projects/{pid}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={
+            "schema_version": 1,
+            "content": {
+                "enabled": True,
+                "localization_pool_id": pool,
+                "build_execution": "local",
+            },
+        },
+    )
+    assert response.status_code == 201, response.text
+    release = {
+        "github_release_id": 401,
+        "repository": "pingdotgg/t3code",
+        "tag": "v4",
+        "commit_sha": head,
+    }
+    with write_transaction(app.state.sessions) as db:
+        selected = UpstreamRelease(project_id=pid, discovered_at=900, **release)
+        db.add(selected)
+        web_run = app.state.runs.enqueue(
+            db,
+            SimpleNamespace(id="scheduler"),
+            pid,
+            pool,
+            upstream_release=selected,
+            platform="web",
+        )
+        web_run.state = "CONFIG_BLOCKED"
+        db.add(
+            UpstreamPlatformRun(
+                project_id=pid,
+                github_release_id=401,
+                platform="web",
+                run_id=web_run.id,
+            )
+        )
+    scheduler = Scheduler(
+        app.state.sessions,
+        app.state.settings,
+        SimpleNamespace(discover=lambda _: {"state": "FOUND", "release": release}),
+        runs=app.state.runs,
+    )
+    assert scheduler.tick(now=1000) == 1
+    with app.state.sessions() as db:
+        android_link = db.get(UpstreamPlatformRun, (pid, 401, "android"))
+        assert android_link is not None
+        android_run = db.get(Run, android_link.run_id)
+        assert android_run.spec["platforms"] == ["android"]
 
 
 def test_busy_scheduler_recovers_older_release_even_after_latest_advances(app, m2, tmp_path):
