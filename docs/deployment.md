@@ -140,13 +140,26 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 
 客户项目页需先由管理员启用。站内发布默认为自动，手动模式在管理员确认后开放客户页下载。公开构建仓中的 Actions 安装包制品在构建完成后即可由已登录 GitHub 的用户下载。客户页的未签名 Windows 安装包供手动安装。
 
-当前稳定版缺少必要语言目录时，提取会阻断该发行。Windows runner 启动失败或超时后，平台会重新触发一次。对于 GitHub 是否接收请求无法确认的情况，平台会继续查询原请求对应的运行。
+当前稳定版缺少必要语言目录时，提取会阻断该发行。Windows runner 启动失败或超时后，平台会重新触发一次。对于 GitHub 是否接收请求无法确认的情况，平台会继续查询原请求对应的运行。遇到 `BUILD_INVALID` 时，先核对锁定的 GitHub Actions 运行及第一个失败步骤。若安装包在构建阶段失败，元数据检查和上传会被跳过。
+
+Windows 构建检查点固定候选生成策略。策略修复会在新一轮本地化构建中生成新候选，重新运行旧 Actions 作业仍会使用旧候选。调度器按上游发行、提交和平台去重，已登记的失败发行不会自动重新排队。
 
 ### Web 与 Linux 自动发行
 
 迁移 `0020_cloud_build_repositories` 保存每个项目独立的 Web 与 Linux 构建仓身份。新调度的云端运行会在 Git 写回后进入对应的 Actions 构建、回收和客户页发布。之前已结束的本地化运行保留原有步骤。Linux 使用 Ubuntu 24.04 的 `libsecret-1-dev`、`pkg-config` 和 ImageMagick，产出 x64 AppImage。Web 与 Linux 构建仓默认公开，候选和 Actions 制品采用与 Windows 相同的公开范围。
 
-为经过审核的 Web 项目配置 `L10NFLOW_WEB_AUTODEPLOY_PROJECT_ID`，并预建 `$L10NFLOW_DEPLOY_ROOT/<项目 UUID>` 和其 `versions` 目录。runner 要有写入权限，nginx 用户须能遍历部署父目录并读取新版本文件。nginx 的 `/l10nflow-nightly/` 路由指向该项目的 `current/`，保留该入口下的 SPA 回退。管理端手动批准后，runner 会从 `WEB_DEPLOY` 继续。部署目标缺失时会保留检查点并显示配置阻断，配置后继续。Web 模板使用该固定路由前缀，适用于受支持的 T3 Code Web 源码树。
+为经过审核的 Web 项目配置 `L10NFLOW_WEB_AUTODEPLOY_PROJECT_ID`，并预建 `$L10NFLOW_DEPLOY_ROOT/<项目 UUID>` 和其 `versions` 目录。runner 用户须能写入部署目录，nginx 用户须能遍历部署父目录并读取新版本文件。
+
+API 与 runner 的 `ProtectSystem=strict` 均要求部署根目录同时位于各自 systemd 的 `ReadWritePaths` 中。随附的 unit 已覆盖默认根目录 `/var/lib/l10nflow/deploy` 和可选的 `/var/www/t3-l10nflow`。使用其他根目录时，先创建该目录，再通过 `sudo systemctl edit l10nflow-api` 与 `sudo systemctl edit l10nflow-runner` 添加 drop-in，将以下示例路径替换为环境文件中 `L10NFLOW_DEPLOY_ROOT` 的实际绝对路径。
+
+```ini
+[Service]
+ReadWritePaths=/srv/www/l10nflow
+```
+
+更新 unit 或 drop-in 后，执行 `sudo systemctl daemon-reload` 和 `sudo systemctl restart l10nflow-api l10nflow-runner`。用 `systemctl show l10nflow-api l10nflow-runner -p ProtectSystem -p ReadWritePaths` 核对生效配置。若根目录只在文件系统权限层面可写，API（手动部署与启动恢复）或 runner（`WEB_DEPLOY`）仍可能因 systemd 将该路径挂载为只读而失败。
+
+nginx 的 `/l10nflow-nightly/` 路由指向该项目的 `current/`，保留该入口下的 SPA 回退。管理端手动批准后，runner 会从 `WEB_DEPLOY` 继续。部署目标缺失时会保留检查点并显示配置阻断，配置后继续。Web 模板使用该固定路由前缀，适用于受支持的 T3 Code Web 源码树。
 
 ### 构建位置与 Android 预览
 

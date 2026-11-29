@@ -19,19 +19,28 @@ CATALOGS = {
 }
 KEY = re.compile(r"[0-9a-f]{8,64}")
 WINDOWS_PACKAGER = "scripts/build-desktop-artifact.ts"
-# Compatibility adjustment ratified by the real Windows acceptance build. Future
-# upstream revisions require their own reviewed blob before changing this limit.
-WINDOWS_PACKAGER_LIMITS = {"9d34e2412b327f03f20f88385ee835209ffa3b6b": (80, 100)}
+WINDOWS_PACKAGER_POLICY_V1 = "reviewed-packager-v1"
+WINDOWS_PACKAGER_POLICY_V2 = "reviewed-packager-v2"
+_WINDOWS_PACKAGER_V1_LIMITS = {"9d34e2412b327f03f20f88385ee835209ffa3b6b": (80, 100)}
+# Checkpoints pin a policy to keep candidate generation reproducible after upgrades.
+WINDOWS_PACKAGER_LIMITS = {
+    WINDOWS_PACKAGER_POLICY_V1: _WINDOWS_PACKAGER_V1_LIMITS,
+    WINDOWS_PACKAGER_POLICY_V2: {
+        **_WINDOWS_PACKAGER_V1_LIMITS,
+        # Actions run 45937268213 measured 104 files for this upstream blob.
+        "b6bb677fb41b2c5bcc6d1527e970df8a3fdfe224": (80, 104),
+    },
+}
 
 
-def _apply_windows_compatibility(git, read_blob, head, directory):
+def _apply_windows_compatibility(git, read_blob, head, directory, policy):
     entry = git("ls-tree", head, "--", WINDOWS_PACKAGER)
     prefix, separator, path = entry.partition("\t")
     fields = prefix.split()
     if not separator or path != WINDOWS_PACKAGER or len(fields) != 3:
         return
     mode, object_type, blob = fields
-    limits = WINDOWS_PACKAGER_LIMITS.get(blob)
+    limits = WINDOWS_PACKAGER_LIMITS[policy].get(blob)
     if limits is None:
         return
     if (mode, object_type) != ("100644", "blob"):
@@ -55,7 +64,7 @@ def write_candidate(
     guard=None,
     windows_version=None,
     strip_workflows=False,
-    windows_compatibility=False,
+    windows_packager_policy=None,
     generic=False,
     rendered=None,
 ):
@@ -191,9 +200,13 @@ def write_candidate(
                     "--",
                     *to_remove[start : start + 100],
                 )
-        if windows_compatibility:
+        if windows_packager_policy is not None:
             _apply_windows_compatibility(
-                git, lambda oid: run_git("cat-file", "blob", oid), head, temp
+                git,
+                lambda oid: run_git("cat-file", "blob", oid),
+                head,
+                temp,
+                windows_packager_policy,
             )
         if windows_version is not None:
             payload = Path(temp) / "workflow.yml"
