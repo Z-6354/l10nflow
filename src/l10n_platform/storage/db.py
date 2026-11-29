@@ -62,7 +62,8 @@ def restore_backup(source: Path, destination: Path):
         raise RuntimeError("Destination already exists; refusing to overwrite") from None
     os.close(descriptor)
     try:
-        with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as check:
+        source_uri = source.absolute().as_uri()
+        with sqlite3.connect(f"{source_uri}?mode=ro", uri=True) as check:
             if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("Backup integrity check failed")
             row = check.execute("SELECT version_num FROM alembic_version").fetchone()
