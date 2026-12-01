@@ -56,10 +56,18 @@ LEGACY_PLATFORM_BLOBS = {
     "linux": "c9ad38013481654048d82d806bc1813d0fc17641",
     "android": "56589bed651b65ae43022635d778686094204c8a",
 }
-PREVIOUS_WORKFLOWS = {
-    **{WORKFLOW_PATHS[platform]: {blob} for platform, blob in LEGACY_PLATFORM_BLOBS.items()},
-    WORKFLOW_PATH: {*PREVIOUS_DISPATCH_BLOBS, LEGACY_PLATFORM_BLOBS["windows"]},
+# Templates shipped immediately before the build-time update source injection.
+PRE_UPDATE_BLOBS = {
+    "windows": "16a3fec0a4edd7cb6e17af3cb463f36120aa5de2",
+    "web": "cd696e3fe8947580851a6ef8624084232d3d4c63",
+    "linux": "c2d63bb2dd0acbcd64a232002d1577600192a2cb",
+    "android": "8334d2560c027919c58b89b9046cc3de67e76ce9",
 }
+PREVIOUS_WORKFLOWS = {
+    WORKFLOW_PATHS[platform]: {blob, PRE_UPDATE_BLOBS[platform]}
+    for platform, blob in LEGACY_PLATFORM_BLOBS.items()
+}
+PREVIOUS_WORKFLOWS[WORKFLOW_PATH].update(PREVIOUS_DISPATCH_BLOBS)
 
 
 def _blob_sha(workflow):

@@ -5,11 +5,13 @@ import binascii
 import hashlib
 import json
 from dataclasses import dataclass
+from urllib.parse import quote
 from uuid import uuid4
 
 from l10n_platform.adapters.github.actions import GithubWindowsActions
 from l10n_platform.adapters.github.build_repository import (
     LEGACY_PLATFORM_BLOBS,
+    PRE_UPDATE_BLOBS,
     PREVIOUS_DISPATCH_BLOBS,
     PREVIOUS_WORKFLOWS,
     TRUSTED_WORKFLOWS,
@@ -21,9 +23,32 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import ARTIFACT_NAMES
 from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
+from l10n_platform.adapters.updates.android_source import AndroidUpdateConfig
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_LIMITS, write_candidate
 from l10n_platform.application.candidate_delivery import MAX_PATCH_BYTES
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.release.service import ReleaseService, public_base
+
+
+def build_update_inputs(settings, platform, slug, project_id, version):
+    if platform == "web":
+        return {}
+    root = f"{public_base(settings)}/api/public/v1/projects/{quote(slug, safe='')}"
+    if platform in {"windows", "linux"}:
+        return {"update_url": f"{root}/updates/{platform}"}
+    if platform != "android":
+        raise DomainError("CONFIG_INVALID", 409, "不支持的托管构建平台")
+    config = AndroidUpdateConfig(
+        f"{root}/channels/android/arm64-v8a/stable.json",
+        public_key_pem=ReleaseService(None, settings, None).public_key_pem().decode(),
+        project_id=project_id,
+        build_version=version,
+    ).validate()
+    return {
+        "update_url": config.channel_url,
+        "update_public_key": config.public_key_pem,
+        "update_project_id": config.project_id,
+    }
 
 
 @dataclass(frozen=True)
@@ -107,7 +132,11 @@ class WindowsBuild:
             previous_blobs=(
                 PREVIOUS_WORKFLOWS[self.workflow_path]
                 if multiple
-                else {*PREVIOUS_DISPATCH_BLOBS, LEGACY_PLATFORM_BLOBS[self.platform]}
+                else {
+                    *PREVIOUS_DISPATCH_BLOBS,
+                    LEGACY_PLATFORM_BLOBS[self.platform],
+                    PRE_UPDATE_BLOBS[self.platform],
+                }
             ),
             trusted_workflows=TRUSTED_WORKFLOWS if multiple else None,
         )
@@ -162,6 +191,7 @@ class WindowsBuild:
                     "candidate_sha": submitted["candidate_sha"],
                     "installer_version": submitted["installer_version"],
                     "dispatch_id": plan["dispatch_id"],
+                    **plan["update_inputs"],
                     **(
                         {"patch_lock": json.dumps(submitted["patch_lock"], separators=(",", ":"))}
                         if "patch_lock" in submitted

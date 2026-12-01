@@ -1,8 +1,12 @@
 """Reviewed Web and Linux workflow variants, each in a dedicated repository."""
 # ruff: noqa: E501
 
+from textwrap import indent
+
+from l10n_platform.adapters.github.trusted_desktop_update import DESKTOP_UPDATE_SCRIPT
 from l10n_platform.adapters.github.trusted_snapshot import SNAPSHOT_BUILD, SNAPSHOT_JOB
 from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW
+from l10n_platform.adapters.updates.android_source import android_patch_script
 
 CHECKOUT = """      - name: Check out the locked candidate
         env:
@@ -57,14 +61,18 @@ LINUX = """      - name: Install Linux packaging prerequisites
           sudo apt-get install -y libsecret-1-dev pkg-config imagemagick
       - name: Build the Linux x64 AppImage
         working-directory: source
+        env:
+          L10NFLOW_UPDATE_URL: ${{ inputs.update_url }}
         run: |
-          unset GITHUB_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
+          python3 -I - <<'PY'
+{desktop_patch}
+          PY
           T3CODE_DESKTOP_VERSION="$BUILD_VERSION" T3CODE_DESKTOP_SIGNED=false \\
             T3CODE_DESKTOP_MOCK_UPDATES=false pnpm run dist:desktop:linux
           mapfile -t files < <(find release -maxdepth 1 -type f -name '*.AppImage')
           test "${#files[@]}" = 1
           cp "${files[0]}" "$RUNNER_TEMP/T3-Code-$BUILD_VERSION-x64.AppImage"
-"""
+""".replace("{desktop_patch}", indent(DESKTOP_UPDATE_SCRIPT, " " * 10))
 
 ANDROID = """      - uses: actions/setup-java@v4
         with:
@@ -85,11 +93,19 @@ ANDROID = """      - uses: actions/setup-java@v4
           APP_VARIANT: preview
           CI: '1'
           EXPO_NO_GIT_STATUS: '1'
+          T3CODE_MOBILE_UPDATES_ENABLED: '0'
+          T3CODE_MOBILE_VERSION: ${{ inputs.installer_version }}
+          L10NFLOW_UPDATE_URL: ${{ inputs.update_url }}
+          L10NFLOW_UPDATE_PUBLIC_KEY: ${{ inputs.update_public_key }}
+          L10NFLOW_UPDATE_PROJECT_ID: ${{ inputs.update_project_id }}
           GIT_TERMINAL_PROMPT: '0'
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
           cd apps/mobile
           pnpm exec expo prebuild --platform android --no-install
+          python3 -I - <<'PY'
+{android_patch}
+          PY
           cd android
           ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --max-workers=2 --console=plain
           apk=app/build/outputs/apk/release/app-release.apk
@@ -100,7 +116,7 @@ ANDROID = """      - uses: actions/setup-java@v4
           fi
           apksigner verify --verbose "$apk"
           cp "$apk" "$RUNNER_TEMP/app-release.apk"
-"""
+""".replace("{android_patch}", indent(android_patch_script(), " " * 10))
 R2_UPLOAD = """      - name: Direct upload to configured R2
         if: ${{ inputs.r2_upload_ticket != '' && inputs.r2_callback_url != '' }}
         env:
