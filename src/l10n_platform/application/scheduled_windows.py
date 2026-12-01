@@ -11,7 +11,11 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     output_name,
 )
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_POLICY_V2
-from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
+from l10n_platform.application.windows_build import (
+    WindowsBuild,
+    WindowsBuildRepository,
+    build_update_inputs,
+)
 from l10n_platform.application.windows_repository import (
     WindowsRepositoryProvisioner,
     authorize_shared_target,
@@ -143,6 +147,7 @@ class ScheduledWindows:
                     return recovered
             self._check_deadline(checkpoint)
             snapshot = self.github.network_snapshot(db, project_id)
+            project_slug = project.slug
 
         def guard():
             with self.sessions() as db:
@@ -245,6 +250,9 @@ class ScheduledWindows:
             plan = service.prepare_dispatch(source_ids, guard)
             if plan is None:
                 return {"state": "WAITING"}
+            plan["update_inputs"] = build_update_inputs(
+                self.settings, self.platform, project_slug, project_id, checkpoint["version"]
+            )
             original = checkpoint
 
             def authorize_send():

@@ -154,6 +154,7 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         windows_build_repository="owner/builds",
         windows_build_repository_id=101,
         windows_build_installation_id=4,
+        public_base_url="https://downloads.example.test",
     )
 
     def tick():

@@ -1,5 +1,8 @@
 """Render the sole workflow allowed on a Windows build candidate branch."""
 
+from textwrap import indent
+
+from l10n_platform.adapters.github.trusted_desktop_update import DESKTOP_UPDATE_SCRIPT
 from l10n_platform.adapters.github.trusted_snapshot import SNAPSHOT_BUILD, SNAPSHOT_JOB
 from l10n_platform.adapters.github.windows_artifact import VERSION
 from l10n_platform.domain.errors import DomainError
@@ -127,6 +130,18 @@ DISPATCH_WORKFLOW = (
         required: false
         default: ''
         type: string
+      update_url:
+        required: false
+        default: ''
+        type: string
+      update_public_key:
+        required: false
+        default: ''
+        type: string
+      update_project_id:
+        required: false
+        default: ''
+        type: string
 run-name: l10nflow:${{ inputs.candidate_sha }}:${{ inputs.installer_version }}:"""
         "${{ inputs.dispatch_id }}",
     )
@@ -162,8 +177,18 @@ run-name: l10nflow:${{ inputs.candidate_sha }}:${{ inputs.installer_version }}:"
     )
     .replace(
         "      - name: Build manual Windows x64 installer\n",
-        "      - name: Build manual Windows x64 installer\n"
-        "        working-directory: ${{ env.L10NFLOW_BUILD_ROOT }}\n",
+        "      - name: Build localized Windows x64 installer\n"
+        "        working-directory: ${{ env.L10NFLOW_BUILD_ROOT }}\n"
+        "        env:\n"
+        "          L10NFLOW_UPDATE_URL: ${{ inputs.update_url }}\n",
+    )
+    .replace(
+        "          $env:GITHUB_REPOSITORY = $null\n"
+        "          $env:T3CODE_DESKTOP_UPDATE_REPOSITORY = $null\n",
+        "          @'\n"
+        + indent(DESKTOP_UPDATE_SCRIPT, " " * 10)
+        + "\n          '@ | python -I -\n"
+        "          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n",
     )
     .replace(
         '$path = "release/T3-Code-$env:T3CODE_DESKTOP_VERSION-x64.exe"',
