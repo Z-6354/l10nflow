@@ -78,9 +78,13 @@ class ScheduledWindows:
                 saved_target.get(key) != value for key, value in asdict(selected).items()
             ):
                 raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓配置已变更")
-            if not selected.branch and (
-                saved.get("installation_id") != destination[6]
-                or saved.get("owner") != destination[1]
+            if (
+                not selected.branch
+                and not destination[0].startswith("cloud:")
+                and (
+                    saved.get("installation_id") != destination[6]
+                    or saved.get("owner") != destination[1]
+                )
             ):
                 raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓安装已变更")
 

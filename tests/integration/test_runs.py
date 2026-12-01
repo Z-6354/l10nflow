@@ -533,17 +533,16 @@ def test_scheduler_queues_the_locked_release_for_translation(
             def resolve(*args, **kwargs):
                 with write_transaction(app.state.sessions) as db:
                     project = db.get(Project, project_id)
-                    setattr(
-                        project,
-                        f"{full_website}_repository",
-                        {
+                    project.legacy_build_repositories = {
+                        **(project.legacy_build_repositories or {}),
+                        full_website: {
                             "owner": target.owner,
                             "name": target.name,
                             "repository_id": target.repository_id,
                             "installation_id": target.installation_id,
                             "installation_verified": True,
                         },
-                    )
+                    }
                 return target
 
             monkeypatch.setattr(service.provisioner, "resolve", resolve)
