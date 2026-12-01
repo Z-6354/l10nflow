@@ -346,6 +346,7 @@ class ReleaseService:
 
     def generic_update(self, db, project_id, platform, filename):
         """Resolve an asset from the current desktop channel, including legacy feed names."""
+        platform = {"win": "windows"}.get(platform, platform)
         feed_names = GENERIC_FEEDS.get(platform)
         if feed_names is None:
             raise DomainError("NOT_FOUND", 404, "更新目录不存在")
