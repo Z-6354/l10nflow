@@ -3,9 +3,12 @@
 import hashlib
 import hmac
 import time
+from contextlib import contextmanager
 from urllib.parse import quote, urlencode
 
 import httpx
+
+from l10n_platform.domain.errors import DomainError
 
 
 class R2Client:
@@ -91,6 +94,20 @@ class R2Client:
             "content_length": int(response.headers.get("content-length", "0")),
             "etag": response.headers.get("etag"),
         }
+
+    @contextmanager
+    def object_chunks(self, key, chunk_size):
+        url, headers = self._signed("GET", key)
+        try:
+            with self.http.stream("GET", url, headers=headers) as response:
+                if response.status_code == 404:
+                    raise DomainError("ARTIFACT_MISMATCH", 409, "R2 制品缺失")
+                response.raise_for_status()
+                yield response.iter_raw(chunk_size)
+        except httpx.HTTPError:
+            raise DomainError(
+                "STORAGE_UNAVAILABLE", 503, "R2 制品读取失败", retryable=True
+            ) from None
 
     def presign_put(self, key, *, expires_in=1800, content_type="application/octet-stream"):
         now = time.gmtime()

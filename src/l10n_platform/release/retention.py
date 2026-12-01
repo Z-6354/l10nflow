@@ -1,7 +1,7 @@
 """Keep only the newest N published releases per project.
 
 Retention never removes a release whose artifacts are still referenced by a
-current channel manifest, a live deployment, an in-flight
+current or still-valid signed channel manifest, a live deployment, an in-flight
 build, or a download that has started but not finished.  Removing an older
 release deletes its artifact rows (and their download events) so the existing
 content-addressed prune can reclaim the blobs; the release row itself is kept
@@ -45,10 +45,19 @@ def effective_count(db, project_id, default):
     return default
 
 
-def _channel_artifact_ids(db, project_id) -> set[str]:
+def _channel_artifact_ids(db, project_id, now) -> set[str]:
     referenced: set[str] = set()
     for head in db.scalars(select(ChannelHead).where(ChannelHead.project_id == project_id)):
         referenced |= _manifest_artifact_ids(head.manifest_json)
+    # Clients may still hold a valid signed manifest after its head was replaced.
+    for manifest in db.scalars(
+        select(ChannelManifest.manifest_json).where(
+            ChannelManifest.project_id == project_id,
+            ChannelManifest.expires_at > now,
+        )
+    ):
+        if manifest and manifest.get("signatures"):
+            referenced |= _manifest_artifact_ids(manifest)
     return referenced
 
 
@@ -136,7 +145,7 @@ def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> 
             )
         )
     )
-    protected = _channel_artifact_ids(db, project_id)
+    protected = _channel_artifact_ids(db, project_id, now)
     live_deployments = _live_deployments(db, project_id)
     archived: list[str] = []
     grouped = {}
