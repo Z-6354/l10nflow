@@ -1140,6 +1140,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/public/v1/projects/{slug}/releases/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Latest Release */
+        get: operations["latest_release_api_public_v1_projects__slug__releases_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/public/v1/projects/{slug}/releases/{version}": {
         parameters: {
             query?: never;
@@ -1149,6 +1166,23 @@ export interface paths {
         };
         /** Release */
         get: operations["release_api_public_v1_projects__slug__releases__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/public/v1/projects/{slug}/updates/{platform}/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Update File */
+        get: operations["update_file_api_public_v1_projects__slug__updates__platform___filename__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1900,6 +1934,25 @@ export interface components {
             remote: components["schemas"]["DurationStatView"];
             collection: components["schemas"]["DurationStatView"];
             total: components["schemas"]["DurationStatView"];
+        };
+        /** LatestRelease */
+        LatestRelease: {
+            /** Tag Name */
+            tag_name: string;
+            /** Name */
+            name: string;
+            /**
+             * Draft
+             * @default false
+             * @constant
+             */
+            draft: false;
+            /**
+             * Prerelease
+             * @default false
+             * @constant
+             */
+            prerelease: false;
         };
         /** LoginInput */
         LoginInput: {
@@ -4993,6 +5046,39 @@ export interface operations {
             };
         };
     };
+    latest_release_api_public_v1_projects__slug__releases_latest_get: {
+        parameters: {
+            query?: {
+                platform?: ("windows" | "linux" | "web" | "android" | "legacy") | null;
+            };
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LatestRelease"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     release_api_public_v1_projects__slug__releases__version__get: {
         parameters: {
             query?: {
@@ -5015,6 +5101,54 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_file_api_public_v1_projects__slug__updates__platform___filename__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+                platform: string;
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/yaml": unknown;
+                    "application/json": unknown;
+                };
+            };
+            /** @description Redirect to the published installer */
+            307: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Update file unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

@@ -3847,6 +3847,71 @@
         }
       }
     },
+    "/api/public/v1/projects/{slug}/releases/latest": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Latest Release",
+        "operationId": "latest_release_api_public_v1_projects__slug__releases_latest_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "windows",
+                    "linux",
+                    "web",
+                    "android",
+                    "legacy"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Platform"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LatestRelease"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/public/v1/projects/{slug}/releases/{version}": {
       "get": {
         "tags": [
@@ -3898,6 +3963,69 @@
                 "schema": {}
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/public/v1/projects/{slug}/updates/{platform}/{filename}": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Update File",
+        "operationId": "update_file_api_public_v1_projects__slug__updates__platform___filename__get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Platform"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Filename"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/yaml": {},
+              "application/json": {}
+            }
+          },
+          "307": {
+            "description": "Redirect to the published installer"
+          },
+          "404": {
+            "description": "Update file unavailable"
           },
           "422": {
             "description": "Validation Error",
@@ -6112,6 +6240,36 @@
           "total"
         ],
         "title": "KaggleStatView"
+      },
+      "LatestRelease": {
+        "properties": {
+          "tag_name": {
+            "type": "string",
+            "title": "Tag Name"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "draft": {
+            "type": "boolean",
+            "const": false,
+            "title": "Draft",
+            "default": false
+          },
+          "prerelease": {
+            "type": "boolean",
+            "const": false,
+            "title": "Prerelease",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "tag_name",
+          "name"
+        ],
+        "title": "LatestRelease"
       },
       "LoginInput": {
         "properties": {

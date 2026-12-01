@@ -12,7 +12,10 @@ from sqlalchemy import select
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention, versioning
-from l10n_platform.storage.models import ChannelHead, ChannelManifest
+from l10n_platform.storage.models import Artifact, ChannelHead, ChannelManifest, Release
+
+GENERIC_FEEDS = {"windows": ("latest.yml",), "linux": ("linux.json", "latest-linux.yml")}
+MAX_FEED_BYTES = 64 * 1024
 
 CONTENT_TYPES = {
     "web_bundle": "application/zip",
@@ -130,6 +133,10 @@ class ReleaseService:
             raise DomainError("SIGNATURE_INVALID", 409, "渠道清单已过期")
         return signed
 
+    @staticmethod
+    def artifact_filename(artifact, suffix=""):
+        return f"{artifact.kind}-{artifact.sha256[:12]}{suffix}"
+
     def artifact_url(self, artifact, suffix=""):
         if (
             getattr(artifact, "storage_backend", "local") == "r2_public"
@@ -138,8 +145,7 @@ class ReleaseService:
         ):
             return f"{self.settings.r2_public_base_url.rstrip('/')}/{artifact.storage_key}"
         base = public_base(self.settings)
-        filename = f"{artifact.kind}-{artifact.sha256[:12]}{suffix}"
-        return f"{base}/downloads/{artifact.id}/{filename}"
+        return f"{base}/downloads/{artifact.id}/{self.artifact_filename(artifact, suffix)}"
 
     def _artifact_entry(self, artifact, platform):
         return {
@@ -201,10 +207,15 @@ class ReleaseService:
         compatibility,
         expected_sequence,
         ttl=None,
+        *,
+        feed_names=None,
     ):
         release = versioning.require(db, project_id, release_version, platform)
-        if (release.release_lock or {}).get("delivery_intent") == "windows_website":
-            raise DomainError("PRECONDITION_FAILED", 409, "此发行仅供网页下载")
+        if (
+            platform != "windows"
+            and (release.release_lock or {}).get("delivery_intent") == "windows_website"
+        ):
+            raise DomainError("ARTIFACT_MISMATCH", 409, "Windows 安装包不能签入其他平台渠道")
         if release.state != "PUBLISHED":
             raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
         if (
@@ -226,7 +237,10 @@ class ReleaseService:
             # Published releases freeze the selected set; generated feeds are derived later.
             if selected and artifact.id not in selected and artifact.kind != "update_feed":
                 raise DomainError("ARTIFACT_MISMATCH", 409, "制品未被发行版本选中")
-            entries.append(self._artifact_entry(artifact, platform))
+            entry = self._artifact_entry(artifact, platform)
+            if feed_names and artifact.id in feed_names:
+                entry["name"] = feed_names[artifact.id]
+            entries.append(entry)
         head = db.get(ChannelHead, (project_id, platform, arch, channel))
         current = head.sequence if head else 0
         if expected_sequence != current:
@@ -313,6 +327,66 @@ class ReleaseService:
     def get_channel(self, db, project_id, platform, arch, channel):
         head = db.get(ChannelHead, (project_id, platform, arch, channel))
         return head.manifest_json if head else None
+
+    @staticmethod
+    def _generic_artifact(db, entry, release):
+        artifact = db.get(Artifact, entry["id"]) if entry.get("id") else None
+        if (
+            artifact is None
+            or artifact.project_id != release.project_id
+            or artifact.release_id != release.id
+            or artifact.visibility != "public"
+            or artifact.stage != "final"
+            or artifact.kind != entry["kind"]
+            or artifact.sha256 != entry.get("sha256")
+            or artifact.size != entry.get("size")
+        ):
+            raise DomainError("NOT_FOUND", 404, "更新制品不存在")
+        return artifact
+
+    def generic_update(self, db, project_id, platform, filename):
+        """Resolve an asset from the current desktop channel, including legacy feed names."""
+        feed_names = GENERIC_FEEDS.get(platform)
+        if feed_names is None:
+            raise DomainError("NOT_FOUND", 404, "更新目录不存在")
+        manifest = self.get_channel(db, project_id, platform, "x64", "stable") or {}
+        signed = manifest.get("signed") or {}
+        entries = signed.get("artifacts") or []
+        installers = [entry for entry in entries if entry.get("kind") == "installer"]
+        if len(installers) != 1:
+            raise DomainError("NOT_FOUND", 404, "更新安装包不存在")
+        installer_id = installers[0].get("id")
+        installer = db.get(Artifact, installer_id) if installer_id else None
+        if installer is None or not installer.release_id:
+            raise DomainError("NOT_FOUND", 404, "更新安装包不存在")
+        release = db.get(Release, installer.release_id)
+        if (
+            release is None
+            or release.project_id != project_id
+            or release.platform not in (platform, "legacy")
+            or release.state != "PUBLISHED"
+            or release.version != (signed.get("release") or {}).get("version")
+        ):
+            raise DomainError("NOT_FOUND", 404, "更新发行不存在")
+        installer = self._generic_artifact(db, installers[0], release)
+        locked = (release.release_lock or {}).get("artifact_ids") or []
+        if locked and installer.id not in locked:
+            raise DomainError("NOT_FOUND", 404, "更新安装包不存在")
+        if filename == self.artifact_filename(installer, download_suffix(platform, "installer")):
+            return installer
+        if filename in feed_names:
+            # Before feeds were named, each platform emitted only its primary feed.
+            feeds = [
+                entry
+                for entry in entries
+                if entry.get("kind") == "update_feed"
+                and entry.get("name", feed_names[0]) == filename
+            ]
+            if len(feeds) == 1:
+                feed = self._generic_artifact(db, feeds[0], release)
+                if feed.size <= MAX_FEED_BYTES:
+                    return feed
+        raise DomainError("NOT_FOUND", 404, "更新文件不存在")
 
 
 def initialize_signing_key(path: Path):
