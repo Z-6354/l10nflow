@@ -1,5 +1,10 @@
+import base64
+import gzip
 import json
+import time
+from contextlib import nullcontext
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -8,18 +13,29 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import inspect, select, text
 
+from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
+from l10n_platform.application.build_service import BuildService
+from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.onboarding import queue_onboarding
+from l10n_platform.application.scheduled_windows import ScheduledWindows
+from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
+from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
 from l10n_platform.application.windows_repository import WindowsRepositoryProvisioner
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.projects import OnboardInput, RepositoryInspection
+from l10n_platform.orchestration.scheduler import Scheduler
+from l10n_platform.release import versioning
 from l10n_platform.storage.db import make_engine, migrate
 from l10n_platform.storage.models import (
     Admin,
     Operation,
     OutboxRecord,
     Project,
+    ProjectSchedule,
     RepositoryBinding,
     ResourcePool,
+    Run,
+    RunStep,
 )
 
 
@@ -177,3 +193,250 @@ def test_public_onboarding_shares_verified_repository_without_importing_history(
         db.get(Project, pid).page_visibility = "private"
     with pytest.raises(DomainError, match="DESTINATION_DENIED"):
         provisioner.resolve(pid, destination, fence=lambda db: None)
+
+
+@pytest.mark.parametrize("catalog_only", [False, True])
+def test_shared_onboarding_dispatches_first_release(app, m1, m2, monkeypatch, catalog_only):
+    state = app.state
+    settings = state.settings
+    settings.shared_build_repository = "shared-owner/builds"
+    settings.shared_build_repository_id = 203
+    settings.shared_build_installation_id = 42
+    git = m1["git"]
+    catalog = m1["source"] / "locales/en.json"
+    catalog.parent.mkdir()
+    catalog.write_text('{"save": "Save"}')
+    git("add", ".")
+    git("commit", "-m", "Add locale")
+    git("tag", "v1")
+    head = git("rev-parse", "HEAD")
+
+    def local_git(args, *, env, **options):
+        return command_runner(
+            [
+                m1["source"].as_uri() if arg == "https://github.com/example/catalog.git" else arg
+                for arg in args
+            ],
+            env={**env, "GIT_ALLOW_PROTOCOL": "file"},
+            **options,
+        )
+
+    client = Mock()
+    client.json.return_value = {"private": False, "full_name": "example/catalog"}
+    client.network.egresses.return_value = [Mock(proxy=None)]
+    monkeypatch.setattr(state.github, "client", lambda snapshot: client)
+    monkeypatch.setattr("l10n_platform.application.project_service.verify_shared_workflows", Mock())
+    with state.sessions.begin() as db:
+        db.get(ResourcePool, m2["pool"]["id"]).project_id = None
+        item = queue_onboarding(
+            db,
+            db.scalar(select(Admin)),
+            RepositoryInspection(
+                repository="example/catalog",
+                default_branch="main",
+                latest_tag=None if catalog_only else "v1",
+                github_release_id=None if catalog_only else 1,
+                source_sha=head,
+                adapter_id="generic",
+                catalogs=["locales/en.json"],
+                platforms=[] if catalog_only else ["linux"],
+            ),
+            OnboardInput(repository="example/catalog", public=True),
+            state.project_service,
+        )
+    pid = item["project_id"]
+    assert state.project_service.step(item["operation_id"])
+    runs = state.runs
+    runs.artifact_store = state.artifact_store
+    runs.release_source = UpstreamReleaseSource(
+        state.sessions,
+        state.github,
+        settings,
+        source_factory=partial(GitHttpsSource, runner=local_git),
+    )
+    delivery = runs.candidate_delivery = GithubCandidateDelivery(
+        state.sessions, state.github, settings
+    )
+    linux = runs.hosted_builds["linux"] = ScheduledWindows(
+        state.sessions,
+        settings,
+        state.github,
+        delivery,
+        runs.release_source,
+        BuildService(state.sessions, state.artifact_store, settings),
+        Mock(),
+        platform="linux",
+    )
+    push_patch = Mock(return_value=("b" * 40, "refs/heads/l10nflow/candidate/test"))
+    monkeypatch.setattr(GitHttpsSource, "push_patch", push_patch)
+
+    def authorize(builder, source_ids, guard, **kwargs):
+        guard()
+        assert source_ids == set()
+        assert builder.target.repository_id == 203
+        return "shared-owner/builds", "token", {"workflow_id": 1}
+
+    monkeypatch.setattr(WindowsBuild, "_authorize", authorize)
+    assert Scheduler(state.sessions, settings, runs=runs).tick(now=100) == 1
+    with state.sessions() as db:
+        assert db.get(Operation, item["operation_id"]).phase == "BUILD_BRANCH_BOUND"
+        schedule = db.get(ProjectSchedule, pid)
+        assert schedule.state != "CONFIG_BLOCKED", schedule.reason
+        assert delivery._source_binding(db, pid) is None
+        parent = db.scalars(select(Run).where(Run.project_id == pid)).one()
+        assert parent.state == "PENDING"
+        assert parent.spec["source_head"] == head
+        parent_id = parent.id
+
+    assert runs.tick(maximum=1) == 1
+    with state.sessions() as db:
+        parent = db.get(Run, parent_id)
+        assert parent.state == "SUCCEEDED", parent.error_code
+        steps = {
+            step.name: step
+            for step in db.scalars(select(RunStep).where(RunStep.run_id == parent_id))
+        }
+        assert steps["EXTRACT"].state == "SUCCEEDED"
+        if catalog_only:
+            assert steps["PUBLISH_CATALOG"].result["state"] == "PUBLISHED"
+            assert "locales/zh-CN.json" in parent.spec["rendered_catalogs"]
+            push_patch.assert_not_called()
+            return
+        assert steps["COMMIT"].result["patch_lock"]["source_sha"] == head
+        child_id = db.scalars(
+            select(Run.id).where(Run.project_id == pid, Run.id != parent_id)
+        ).one()
+
+    assert runs.tick(maximum=1) == 1
+    with state.sessions() as db:
+        child = db.get(Run, child_id)
+        assert child.state == "WAITING_RESOURCE", child.error_code
+        submission = child.spec[linux.checkpoint_key]["submitted"]
+        assert submission["repository_id"] == 203
+        assert submission["patch_lock"]["patch_commit"] == "b" * 40
+    assert push_patch.call_args.args[0] == "https://github.com/shared-owner/builds.git"
+
+
+def test_freeze_patch_accepts_existing_private_build_repository(app):
+    state = app.state
+    delivery = GithubCandidateDelivery(state.sessions, state.github, state.settings)
+    target = WindowsBuildRepository("example", "private-build", 500, 41, multi_platform=True)
+    with state.sessions.begin() as db:
+        project = Project(
+            slug="private-patch",
+            name="Private",
+            adapter_id="t3code",
+            owner="example",
+            repo_name="mirror",
+            upstream_url="https://github.com/example/upstream",
+            platforms=["linux"],
+            enabled=True,
+            created_at=1,
+            build_repository={**asdict(target), "installation_verified": True},
+        )
+        db.add(project)
+        db.flush()
+        pid = project.id
+    files = {"locales/zh-CN.json": "example"}
+    result = delivery.freeze_patch(pid, "a" * 40, "b" * 40, 100, files, lambda: None)
+    assert result["github_repo_id"] == 500
+    assert json.loads(gzip.decompress(base64.b64decode(result["_translation_patch"]))) == files
+    destination = result["_delivery_destination"]
+    provisioner = WindowsRepositoryProvisioner(
+        state.sessions, state.github, delivery, platform="linux"
+    )
+    assert provisioner.resolve(pid, destination, fence=lambda db: None) == target
+    with state.sessions.begin() as db, pytest.raises(DomainError, match="CAPABILITY_MISSING"):
+        state.runs.enqueue(db, Mock(), pid, "unused-pool")
+
+
+def test_resume_shared_candidate_uses_legacy_binding_despite_new_shared_target(app, monkeypatch):
+    state = app.state
+    legacy = WindowsBuildRepository("example", "old-build", 501, 41)
+    shared = WindowsBuildRepository(
+        "shared", "builds", 203, 42, public=True, branch="projects/demo"
+    )
+    destination = ("old-binding", "example", "mirror", 999, "url", "connection", 41)
+    now = int(time.time())
+    with state.sessions.begin() as db:
+        project = Project(
+            slug="demo",
+            name="Demo",
+            adapter_id="t3code",
+            owner="example",
+            repo_name="mirror",
+            upstream_url="https://github.com/example/upstream",
+            platforms=["linux"],
+            page_visibility="public",
+            enabled=True,
+            created_at=now,
+            build_repository={**asdict(shared), "installation_verified": True},
+            legacy_build_repositories={
+                "linux": {
+                    "owner": "example",
+                    "name": "old-build",
+                    "repository_id": 501,
+                    "installation_id": 41,
+                    "installation_verified": True,
+                }
+            },
+        )
+        db.add(project)
+        db.flush()
+        release = versioning.reserve(db, project.id, "linux")
+        child = Run(
+            project_id=project.id,
+            kind="LOCALIZE",
+            state="RUNNING",
+            phase="LINUX_BUILD",
+            spec={
+                "shared_run_id": "parent",
+                "candidate_destination": destination,
+                "linux_build": {
+                    "target": asdict(legacy),
+                    "version": release.version,
+                    "expires_at": now + 300,
+                },
+            },
+            lease_token=1,
+            lease_expires_at=now + 300,
+            created_by="scheduler",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(child)
+        db.flush()
+        child_id = child.id
+    service = ScheduledWindows(
+        state.sessions,
+        state.settings,
+        Mock(),
+        Mock(),
+        None,
+        BuildService(state.sessions, state.artifact_store, state.settings),
+        Mock(),
+        platform="linux",
+    )
+
+    def authorize(builder, source_ids, guard, **kwargs):
+        guard()
+        assert builder.target == legacy
+        assert source_ids == {999}
+        return "example/old-build", "token", {"workflow_id": 1}
+
+    monkeypatch.setattr(WindowsBuild, "_authorize", authorize)
+    monkeypatch.setattr(state.runs, "_open_shared_candidate", lambda *args: nullcontext(Path(".")))
+    push = Mock(return_value="refs/heads/l10nflow/candidate/test")
+    monkeypatch.setattr(GitHttpsSource, "push_candidate", push)
+    state.runs._stage_shared_actions(
+        service,
+        child_id,
+        1,
+        "linux",
+        {"github_repo_id": 999, "candidate_sha": "b" * 40},
+    )
+    with state.sessions() as db:
+        submitted = db.get(Run, child_id).spec["linux_build"]["submitted"]
+        assert submitted["repository_id"] == 501
+        assert submitted["candidate_sha"] == "b" * 40
+    assert push.call_args.args[1] == "https://github.com/example/old-build.git"

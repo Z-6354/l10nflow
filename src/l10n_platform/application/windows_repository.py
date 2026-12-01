@@ -92,8 +92,17 @@ class WindowsRepositoryProvisioner:
             _, project = authorize(db)
             existing = project.build_repository
             if binding_id == f"cloud:{project_id}":
-                target = shared_build_target(self.github.settings, project.slug)
-                authorize_shared_target(project, self.github.settings, target)
+                if existing and not existing.get("branch") and existing.get("public") is not True:
+                    target = WindowsBuildRepository(
+                        owner,
+                        destination[2],
+                        source_repo_id,
+                        installation_id,
+                        multi_platform=existing.get("multi_platform") is True,
+                    )
+                else:
+                    target = shared_build_target(self.github.settings, project.slug)
+                    authorize_shared_target(project, self.github.settings, target)
                 if existing != {**asdict(target), "installation_verified": True} or (
                     owner,
                     destination[2],

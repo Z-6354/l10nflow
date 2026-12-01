@@ -28,14 +28,18 @@ class GithubCandidateDelivery:
         self.source_factory = source_factory
 
     @staticmethod
-    def _destination(db, project_id):
-        project = db.get(Project, project_id)
-        binding = db.scalar(
+    def _source_binding(db, project_id):
+        return db.scalar(
             select(RepositoryBinding).where(
                 RepositoryBinding.project_id == project_id,
                 RepositoryBinding.role == "source",
             )
         )
+
+    @classmethod
+    def _destination(cls, db, project_id):
+        project = db.get(Project, project_id)
+        binding = cls._source_binding(db, project_id)
         connection = db.scalar(
             select(GithubConnection)
             .join(RepositoryJob, RepositoryJob.connection_id == GithubConnection.id)
@@ -69,18 +73,28 @@ class GithubCandidateDelivery:
     @classmethod
     def _patch_destination(cls, db, project_id):
         project = db.get(Project, project_id)
-        saved = getattr(project, "build_repository", None) or {}
-        if not saved:
+        saved = (project.build_repository or {}) if project else {}
+        shared = bool(saved.get("branch"))
+        if not shared and (
+            not saved.get("installation_verified")
+            or saved.get("public") is True
+            or cls._source_binding(db, project_id) is not None
+        ):
             return cls._destination(db, project_id)
         owner, name = saved.get("owner"), saved.get("name")
         repository_id, installation_id = saved.get("repository_id"), saved.get("installation_id")
         repo = repository_name(f"https://github.com/{owner}/{name}.git")
         if (
             not project.enabled
-            or project.page_visibility != "public"
-            or saved.get("public") is not True
             or saved.get("installation_verified") is not True
-            or saved.get("branch") != f"projects/{project.slug}"
+            or (
+                shared
+                and (
+                    project.page_visibility != "public"
+                    or saved.get("public") is not True
+                    or saved.get("branch") != f"projects/{project.slug}"
+                )
+            )
             or not owner
             or not name
             or repo is None

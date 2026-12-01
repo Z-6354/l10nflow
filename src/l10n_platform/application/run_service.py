@@ -39,6 +39,10 @@ from l10n_platform.application.scheduled_windows import ScheduledWindows
 from l10n_platform.application.translation_service import TranslationService
 from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
+from l10n_platform.application.windows_repository import (
+    authorize_shared_target,
+    shared_build_target,
+)
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
@@ -144,27 +148,41 @@ class RunService:
         project = db.get(Project, project_id)
         if project is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
-        binding = db.scalar(
-            select(RepositoryBinding).where(
-                RepositoryBinding.project_id == project_id,
-                RepositoryBinding.role == "source",
-            )
-        )
-        if binding is None or not binding.verified_refs:
-            raise DomainError("CAPABILITY_MISSING", 409, "尚未完成建仓，无法开始本地化")
         if upstream_release is not None and upstream_release.project_id != project_id:
             raise DomainError("SOURCE_CONFLICT", 409, "发行来源不属于此项目")
+        binding = None
+        shared = (project.build_repository or {}).get("branch")
+        if shared and upstream_release is not None:
+            target = shared_build_target(self.settings, project.slug)
+            authorize_shared_target(project, self.settings, target)
+            if not project.enabled or project.build_repository != {
+                **asdict(target),
+                "installation_verified": True,
+            }:
+                raise DomainError("CAPABILITY_MISSING", 409, "尚未完成共享建仓，无法开始本地化")
+            if upstream_release.repository != repository_name(project.upstream_url):
+                raise DomainError("SOURCE_CONFLICT", 409, "发行来源与项目上游不匹配")
+        else:
+            binding = db.scalar(
+                select(RepositoryBinding).where(
+                    RepositoryBinding.project_id == project_id,
+                    RepositoryBinding.role == "source",
+                )
+            )
+            if binding is None or not binding.verified_refs:
+                raise DomainError("CAPABILITY_MISSING", 409, "尚未完成建仓，无法开始本地化")
         initial = pending_initial_release(db, project)
         if initial is not None and (
             upstream_release is None
             or upstream_release.github_release_id != initial.github_release_id
         ):
             raise DomainError("OPERATION_RUNNING", 409, "首轮本地化正在等待探测提交派发")
-        head = (
-            upstream_release.commit_sha
-            if upstream_release is not None
-            else self._locked_head(db, project_id, binding)
-        )
+        if upstream_release is not None:
+            head = upstream_release.commit_sha
+            source_digest = digest({"head": head, "repository": upstream_release.repository})
+        else:
+            head = self._locked_head(db, project_id, binding)
+            source_digest = binding.source_digest or digest({"head": head})
         if head is None:
             raise DomainError("CAPABILITY_MISSING", 409, "来源锁缺少已核验的默认分支提交")
         pool, _ = selector.pool_revision(db, pool_id)
@@ -207,6 +225,8 @@ class RunService:
             and (not onboarding.get("public_builds") or upstream_release.github_release_id < 0)
         ):
             steps = (*steps, "PUBLISH_CATALOG")
+        elif shared and upstream_release is not None and execution != "cloud":
+            raise DomainError("CONFIG_BLOCKED", 409, "共享构建仓需要云端构建执行策略")
         elif upstream_release is not None and not shared_localization:
             if "windows" in platforms:
                 steps = (
@@ -243,11 +263,7 @@ class RunService:
                 **({"scheduled_platform": platform} if platform is not None else {}),
                 "steps": list(steps),
                 "source_head": head,
-                "source_digest": (
-                    digest({"head": head, "repository": upstream_release.repository})
-                    if upstream_release is not None
-                    else binding.source_digest or digest({"head": head})
-                ),
+                "source_digest": source_digest,
                 **(
                     {"upstream_release_id": upstream_release.github_release_id}
                     if upstream_release is not None
@@ -707,6 +723,7 @@ class RunService:
         with self.sessions() as db:
             run = self._fence(db, run_id, token)
             spec, project_id, timestamp = run.spec, run.project_id, run.created_at
+            shared_binding = (db.get(Project, project_id).build_repository or {}).get("branch")
         frozen = spec.get("frozen_catalogs")
         if not frozen or digest(frozen) != self._step_result(run_id, "WRITE")["digest"]:
             raise DomainError("SOURCE_CONFLICT", 409, "发行译文快照摘要不一致")
@@ -718,18 +735,23 @@ class RunService:
         head = spec["source_head"]
         rendered = {} if "PUBLISH_CATALOG" in spec["steps"] else None
         if (
-            spec.get("build_execution") == "cloud"
-            and rendered is None
-            and isinstance(self.release_source, UpstreamReleaseSource)
+            isinstance(self.release_source, UpstreamReleaseSource)
             and isinstance(self.candidate_delivery, GithubCandidateDelivery)
-            and any(
-                isinstance(
-                    self.scheduled_windows
-                    if platform == "windows"
-                    else self.hosted_builds.get(platform),
-                    ScheduledWindows,
+            and (
+                shared_binding
+                or (
+                    spec.get("build_execution") == "cloud"
+                    and rendered is None
+                    and any(
+                        isinstance(
+                            self.scheduled_windows
+                            if platform == "windows"
+                            else self.hosted_builds.get(platform),
+                            ScheduledWindows,
+                        )
+                        for platform in spec["platforms"]
+                    )
                 )
-                for platform in spec["platforms"]
             )
         ):
             generic = "generic_paths" in spec
@@ -758,6 +780,16 @@ class RunService:
                     orphan=True,
                     windows_packager_policy=windows_policy,
                 )
+            if rendered is not None:
+                with self.sessions() as db:
+                    destination = self.candidate_delivery._patch_destination(db, project_id)
+                return {
+                    "candidate_sha": candidate,
+                    "source_head": head,
+                    "github_repo_id": destination[3],
+                    "_delivery_destination": destination,
+                    "_rendered_catalogs": patch_files,
+                }
             return self.candidate_delivery.freeze_patch(
                 project_id, head, candidate, timestamp, patch_files, guard
             )
@@ -1114,16 +1146,15 @@ class RunService:
                 raise DomainError("SOURCE_CONFLICT", 409, "本轮构建任务锁已变化")
             if service.override is None:
                 project = db.get(Project, project_id)
-                saved = getattr(project, f"{platform}_repository") or {}
+                legacy = not selected.branch and not selected.multi_platform
+                saved = project.build_binding(platform, legacy=legacy) or {}
+                saved_target = {"public": False, "branch": None, "multi_platform": False, **saved}
                 if (
                     not saved.get("installation_verified")
                     or saved.get("owner") != destination[1]
                     or saved.get("installation_id") != destination[6]
                     or any(
-                        saved.get(name) != value
-                        if name != "public"
-                        else (saved.get(name) is True) != value
-                        for name, value in checkpoint["target"].items()
+                        saved_target.get(name) != value for name, value in asdict(selected).items()
                     )
                 ):
                     raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓配置已变更")
