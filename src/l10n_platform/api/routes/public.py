@@ -9,9 +9,9 @@ from l10n_platform.api.dependencies import DB
 from l10n_platform.api.pagination import apply_release_cursor, release_page
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release.service import ReleaseService
 from l10n_platform.release.windows_download import download_record
-from l10n_platform.storage.models import Artifact, Project, Release, RepositoryBinding
+from l10n_platform.storage.models import Artifact, ChannelHead, Project, Release, RepositoryBinding
+from l10n_platform.storage.transactions import write_transaction
 
 router = APIRouter(prefix="/api/public/v1", tags=["public"])
 
@@ -197,11 +197,21 @@ def update_file(slug: str, platform: str, filename: str, request: Request, db: D
 
 
 @router.get("/projects/{slug}/channels/{platform}/{arch}/{channel}.json")
-def channel(slug: str, platform: str, arch: str, channel: str, request: Request, db: DB):
+def channel(
+    slug: str, platform: str, arch: str, channel: str, request: Request, response: Response, db: DB
+):
     row = public_project(db, slug)
-    manifest = ReleaseService(None, request.app.state.settings, None).get_channel(
-        db, row.id, platform, arch, channel
-    )
+    releases = request.app.state.releases
+    manifest = releases.get_channel(db, row.id, platform, arch, channel)
+    if platform == "android" and manifest is not None:
+        response.headers["Cache-Control"] = "no-store"
+        if releases.channel_expired(manifest):
+            # End the read snapshot before taking the write lock. Recheck the project and head.
+            db.commit()
+            with write_transaction(request.app.state.sessions) as writer:
+                project = public_project(writer, slug)
+                head = writer.get(ChannelHead, (project.id, platform, arch, channel))
+                manifest = releases.refresh_android_channel(writer, head)
     if manifest is None:
         raise DomainError("NOT_FOUND", 404, "渠道不存在")
     return manifest

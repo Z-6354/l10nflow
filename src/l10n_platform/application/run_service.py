@@ -1401,7 +1401,13 @@ class RunService:
                 head = db.get(ChannelHead, (project.id, "android", "arm64-v8a", "stable"))
                 saved_manifest = (run.spec.get("android_publish") or {}).get("manifest")
                 if saved_manifest:
-                    outcome = {"manifest": saved_manifest}
+                    manifest = saved_manifest
+                    # A historical retry must never replace a newer release on the channel.
+                    if head is not None and any(
+                        entry.get("id") == artifact.id
+                        for entry in head.manifest_json["signed"]["artifacts"]
+                    ):
+                        manifest = self.platform_releases.releases.refresh_android_channel(db, head)
                 else:
                     outcome = self.platform_releases.publish_in_transaction(
                         db,
@@ -1414,11 +1420,13 @@ class RunService:
                         {},
                         head.sequence if head else 0,
                     )
+                    manifest = outcome["manifest"]
+                if manifest != saved_manifest:
                     run.spec = {
                         **run.spec,
                         "android_publish": {
                             **(run.spec.get("android_publish") or {}),
-                            "manifest": outcome["manifest"],
+                            "manifest": manifest,
                             "state": "PUBLISHED",
                         },
                     }
@@ -1434,7 +1442,7 @@ class RunService:
                     "state": "PUBLISHED",
                     "version": release.version,
                     "artifact_id": artifact.id,
-                    "manifest": outcome["manifest"],
+                    "manifest": manifest,
                 }
             else:
                 raise DomainError("PRECONDITION_FAILED", 409, "Android 发行状态无效")

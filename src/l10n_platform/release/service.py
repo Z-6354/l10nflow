@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,7 +15,8 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import Artifact, ChannelHead, ChannelManifest, Release
 
-GENERIC_FEEDS = {"windows": ("latest.yml",), "linux": ("linux.json", "latest-linux.yml")}
+ELECTRON_FEED_SUFFIXES = {"windows": ".yml", "linux": "-linux.yml"}
+CHANNEL_NAME = re.compile(r"[a-z0-9_-]{1,32}")
 MAX_FEED_BYTES = 64 * 1024
 
 CONTENT_TYPES = {
@@ -90,9 +92,12 @@ class ReleaseService:
 
     def private_key(self):
         try:
-            return serialization.load_pem_private_key(
+            key = serialization.load_pem_private_key(
                 self.settings.signing_key_file.read_bytes(), password=None
             )
+            if not isinstance(key, Ed25519PrivateKey):
+                raise ValueError("Expected an Ed25519 signing key")
+            return key
         except (OSError, ValueError, TypeError):
             raise DomainError("SIGNING_UNAVAILABLE", 503, "发行签名密钥不可用") from None
 
@@ -105,19 +110,28 @@ class ReleaseService:
             )
         )
 
-    def sign(self, signed):
-        signature = self.private_key().sign(canonical(signed))
+    def sign(self, signed, *, key=None):
+        signature = (key if key is not None else self.private_key()).sign(canonical(signed))
         return {"key_id": self.settings.signing_key_id, "alg": "Ed25519", "sig": b64url(signature)}
 
     @staticmethod
     def verify(envelope, public_key_pem, now=None):
+        signed = ReleaseService._verify_signature(
+            envelope, serialization.load_pem_public_key(public_key_pem)
+        )
+        now = now or int(time.time())
+        if signed.get("expires_at", 0) <= now:
+            raise DomainError("SIGNATURE_INVALID", 409, "渠道清单已过期")
+        return signed
+
+    @staticmethod
+    def _verify_signature(envelope, key):
         if envelope.get("schema_version") != 1:
             raise DomainError("SIGNATURE_INVALID", 409, "未知渠道清单版本")
         signed = envelope.get("signed")
         signatures = envelope.get("signatures")
         if not isinstance(signed, dict) or not isinstance(signatures, list) or not signatures:
             raise DomainError("SIGNATURE_INVALID", 409, "渠道清单签名结构无效")
-        key = serialization.load_pem_public_key(public_key_pem)
         for signature in signatures:
             if signature.get("alg") != "Ed25519":
                 continue
@@ -128,9 +142,6 @@ class ReleaseService:
                 continue
         else:
             raise DomainError("SIGNATURE_INVALID", 409, "渠道清单签名无效")
-        now = now or int(time.time())
-        if signed.get("expires_at", 0) <= now:
-            raise DomainError("SIGNATURE_INVALID", 409, "渠道清单已过期")
         return signed
 
     @staticmethod
@@ -266,6 +277,24 @@ class ReleaseService:
             "compatibility": compatibility,
         }
         envelope = {"schema_version": 1, "signed": signed, "signatures": [self.sign(signed)]}
+        self._advance_channel(db, head, envelope)
+        retention.enforce(
+            db,
+            project_id,
+            retention.effective_count(db, project_id, self.settings.release_retention_count),
+            protect={release.id},
+        )
+        return envelope
+
+    def _advance_channel(self, db, head, envelope):
+        signed = envelope["signed"]
+        project_id, platform, arch, channel = (
+            signed["project_id"],
+            signed["platform"],
+            signed["arch"],
+            signed["channel"],
+        )
+        now = signed["issued_at"]
         manifest_digest = digest(envelope)
         if head is not None:
             # Preserve an upgraded head's history until its release is archived.
@@ -316,13 +345,6 @@ class ReleaseService:
             head.row_version += 1
             head.updated_at = now
         db.flush()
-        retention.enforce(
-            db,
-            project_id,
-            retention.effective_count(db, project_id, self.settings.release_retention_count),
-            protect={release.id},
-        )
-        return envelope
 
     def get_channel(self, db, project_id, platform, arch, channel):
         head = db.get(ChannelHead, (project_id, platform, arch, channel))
@@ -344,14 +366,45 @@ class ReleaseService:
             raise DomainError("NOT_FOUND", 404, "更新制品不存在")
         return artifact
 
-    def generic_update(self, db, project_id, platform, filename):
-        """Resolve an asset from the current desktop channel, including legacy feed names."""
-        platform = {"win": "windows"}.get(platform, platform)
-        feed_names = GENERIC_FEEDS.get(platform)
-        if feed_names is None:
-            raise DomainError("NOT_FOUND", 404, "更新目录不存在")
-        manifest = self.get_channel(db, project_id, platform, "x64", "stable") or {}
-        signed = manifest.get("signed") or {}
+    @staticmethod
+    def channel_expired(manifest):
+        return manifest["signed"]["expires_at"] <= int(time.time())
+
+    def refresh_android_channel(self, db, head):
+        """Reissue the active Android head under an existing write transaction."""
+        if head is None:
+            return None
+        manifest = head.manifest_json
+        if not self.channel_expired(manifest):
+            return manifest
+        key = self.private_key()
+        signed = self._verify_signature(manifest, key.public_key())
+        if (signed["project_id"], signed["platform"], signed["arch"], signed["channel"]) != (
+            head.project_id,
+            "android",
+            head.arch,
+            head.channel,
+        ) or signed["sequence"] != head.sequence:
+            raise DomainError("SIGNATURE_INVALID", 409, "渠道清单与当前渠道不一致")
+        release, _ = self._channel_installer(db, head.project_id, "android", signed)
+        for entry in signed["artifacts"]:
+            self._generic_artifact(db, entry, release)
+        now = int(time.time())
+        signed = {
+            **signed,
+            "sequence": head.sequence + 1,
+            "issued_at": now,
+            "expires_at": now + self.settings.channel_ttl_seconds,
+        }
+        envelope = {
+            "schema_version": 1,
+            "signed": signed,
+            "signatures": [self.sign(signed, key=key)],
+        }
+        self._advance_channel(db, head, envelope)
+        return envelope
+
+    def _channel_installer(self, db, project_id, platform, signed):
         entries = signed.get("artifacts") or []
         installers = [entry for entry in entries if entry.get("kind") == "installer"]
         if len(installers) != 1:
@@ -373,20 +426,66 @@ class ReleaseService:
         locked = (release.release_lock or {}).get("artifact_ids") or []
         if locked and installer.id not in locked:
             raise DomainError("NOT_FOUND", 404, "更新安装包不存在")
-        if filename == self.artifact_filename(installer, download_suffix(platform, "installer")):
-            return installer
-        if filename in feed_names:
-            # Before feeds were named, each platform emitted only its primary feed.
-            feeds = [
-                entry
-                for entry in entries
-                if entry.get("kind") == "update_feed"
-                and entry.get("name", feed_names[0]) == filename
-            ]
-            if len(feeds) == 1:
-                feed = self._generic_artifact(db, feeds[0], release)
-                if feed.size <= MAX_FEED_BYTES:
-                    return feed
+        return release, installer
+
+    def generic_update(self, db, project_id, platform, filename):
+        """Resolve a feed or current installer from the desktop update directory."""
+        platform = {"win": "windows"}.get(platform, platform)
+        suffix = ELECTRON_FEED_SUFFIXES.get(platform)
+        if suffix is None:
+            raise DomainError("NOT_FOUND", 404, "更新目录不存在")
+        if filename.endswith(suffix) or (platform == "linux" and filename == "linux.json"):
+            return self._generic_feed(db, project_id, platform, filename, suffix)
+
+        installer_suffix = download_suffix(platform, "installer")
+        match = re.fullmatch(r"installer-([0-9a-f]{12})" + re.escape(installer_suffix), filename)
+        if match:
+            heads = db.scalars(
+                select(ChannelHead)
+                .where(
+                    ChannelHead.project_id == project_id,
+                    ChannelHead.platform == platform,
+                    ChannelHead.arch == "x64",
+                )
+                .order_by((ChannelHead.channel == "stable").desc(), ChannelHead.channel)
+            )
+            for head in heads:
+                signed = head.manifest_json.get("signed") or {}
+                if any(
+                    entry.get("kind") == "installer"
+                    and (entry.get("sha256") or "").startswith(match[1])
+                    for entry in signed.get("artifacts") or []
+                ):
+                    _, installer = self._channel_installer(db, project_id, platform, signed)
+                    return installer
+        raise DomainError("NOT_FOUND", 404, "更新文件不存在")
+
+    def _generic_feed(self, db, project_id, platform, filename, suffix):
+        linux_json = filename == "linux.json"
+        channel = "stable" if linux_json else filename.removesuffix(suffix)
+        if not CHANNEL_NAME.fullmatch(channel):
+            raise DomainError("NOT_FOUND", 404, "更新文件不存在")
+        manifest = self.get_channel(db, project_id, platform, "x64", channel)
+        if manifest is None and channel == "latest":
+            # Electron defaults to latest. Existing projects publish stable by default.
+            manifest = self.get_channel(db, project_id, platform, "x64", "stable")
+        if manifest is None:
+            raise DomainError("NOT_FOUND", 404, "更新渠道不存在")
+        signed = manifest.get("signed") or {}
+        release, _ = self._channel_installer(db, project_id, platform, signed)
+        # The publisher stores Electron YAML as latest*.yml within each channel.
+        # Unnamed legacy feeds used the platform's original primary file.
+        feed_name = "linux.json" if linux_json else "latest" + suffix
+        legacy_name = "linux.json" if platform == "linux" else "latest.yml"
+        feeds = [
+            entry
+            for entry in signed.get("artifacts") or []
+            if entry.get("kind") == "update_feed" and entry.get("name", legacy_name) == feed_name
+        ]
+        if len(feeds) == 1:
+            feed = self._generic_artifact(db, feeds[0], release)
+            if feed.size <= MAX_FEED_BYTES:
+                return feed
         raise DomainError("NOT_FOUND", 404, "更新文件不存在")
 
 
