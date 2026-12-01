@@ -26,6 +26,7 @@ from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.application import source_workspace
 from l10n_platform.application.candidate_commit import (
     CATALOGS,
+    WINDOWS_PACKAGER,
     WINDOWS_PACKAGER_POLICY_V2,
     write_candidate,
 )
@@ -36,6 +37,7 @@ from l10n_platform.application.onboarding import pending_initial_release
 from l10n_platform.application.preview_build import PreviewBuild
 from l10n_platform.application.scheduled_windows import ScheduledWindows
 from l10n_platform.application.translation_service import TranslationService
+from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
@@ -490,10 +492,12 @@ class RunService:
 
     def _source_paths(self, spec):
         paths = spec.get("generic_paths") or self.settings.extractor_source_path_list()
-        if "generic_paths" in spec or not spec.get("shared_localization"):
+        if "generic_paths" in spec:
             return paths
-        if not paths:
-            return paths  # Full mirror by default; incremental mode still requires configuration.
+        if "upstream_release_id" in spec and not paths:
+            paths = ()
+        elif not spec.get("shared_localization"):
+            return paths
         apps = {app for platform in spec["platforms"] for app in T3_CATALOG_APPS[platform]}
         prefixes = tuple(f"apps/{app}/" for app in apps)
         shared_paths = (
@@ -515,13 +519,14 @@ class RunService:
             source_digest = spec.get("source_digest") or digest({"head": head})
         paths = self._source_paths(spec)
 
-        def materialize(mirror):
+        def materialize(mirror, *, scoped=False):
             return source_workspace.materialize(
                 mirror,
                 head,
                 self.settings.workspace_root / project.id / "sources",
                 timeout=self.settings.git_timeout_seconds,
                 paths=paths,
+                scoped=scoped,
             )
 
         if "upstream_release_id" in spec:
@@ -546,10 +551,15 @@ class RunService:
                 root = None
 
             if root is None:
+                options = (
+                    {"paths": paths}
+                    if isinstance(self.release_source, UpstreamReleaseSource)
+                    else {}
+                )
                 with self.release_source.open(
-                    project.id, spec["upstream_release_id"], head, guard
+                    project.id, spec["upstream_release_id"], head, guard, **options
                 ) as mirror:
-                    root = materialize(mirror)
+                    root = materialize(mirror, scoped=bool(options))
         else:
             root = materialize(
                 source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
@@ -707,6 +717,51 @@ class RunService:
 
         head = spec["source_head"]
         rendered = {} if "PUBLISH_CATALOG" in spec["steps"] else None
+        if (
+            spec.get("build_execution") == "cloud"
+            and rendered is None
+            and isinstance(self.release_source, UpstreamReleaseSource)
+            and isinstance(self.candidate_delivery, GithubCandidateDelivery)
+            and any(
+                isinstance(
+                    self.scheduled_windows
+                    if platform == "windows"
+                    else self.hosted_builds.get(platform),
+                    ScheduledWindows,
+                )
+                for platform in spec["platforms"]
+            )
+        ):
+            generic = "generic_paths" in spec
+            targets = (
+                {path: generic_catalog.target_path(path) for path in frozen}
+                if generic
+                else CATALOGS
+            )
+            paths = [*frozen, *(targets[path] for path in frozen if targets.get(path))]
+            windows_policy = WINDOWS_PACKAGER_POLICY_V2 if "windows" in spec["platforms"] else None
+            if windows_policy:
+                paths.append(WINDOWS_PACKAGER)
+            patch_files = {}
+            with self.release_source.open(
+                project_id, spec["upstream_release_id"], head, guard, paths=paths
+            ) as repo:
+                candidate = write_candidate(
+                    repo,
+                    head,
+                    frozen,
+                    timestamp,
+                    guard=guard,
+                    generic=generic,
+                    rendered=patch_files,
+                    strip_workflows=True,
+                    orphan=True,
+                    windows_packager_policy=windows_policy,
+                )
+            return self.candidate_delivery.freeze_patch(
+                project_id, head, candidate, timestamp, patch_files, guard
+            )
+
         # Incremental roots contain catalogs only. A build candidate needs the full tree.
         shared_build = spec.get("shared_localization") and rendered is None
         extracted_platforms = (
@@ -984,7 +1039,7 @@ class RunService:
         commit, frozen_digest = self._build_inputs(run_id)
         with self.sessions() as db:
             shared = self._fence(db, run_id, token).spec.get("shared_run_id")
-        if shared and isinstance(service, ScheduledWindows):
+        if shared and "patch_lock" not in commit and isinstance(service, ScheduledWindows):
             self._stage_shared_actions(service, run_id, token, platform, commit)
         result = service.tick(
             run_id,
@@ -1442,6 +1497,9 @@ class RunService:
                 result = dict(result)
                 destination = result.pop("_delivery_destination", None)
                 self.candidate_delivery.authorize_receipt(db, run.project_id, destination)
+                patch = result.pop("_translation_patch", None)
+                if patch is not None:
+                    run.spec = {**run.spec, "translation_patch": patch}
                 rendered = result.pop("_rendered_catalogs", None)
                 if rendered is not None:
                     run.spec = {**run.spec, "rendered_catalogs": rendered}

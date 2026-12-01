@@ -19,7 +19,7 @@ from l10n_platform.application.windows_repository import (
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
-from l10n_platform.storage.models import Artifact, BuildJob, Project
+from l10n_platform.storage.models import Artifact, BuildJob, Project, Run
 from l10n_platform.storage.transactions import write_transaction
 
 
@@ -170,27 +170,44 @@ class ScheduledWindows:
         )
         if getattr(self.settings, "windows_public_acceptance_repo_id", None) is not None:
             service.public_scope = (project_id, run_id)
-        source_ids = set() if shared else {commit["github_repo_id"]}
+        source_ids = set() if (shared or destination[0].startswith("cloud:")) else {commit["github_repo_id"]}
         if "submitted" not in checkpoint:
             frozen = spec.get("frozen_catalogs")
-            if not frozen or digest(frozen) != frozen_digest:
+            if "patch_lock" not in commit and (not frozen or digest(frozen) != frozen_digest):
                 raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建译文摘要不一致")
             head, version = spec["source_head"], checkpoint["version"]
-            with self.release_source.open(
-                project_id, spec["upstream_release_id"], head, guard
-            ) as repo:
-                submitted = service.submit(
-                    repo,
-                    head,
-                    frozen,
-                    timestamp,
+            if "patch_lock" in commit:
+                patch = spec.get("translation_patch")
+                if parent_id := spec.get("shared_run_id"):
+                    with self.sessions() as db:
+                        parent = db.get(Run, parent_id)
+                        if parent is None or parent.project_id != project_id:
+                            raise DomainError("SOURCE_CONFLICT", 409, "共享候选工作不存在")
+                        patch = parent.spec.get("translation_patch")
+                submitted = service.stage_patch(
+                    commit,
+                    patch,
                     version=version,
                     run_id=run_id,
                     source_ids=source_ids,
                     guard=guard,
-                    explicit_dispatch=True,
-                    candidate_policy=checkpoint.get("candidate_policy"),
                 )
+            else:
+                with self.release_source.open(
+                    project_id, spec["upstream_release_id"], head, guard
+                ) as repo:
+                    submitted = service.submit(
+                        repo,
+                        head,
+                        frozen,
+                        timestamp,
+                        version=version,
+                        run_id=run_id,
+                        source_ids=source_ids,
+                        guard=guard,
+                        explicit_dispatch=True,
+                        candidate_policy=checkpoint.get("candidate_policy"),
+                    )
             with write_transaction(self.sessions) as db:
                 current = authorize_run(db)
                 self.delivery.authorize_receipt(db, project_id, destination)

@@ -6,6 +6,7 @@ import subprocess
 import time
 from contextlib import suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from l10n_platform.domain.config import digest
@@ -130,7 +131,9 @@ class GitHttpsSource:
                     raise
         raise last or DomainError("NETWORK_UNAVAILABLE", 503, "无可用 Git 出口", retryable=True)
 
-    def fetch_release(self, directory, upstream_url, tag, expected_sha, *, branch=False):
+    def fetch_release(
+        self, directory, upstream_url, tag, expected_sha, *, branch=False, paths=None
+    ):
         """Fetch one tag into a fresh directory and reject a moved or non-commit tag."""
         if not REPOSITORY.fullmatch(upstream_url) or not SHA.fullmatch(expected_sha):
             raise DomainError("SOURCE_INVALID", 409, "发行来源锁无效")
@@ -143,14 +146,62 @@ class GitHttpsSource:
                 raise DomainError("SOURCE_INVALID", 409, "Git 发行标签无效") from None
             raise
         self.run(["init", "--bare"], cwd=directory)
+        remote = upstream_url
+        filters = []
+        if paths is not None:
+            self.run(["remote", "add", "upstream", upstream_url], cwd=directory)
+            self.run(["config", "remote.upstream.promisor", "true"], cwd=directory)
+            filters = ["--filter=blob:none"]
+            remote = "upstream"
         self.run(
-            ["fetch", "--no-tags", "--", upstream_url, expected_sha if branch else ref],
+            [
+                "-c",
+                "protocol.version=2",
+                "fetch",
+                "--depth=1",
+                "--no-tags",
+                "--no-recurse-submodules",
+                *filters,
+                "--",
+                remote,
+                expected_sha if branch else ref,
+            ],
             cwd=directory,
         )
         actual = self.run(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd=directory).strip()
         if actual != expected_sha:
             raise DomainError("SOURCE_CONFLICT", 409, "拉取的发行标签与锁定提交不一致")
-        return self.inspect_snapshot(directory, {"refs": {ref: expected_sha}, "head": ref})
+        snapshot = self.inspect_snapshot(directory, {"refs": {ref: expected_sha}, "head": ref})
+        if paths:
+            listing = self.run(["ls-tree", "-rz", expected_sha], cwd=directory)
+            blobs = []
+            for row in listing.split("\0"):
+                meta, _, path = row.partition("\t")
+                fields = meta.split()
+                if len(fields) != 3 or fields[1] != "blob":
+                    continue
+                if any(
+                    path == scope or path.startswith(scope.rstrip("/") + "/") for scope in paths
+                ):
+                    blobs.append(fields[2])
+            # Explicitly hydrate only the selected blobs. Subsequent archive and index
+            # operations do not need network credentials or lazy fetches.
+            for start in range(0, len(blobs), 200):
+                self.run(
+                    [
+                        "-c",
+                        "protocol.version=2",
+                        "fetch",
+                        "--filter=blob:none",
+                        "--no-tags",
+                        "--no-recurse-submodules",
+                        "--no-write-fetch-head",
+                        "upstream",
+                        *blobs[start : start + 200],
+                    ],
+                    cwd=directory,
+                )
+        return snapshot
 
     @staticmethod
     def parse_refs(text):
@@ -300,6 +351,37 @@ class GitHttpsSource:
         raise last_error or DomainError(
             "NETWORK_UNAVAILABLE", 503, "批准的来源均未能恢复锁定对象", retryable=True
         )
+
+    def push_patch(self, target, token, run_id, patch, timestamp):
+        """Publish one patch blob in an isolated object database with no upstream objects."""
+        with TemporaryDirectory(prefix="l10nflow-patch-", dir=self.root) as temporary:
+            repo = Path(temporary)
+            self.run(["init", "--bare"], cwd=repo)
+            payload = repo / "translations.json.gz"
+            payload.write_bytes(patch)
+            blob = self.run(["hash-object", "-w", "--no-filters", str(payload)], cwd=repo).strip()
+            self.run(
+                ["update-index", "--add", "--cacheinfo", f"100644,{blob},{payload.name}"],
+                cwd=repo,
+            )
+            tree = self.run(["write-tree"], cwd=repo).strip()
+            self.guard()
+            sha = self.runner(
+                ["git", "commit-tree", tree, "-m", "Deliver locked L10nFlow translations"],
+                cwd=repo,
+                env={
+                    **self.environment(None),
+                    "GIT_AUTHOR_NAME": "L10nFlow",
+                    "GIT_AUTHOR_EMAIL": "l10nflow@example.invalid",
+                    "GIT_COMMITTER_NAME": "L10nFlow",
+                    "GIT_COMMITTER_EMAIL": "l10nflow@example.invalid",
+                    "GIT_AUTHOR_DATE": f"@{timestamp} +0000",
+                    "GIT_COMMITTER_DATE": f"@{timestamp} +0000",
+                },
+                timeout=self.timeout,
+                guard=self.guard,
+            ).strip()
+            return sha, self.push_candidate(repo, target, token, run_id, sha)
 
     def push_candidate(self, directory, target, token, run_id, sha):
         if (

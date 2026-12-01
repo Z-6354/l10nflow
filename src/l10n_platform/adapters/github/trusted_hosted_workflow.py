@@ -1,6 +1,7 @@
 """Reviewed Web and Linux workflow variants, each in a dedicated repository."""
 # ruff: noqa: E501
 
+from l10n_platform.adapters.github.trusted_snapshot import SNAPSHOT_BUILD, SNAPSHOT_JOB
 from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW
 
 CHECKOUT = """      - name: Check out the locked candidate
@@ -142,9 +143,11 @@ def _workflow(platform, build, filename, *, timeout_minutes=45):
     header = DISPATCH_WORKFLOW.split("jobs:\n", 1)[0].replace("Windows installer", platform)
     return (
         header
-        + f"""jobs:
-  build:
-    runs-on: ubuntu-24.04
+        + "jobs:\n"
+        + SNAPSHOT_JOB
+        + "  build:\n"
+        + SNAPSHOT_BUILD
+        + f"""    runs-on: ubuntu-24.04
     timeout-minutes: {timeout_minutes}
     defaults:
       run:
