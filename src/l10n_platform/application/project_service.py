@@ -23,6 +23,8 @@ from l10n_platform.storage.models import (
 )
 from l10n_platform.storage.transactions import write_transaction
 
+SHARED_BUILD_PHASE = "BUILD_WORKFLOWS_VERIFYING"
+
 T3_REFERENCE_GITLINKS = frozenset(
     {
         ".repos/alchemy-effect/submodules/distilled",
@@ -48,7 +50,14 @@ class ProjectService:
         self.github.require_configured()
         snapshot = self.github.network_snapshot(db, project_id)
         operation = db.scalar(select(Operation).where(Operation.project_id == project_id))
-        if operation.state == "SUCCEEDED":
+        rebind_shared = (
+            operation.state == "SUCCEEDED"
+            and operation.phase == "HISTORY_VERIFIED"
+            and project.page_visibility == "public"
+            and project.build_repository is None
+            and getattr(self.settings, "shared_build_repository", None)
+        )
+        if operation.state == "SUCCEEDED" and not rebind_shared:
             return operation
         job = db.get(RepositoryJob, operation.id)
         if job and job.lease_expires_at > int(time.time()):
@@ -84,7 +93,10 @@ class ProjectService:
                     created_at=int(time.time()),
                 )
             )
-        operation.state, operation.phase, operation.code = "PENDING", "QUEUED", ""
+        # Persist the shared path across retries without discarding the legacy import state.
+        shared_queued = rebind_shared or operation.phase == SHARED_BUILD_PHASE
+        phase = SHARED_BUILD_PHASE if shared_queued else "QUEUED"
+        operation.state, operation.phase, operation.code = "PENDING", phase, ""
         audit(
             db,
             actor.id,
@@ -178,7 +190,8 @@ class ProjectService:
             installation_id, snapshot = connection.installation_id, job.network_snapshot
             expected_source = job.source_snapshot or None
             shared_onboarding = (project.onboarding or {}).get("shared_build") is True
-            use_shared = shared_onboarding or (
+            operation = db.get(Operation, operation_id)
+            use_shared = shared_onboarding or operation.phase == SHARED_BUILD_PHASE or (
                 project.page_visibility == "public"
                 and getattr(self.settings, "shared_build_repository", None)
                 and not expected_source
@@ -350,7 +363,7 @@ class ProjectService:
             )
 
     def register_shared_build(self, operation_id, token, snapshot):
-        self.stage(operation_id, token, "BUILD_WORKFLOWS_VERIFYING")
+        self.stage(operation_id, token, SHARED_BUILD_PHASE)
         with self.sessions() as db:
             job = self.fence(db, operation_id, token)
             project = db.get(Project, job.project_id)

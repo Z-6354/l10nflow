@@ -134,9 +134,9 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 
 `L10NFLOW_RELEASE_RETENTION_COUNT` 默认是 `3`，对每个项目的每个平台分别生效。也可在全局或项目 `schedule` 配置修订中设置 `release_retention_count`。项目配置优先，其次是全局 `schedule`，然后是环境变量。`0` 表示不限保留数。Web 健康检查通过后会按相同上限清理解压目录。
 
-超限发行会转为 `ARCHIVED`，相应制品及历史渠道清单随之回收。尚未过期的历史清单可能指向已退役的下载，客户端应重新获取当前清单。当前渠道、当前或进行中的部署、在途构建及有效下载租约仍受保护。Runner 定期执行归档和本地 Blob 清理，也可以运行 `l10nflow artifacts --prune --apply`。R2 对象保留由对象存储策略管理。
+超限且不受保护的发行会转为 `ARCHIVED`，相应制品及历史渠道清单随之回收。客户端可以在签名清单到期前继续下载清单引用的制品。当前渠道、未过期的历史签名清单及其引用的制品、当前或进行中的部署、在途构建和有效下载租约均受保护。Runner 定期执行归档和本地 Blob 清理，也可以运行 `l10nflow artifacts --prune --apply`。R2 对象保留由对象存储策略管理。
 
-配置并验证共享公开构建仓后，Runner 会等待同一次共享本地化运行的 Windows、Linux、Web 和 Android 产物全部正式发布，再创建 GitHub Release。Release Tag 位于 `<slug>/v-l10nflow-…`，指向四件产物对应的孤儿快照提交。四件附件的校验均通过后才会公开该 Release，并删除同项目更早的托管 Release 和 Tag。
+配置并验证共享公开构建仓后，Runner 会等待同一次共享本地化运行中项目所选平台的制品全部正式发布，再创建 GitHub Release。Release Tag 位于 `<slug>/v-l10nflow-…`，指向这些制品对应的孤儿快照提交。Runner 在公开前核验草稿的 Tag 和所有附件，并在公开后再次回读核验，随后删除同项目更早的托管 Release 和 Tag。
 
 ## 9. Windows 自动发行
 

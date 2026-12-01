@@ -1142,7 +1142,14 @@ class RunService:
 
         def check_target(db):
             current = authorize(db)
-            if current.spec.get(key) != checkpoint or checkpoint["target"] != asdict(selected):
+            # Older checkpoints did not serialize the newer optional target fields.
+            locked_target = {
+                "public": False,
+                "branch": None,
+                "multi_platform": False,
+                **checkpoint["target"],
+            }
+            if current.spec.get(key) != checkpoint or locked_target != asdict(selected):
                 raise DomainError("SOURCE_CONFLICT", 409, "本轮构建任务锁已变化")
             if service.override is None:
                 project = db.get(Project, project_id)

@@ -33,6 +33,7 @@ from l10n_platform.storage.models import (
     Project,
     ProjectSchedule,
     RepositoryBinding,
+    RepositoryJob,
     ResourcePool,
     Run,
     RunStep,
@@ -195,6 +196,65 @@ def test_public_onboarding_shares_verified_repository_without_importing_history(
         provisioner.resolve(pid, destination, fence=lambda db: None)
 
 
+def test_established_public_project_rebinds_to_shared_repository(app, m1, monkeypatch):
+    state = app.state
+    controller = state.project_service
+    pid = m1["project"]["project_id"]
+
+    def enqueue():
+        with state.sessions.begin() as db:
+            operation = controller.enqueue(db, db.scalar(select(Admin)), pid, m1["connection_id"])
+            return operation.id, operation.state, operation.phase
+
+    identity, _, _ = enqueue()
+    assert controller.step(identity)
+    with state.sessions.begin() as db:
+        assert db.get(RepositoryJob, identity).source_snapshot
+        assert db.scalar(select(OutboxRecord)).state == "CONFIRMED"
+        project = db.get(Project, pid)
+        project.page_visibility = "public"
+        legacy = {"linux": {"repository_id": 501, "installation_verified": True}}
+        project.legacy_build_repositories = legacy
+    assert enqueue() == (identity, "SUCCEEDED", "HISTORY_VERIFIED")
+
+    state.settings.shared_build_repository = "shared-owner/builds"
+    state.settings.shared_build_repository_id = 203
+    state.settings.shared_build_installation_id = 42
+    client = Mock()
+    client.json.side_effect = lambda method, path, token, **kw: {
+        "private": False,
+        "full_name": path.removeprefix("/repos/"),
+    }
+    monkeypatch.setattr(state.github, "client", lambda snapshot: client)
+    controller.source_factory = Mock(side_effect=AssertionError("must not reimport Git history"))
+    verify = Mock(
+        side_effect=[DomainError("NETWORK_UNAVAILABLE", 503, "retry", retryable=True), None]
+    )
+    monkeypatch.setattr("l10n_platform.application.project_service.verify_shared_workflows", verify)
+
+    queued, state_name, _ = enqueue()
+    assert (queued, state_name) == (identity, "PENDING")
+    assert controller.step(identity)
+    with state.sessions() as db:
+        assert db.get(Operation, identity).state == "WAITING_NETWORK"
+        assert db.get(Project, pid).build_repository is None
+    assert enqueue()[1] == "PENDING"
+    assert controller.step(identity)
+    assert enqueue() == (identity, "SUCCEEDED", "BUILD_BRANCH_BOUND")
+    assert not controller.step(identity)
+    with state.sessions() as db:
+        project = db.get(Project, pid)
+        target = verify.call_args.args[2]
+        assert target.branch == f"projects/{project.slug}"
+        assert project.build_repository == {**asdict(target), "installation_verified": True}
+        assert project.legacy_build_repositories == legacy
+        assert db.get(RepositoryJob, identity).source_snapshot
+        assert db.scalar(select(RepositoryBinding)).github_repo_id == 999
+        assert db.scalar(select(OutboxRecord)).state == "CONFIRMED"
+    controller.source_factory.assert_not_called()
+    assert verify.call_count == 2
+
+
 @pytest.mark.parametrize("catalog_only", [False, True])
 def test_shared_onboarding_dispatches_first_release(app, m1, m2, monkeypatch, catalog_only):
     state = app.state
@@ -317,7 +377,8 @@ def test_shared_onboarding_dispatches_first_release(app, m1, m2, monkeypatch, ca
     assert push_patch.call_args.args[0] == "https://github.com/shared-owner/builds.git"
 
 
-def test_freeze_patch_accepts_existing_private_build_repository(app):
+@pytest.mark.parametrize("metadata", [{}, {"operation_id": "creation-intent"}])
+def test_freeze_patch_accepts_existing_private_build_repository(app, metadata):
     state = app.state
     delivery = GithubCandidateDelivery(state.sessions, state.github, state.settings)
     target = WindowsBuildRepository("example", "private-build", 500, 41, multi_platform=True)
@@ -332,7 +393,7 @@ def test_freeze_patch_accepts_existing_private_build_repository(app):
             platforms=["linux"],
             enabled=True,
             created_at=1,
-            build_repository={**asdict(target), "installation_verified": True},
+            build_repository={**asdict(target), "installation_verified": True, **metadata},
         )
         db.add(project)
         db.flush()
@@ -393,7 +454,13 @@ def test_resume_shared_candidate_uses_legacy_binding_despite_new_shared_target(a
                 "shared_run_id": "parent",
                 "candidate_destination": destination,
                 "linux_build": {
-                    "target": asdict(legacy),
+                    "target": {
+                        "owner": legacy.owner,
+                        "name": legacy.name,
+                        "repository_id": legacy.repository_id,
+                        "installation_id": legacy.installation_id,
+                        "public": False,
+                    },
                     "version": release.version,
                     "expires_at": now + 300,
                 },

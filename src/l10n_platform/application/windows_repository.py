@@ -92,7 +92,10 @@ class WindowsRepositoryProvisioner:
             _, project = authorize(db)
             existing = project.build_repository
             if binding_id == f"cloud:{project_id}":
-                if existing and not existing.get("branch") and existing.get("public") is not True:
+                standalone_private = (
+                    existing and not existing.get("branch") and existing.get("public") is not True
+                )
+                if standalone_private:
                     target = WindowsBuildRepository(
                         owner,
                         destination[2],
@@ -103,7 +106,11 @@ class WindowsRepositoryProvisioner:
                 else:
                     target = shared_build_target(self.github.settings, project.slug)
                     authorize_shared_target(project, self.github.settings, target)
-                if existing != {**asdict(target), "installation_verified": True} or (
+                expected = {**asdict(target), "installation_verified": True}
+                if standalone_private:
+                    # Creation intent metadata is not part of the verified build target.
+                    existing = {key: existing[key] for key in expected if key in existing}
+                if existing != expected or (
                     owner,
                     destination[2],
                     source_repo_id,
