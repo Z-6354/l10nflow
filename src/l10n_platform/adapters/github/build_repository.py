@@ -1,10 +1,11 @@
-"""Read-only checks before trusting a dedicated Windows build repository."""
+"""Validate build repositories and register reviewed dispatch workflows."""
 
 import base64
 import hashlib
 from urllib.parse import quote, urlencode
 
 from l10n_platform.adapters.github.repository import repository_name
+from l10n_platform.adapters.github.trusted_hosted_workflow import WORKFLOWS
 from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW, WORKFLOW_PATH
 from l10n_platform.adapters.sources.git_https import SHA
 from l10n_platform.domain.errors import DomainError
@@ -41,6 +42,30 @@ PREVIOUS_DISPATCH_BLOBS = {
 }
 
 
+WORKFLOW_PATHS = {
+    platform: WORKFLOW_PATH
+    if platform == "windows"
+    else f".github/workflows/l10nflow-{platform}.yml"
+    for platform in WORKFLOWS
+}
+TRUSTED_WORKFLOWS = {WORKFLOW_PATHS[platform]: workflow for platform, workflow in WORKFLOWS.items()}
+LEGACY_PLATFORM_BLOBS = {
+    "windows": "e22fef619aaba1988002d0f1db076679b01ad17e",
+    "web": "d1667c2c947180e3ff6fea12a98b0a96fc552ce8",
+    "linux": "c9ad38013481654048d82d806bc1813d0fc17641",
+    "android": "56589bed651b65ae43022635d778686094204c8a",
+}
+PREVIOUS_WORKFLOWS = {
+    **{WORKFLOW_PATHS[platform]: {blob} for platform, blob in LEGACY_PLATFORM_BLOBS.items()},
+    WORKFLOW_PATH: {*PREVIOUS_DISPATCH_BLOBS, LEGACY_PLATFORM_BLOBS["windows"]},
+}
+
+
+def _blob_sha(workflow):
+    content = workflow.encode()
+    return hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+
+
 def check_build_repository(
     client,
     repository,
@@ -52,7 +77,9 @@ def check_build_repository(
     allow_public=False,
     require_public=False,
     workflow=DISPATCH_WORKFLOW,
-    previous_blobs=PREVIOUS_DISPATCH_BLOBS,
+    previous_blobs=None,
+    workflow_path=WORKFLOW_PATH,
+    trusted_workflows=None,
 ):
     """Reject the localization mirror and default-branch or registered foreign workflows.
 
@@ -86,7 +113,11 @@ def check_build_repository(
     ):
         raise DomainError("CONFIG_BLOCKED", 409, "Windows 构建仓库身份或可见性未通过核验")
     branch = info.get("default_branch")
-    if not isinstance(branch, str) or not branch or branch.startswith("l10nflow/candidate/"):
+    if (
+        not isinstance(branch, str)
+        or not branch
+        or branch.startswith(("l10nflow/candidate/", "projects/", "l10nflow-workflow-"))
+    ):
         raise DomainError("CONFIG_BLOCKED", 409, "构建仓库必须有独立的默认分支")
     ref = quote(f"refs/heads/{branch}", safe="")
     head = client.json("GET", f"{base}/commits/{ref}", token)
@@ -95,45 +126,64 @@ def check_build_repository(
         raise DomainError("CONFIG_BLOCKED", 409, "无法锁定构建仓库默认分支")
     query = urlencode({"ref": sha})
     paths = client.json("GET", f"{base}/contents/.github/workflows?{query}", token, missing_ok=True)
-    registered = upgrade_allowed = False
+    curated = {**(trusted_workflows or {}), workflow_path: workflow}
+    expected = {path: _blob_sha(template) for path, template in curated.items()}
+    history = PREVIOUS_WORKFLOWS
+    if previous_blobs is not None:
+        history = {**history, workflow_path: previous_blobs}
+    pinned_paths = {}
     if paths is not None and paths != []:
-        content = workflow.encode()
-        blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
-        if (
-            not allow_dispatch
-            or not isinstance(paths, list)
-            or len(paths) != 1
-            or not isinstance(paths[0], dict)
-            or paths[0].get("path") != WORKFLOW_PATH
-            or paths[0].get("type") != "file"
-            or paths[0].get("sha") not in {blob, *previous_blobs}
-        ):
+        if not allow_dispatch or not isinstance(paths, list):
             raise DomainError("CONFIG_BLOCKED", 409, "构建仓默认分支含未批准的工作流")
-        registered = paths[0]["sha"] == blob
-        upgrade_allowed = not registered
-    # A dedicated repository may have at most one registered workflow. Reading
-    # one bounded page suffices, but only when the total proves it is complete.
+        for entry in paths:
+            path = entry.get("path") if isinstance(entry, dict) else None
+            blob = entry.get("sha") if isinstance(entry, dict) else None
+            if (
+                not isinstance(path, str)
+                or path not in expected
+                or path in pinned_paths
+                or entry.get("type") != "file"
+                or not isinstance(blob, str)
+                or (blob != expected[path] and blob not in history.get(path, ()))
+            ):
+                raise DomainError("CONFIG_BLOCKED", 409, "构建仓默认分支含未批准的工作流")
+            pinned_paths[path] = blob
+    # One bounded page suffices only when the count proves it is complete.
     response = client.json("GET", f"{base}/actions/workflows?per_page=100&page=1", token)
     rows = response.get("workflows") if isinstance(response, dict) else None
     total = response.get("total_count") if isinstance(response, dict) else None
     if not isinstance(rows, list) or type(total) is not int or total != len(rows):
         raise DomainError("CONFIG_BLOCKED", 409, "无法核验完整的构建仓库工作流列表")
-    if len(rows) > 1 or any(
-        not isinstance(entry, dict) or entry.get("path") != WORKFLOW_PATH for entry in rows
-    ):
-        raise DomainError("CONFIG_BLOCKED", 409, "独立构建仓库存在非预期的工作流")
+    active = {}
+    workflow_ids = set()
+    for entry in rows:
+        path = entry.get("path") if isinstance(entry, dict) else None
+        workflow_id = entry.get("id") if isinstance(entry, dict) else None
+        if (
+            not isinstance(path, str)
+            or path not in expected
+            or path in active
+            or (trusted_workflows is not None and path not in pinned_paths)
+            or type(workflow_id) is not int
+            or workflow_id <= 0
+            or workflow_id in workflow_ids
+            or entry.get("state") != "active"
+        ):
+            raise DomainError("CONFIG_BLOCKED", 409, "构建仓存在非预期或未启用的工作流")
+        active[path] = workflow_id
+        workflow_ids.add(workflow_id)
     result = {"repository_id": repository_id, "default_branch_sha": sha}
     if allow_dispatch:
         result.update(
             default_branch=branch,
-            dispatch_registered=registered,
-            dispatch_upgrade_allowed=upgrade_allowed,
+            dispatch_registered=pinned_paths.get(workflow_path) == expected[workflow_path],
+            dispatch_upgrade_allowed=(
+                workflow_path in pinned_paths
+                and pinned_paths[workflow_path] != expected[workflow_path]
+            ),
         )
-    if rows:
-        workflow_id = rows[0].get("id")
-        if type(workflow_id) is not int or workflow_id <= 0 or rows[0].get("state") != "active":
-            raise DomainError("CONFIG_BLOCKED", 409, "独立构建仓库的专用工作流未启用")
-        result["workflow_id"] = workflow_id
+    if workflow_path in active:
+        result["workflow_id"] = active[workflow_path]
     return result
 
 
@@ -145,7 +195,14 @@ mutation RegisterWorkflow($input: CreateCommitOnBranchInput!) {
 
 
 def register_dispatch_workflow(
-    client, repository, token, preflight, *, guard, workflow=DISPATCH_WORKFLOW
+    client,
+    repository,
+    token,
+    preflight,
+    *,
+    guard,
+    workflow=DISPATCH_WORKFLOW,
+    workflow_path=WORKFLOW_PATH,
 ):
     """Add the workflow only if the branch still points to its audited commit."""
     if preflight["dispatch_registered"]:
@@ -171,7 +228,7 @@ def register_dispatch_workflow(
                     "fileChanges": {
                         "additions": [
                             {
-                                "path": WORKFLOW_PATH,
+                                "path": workflow_path,
                                 "contents": base64.b64encode(workflow.encode()).decode("ascii"),
                             }
                         ]

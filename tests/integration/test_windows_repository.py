@@ -34,14 +34,14 @@ def test_windows_repository_provisions_once_and_never_adopts_foreign_repo(app, m
         assert caught.value.code == "REPOSITORY_CONFLICT"
         assert fake.creations == 0
         with app.state.sessions() as db:
-            assert db.get(Project, project_id).windows_repository is None
+            assert db.get(Project, project_id).build_repository is None
         return
     if scenario == "lost_receipt":
         with pytest.raises(DomainError) as caught:
             resolve()
         assert caught.value.code == "NETWORK_UNAVAILABLE"
         with app.state.sessions() as db:
-            pending = db.get(Project, project_id).windows_repository
+            pending = db.get(Project, project_id).build_repository
             assert "operation_id" in pending and "repository_id" not in pending
     if scenario == "selected_installation":
         fake.installation_access = False
@@ -49,7 +49,7 @@ def test_windows_repository_provisions_once_and_never_adopts_foreign_repo(app, m
             resolve()
         assert caught.value.code == "WINDOWS_BUILD_REPOSITORY_ACCESS"
         with app.state.sessions() as db:
-            record = db.get(Project, project_id).windows_repository
+            record = db.get(Project, project_id).build_repository
             assert record["repository_id"] == 999
             assert not record.get("installation_verified")
         assert fake.creations == 1
@@ -57,10 +57,14 @@ def test_windows_repository_provisions_once_and_never_adopts_foreign_repo(app, m
     first = resolve()
     assert first.repository_id == 999
     assert first.name.endswith(project_id[:12])
-    assert fake.creations == 1 and fake.repository["visibility"] == "public"
-    assert first.public is True
+    assert fake.creations == 1 and fake.repository["visibility"] == "private"
+    assert first.public is False
+    android = WindowsRepositoryProvisioner(
+        app.state.sessions, app.state.github, service.delivery, platform="android"
+    )
+    assert android.resolve(project_id, destination, fence=lambda db: None) == first
     assert resolve() == first
     assert fake.creations == 1
     with app.state.sessions() as db:
-        assert db.get(Project, project_id).windows_repository["repository_id"] == 999
-        assert db.get(Project, project_id).windows_repository["installation_verified"] is True
+        assert db.get(Project, project_id).build_repository["repository_id"] == 999
+        assert db.get(Project, project_id).build_repository["installation_verified"] is True

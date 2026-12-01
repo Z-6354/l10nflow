@@ -1,9 +1,15 @@
 import time
+from dataclasses import asdict
 
 from sqlalchemy import select, update
 
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
+from l10n_platform.application.windows_repository import (
+    authorize_shared_target,
+    shared_build_target,
+    verify_shared_workflows,
+)
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.security.auth import audit
@@ -171,12 +177,25 @@ class ProjectService:
             owner, name, upstream = project.owner, project.repo_name, project.upstream_url
             installation_id, snapshot = connection.installation_id, job.network_snapshot
             expected_source = job.source_snapshot or None
+            shared_onboarding = (project.onboarding or {}).get("shared_build") is True
+            use_shared = shared_onboarding or (
+                project.page_visibility == "public"
+                and getattr(self.settings, "shared_build_repository", None)
+                and not expected_source
+                and db.scalar(
+                    select(OutboxRecord.id).where(OutboxRecord.idempotency_key == operation_id)
+                )
+                is None
+            )
             allowed_gitlinks = (
                 T3_REFERENCE_GITLINKS
                 if project.adapter_id == "t3code"
                 and repository_name(upstream) == "pingdotgg/t3code"
                 else frozenset()
             )
+        if use_shared:
+            self.register_shared_build(operation_id, token, snapshot)
+            return
         self.stage(operation_id, token, "GITHUB_PREFLIGHT")
         preflight = self.github.preflight(connection_id, owner, snapshot)
         if not preflight["ready"]:
@@ -328,6 +347,72 @@ class ProjectService:
                 operation_id,
                 project_id,
                 {"repo_id": repo_id, "source_digest": source_digest, "lease_token": token},
+            )
+
+    def register_shared_build(self, operation_id, token, snapshot):
+        self.stage(operation_id, token, "BUILD_WORKFLOWS_VERIFYING")
+        with self.sessions() as db:
+            job = self.fence(db, operation_id, token)
+            project = db.get(Project, job.project_id)
+            target = shared_build_target(self.settings, project.slug)
+            authorize_shared_target(project, self.settings, target)
+            upstream = repository_name(project.upstream_url)
+            project_id = project.id
+            if project.build_repository is not None and project.build_repository != {
+                **asdict(target),
+                "installation_verified": True,
+            }:
+                raise DomainError("SOURCE_CONFLICT", 409, "项目已绑定其他构建仓")
+            source_ids = set(
+                db.scalars(
+                    select(RepositoryBinding.github_repo_id).where(
+                        RepositoryBinding.github_repo_id == target.repository_id,
+                    )
+                )
+            )
+        client = self.github.client(snapshot)
+        source = client.json("GET", f"/repos/{upstream}", None, missing_ok=True)
+        if (
+            not isinstance(source, dict)
+            or source.get("private") is not False
+            or str(source.get("full_name", "")).casefold() != upstream
+        ):
+            raise DomainError("SOURCE_INVALID", 409, "共享构建仓只允许已核验的公开上游")
+
+        def guard():
+            with write_transaction(self.sessions) as db:
+                job = self.fence(db, operation_id, token)
+                job.lease_expires_at = int(time.time()) + self.settings.operation_lease_seconds
+                project = db.get(Project, project_id)
+                authorize_shared_target(project, self.settings, target)
+                if repository_name(project.upstream_url) != upstream:
+                    raise DomainError("SOURCE_CONFLICT", 409, "共享构建仓绑定的上游已变化")
+
+        verify_shared_workflows(client, self.settings, target, guard=guard, source_ids=source_ids)
+        with write_transaction(self.sessions) as db:
+            job = self.fence(db, operation_id, token)
+            project = db.get(Project, project_id)
+            authorize_shared_target(project, self.settings, target)
+            if repository_name(project.upstream_url) != upstream:
+                raise DomainError("SOURCE_CONFLICT", 409, "共享构建仓绑定的上游已变化")
+            binding = {**asdict(target), "installation_verified": True}
+            if project.build_repository is not None and project.build_repository != binding:
+                raise DomainError("SOURCE_CONFLICT", 409, "项目已绑定其他构建仓")
+            # The first snapshot creates the branch. Do not seed it with a workflow commit.
+            project.build_repository = binding
+            if project.onboarding:
+                project.enabled = True
+            project.row_version += 1
+            operation = db.get(Operation, operation_id)
+            operation.state, operation.phase, operation.code = "SUCCEEDED", "BUILD_BRANCH_BOUND", ""
+            job.lease_expires_at = 0
+            audit(
+                db,
+                "controller",
+                "SHARED_BUILD_BRANCH_BOUND",
+                operation_id,
+                project_id,
+                {"repo_id": target.repository_id, "branch": target.branch, "lease_token": token},
             )
 
     def fail(self, operation_id, token, error):

@@ -161,6 +161,49 @@ def test_dispatch_bootstrap_accepts_only_its_exact_blob_and_never_overwrites(rep
     assert guard.call_count == 4
 
 
+@pytest.mark.parametrize("invalid", [None, "unknown-path", "wrong-blob", "duplicate-id"])
+def test_dispatch_preflight_checks_every_allowlisted_workflow(repository, invalid):
+    client, info, listing = repository
+    linux_path = ".github/workflows/l10nflow-linux.yml"
+    workflows = {WORKFLOW_PATH: DISPATCH_WORKFLOW, linux_path: "linux template"}
+    entries = []
+    rows = []
+    for identifier, (path, text) in enumerate(workflows.items(), start=8):
+        content = text.encode()
+        sha = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+        entries.append({"path": path, "sha": sha, "type": "file"})
+        rows.append({"path": path, "id": identifier, "state": "active"})
+    if invalid == "unknown-path":
+        entries[-1]["path"] = ".github/workflows/unknown.yml"
+    elif invalid == "wrong-blob":
+        entries[-1]["sha"] = entries[0]["sha"]
+    elif invalid == "duplicate-id":
+        rows[-1]["id"] = rows[0]["id"]
+    listing.update(total_count=len(rows), workflows=rows)
+    client.json.side_effect = [info, {"sha": "a" * 40}, entries, listing]
+
+    def preflight():
+        return check_build_repository(
+            client,
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            workflow=workflows[linux_path],
+            workflow_path=linux_path,
+            trusted_workflows=workflows,
+        )
+
+    if invalid:
+        with pytest.raises(DomainError, match="CONFIG_BLOCKED"):
+            preflight()
+    else:
+        result = preflight()
+        assert result["workflow_id"] == 9
+        assert result["dispatch_registered"] is True
+
+
 def test_public_acceptance_requires_explicit_override_and_cannot_be_a_source_repo(repository):
     client, info, listing = repository
     info.update(private=False, visibility="public")

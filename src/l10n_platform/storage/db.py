@@ -38,7 +38,7 @@ def session_factory(engine):
     return sessionmaker(engine, expire_on_commit=False)
 
 
-SCHEMA_VERSION = "0025_android_repository"
+SCHEMA_VERSION = "0026_shared_build_repository"
 
 
 def check_schema(engine):

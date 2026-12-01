@@ -29,6 +29,8 @@ const stages: Record<string, string> = {
   HISTORY_IMPORTING: "导入完整 Git 历史",
   REFS_VERIFYING: "读回引用和 HEAD",
   HISTORY_VERIFIED: "历史与引用已核验",
+  BUILD_WORKFLOWS_VERIFYING: "核验共享仓库与构建工作流",
+  BUILD_BRANCH_BOUND: "已登记共享构建分支",
 };
 const codes: Record<string, string> = {
   CAPABILITY_MISSING:

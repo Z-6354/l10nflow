@@ -5,11 +5,16 @@ from uuid import uuid4
 
 from l10n_platform.adapters.github.actions import GithubWindowsActions
 from l10n_platform.adapters.github.build_repository import (
+    LEGACY_PLATFORM_BLOBS,
     PREVIOUS_DISPATCH_BLOBS,
+    PREVIOUS_WORKFLOWS,
+    TRUSTED_WORKFLOWS,
+    WORKFLOW_PATHS,
     check_build_repository,
     register_dispatch_workflow,
 )
 from l10n_platform.adapters.github.trusted_hosted_workflow import ARTIFACT_NAMES, WORKFLOWS
+from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_LIMITS, write_candidate
@@ -23,6 +28,8 @@ class WindowsBuildRepository:
     repository_id: int
     installation_id: int
     public: bool = False
+    branch: str | None = None
+    multi_platform: bool = False
 
 
 class WindowsBuild:
@@ -40,6 +47,15 @@ class WindowsBuild:
         self.collection, self.source_factory = collection, source_factory
         self.public_scope = None
         self.platform = platform
+
+    @property
+    def workflow_path(self):
+        # Old per-platform targets used the Windows filename for all templates.
+        return (
+            WORKFLOW_PATHS[self.platform]
+            if self.target.branch or self.target.multi_platform
+            else WORKFLOW_PATH
+        )
 
     def _authorize(self, source_repository_ids, guard, *, submitting, dispatch=False):
         guard()
@@ -71,19 +87,24 @@ class WindowsBuild:
             **({"allow_public": True} if allow_public else {}),
         )
         repo = f"{target.owner}/{target.name}"
+        multiple = bool(target.branch or target.multi_platform)
         preflight = check_build_repository(
             self.client,
             repo,
             token,
             repository_id=target.repository_id,
             source_repository_ids=source_repository_ids,
-            allow_dispatch=dispatch,
+            allow_dispatch=dispatch or multiple,
             allow_public=allow_public,
             require_public=target.public,
             workflow=WORKFLOWS[self.platform],
-            previous_blobs=PREVIOUS_DISPATCH_BLOBS
-            if self.platform in {"windows", "web", "linux", "android"}
-            else (),
+            workflow_path=self.workflow_path,
+            previous_blobs=(
+                PREVIOUS_WORKFLOWS[self.workflow_path]
+                if multiple
+                else {*PREVIOUS_DISPATCH_BLOBS, LEGACY_PLATFORM_BLOBS[self.platform]}
+            ),
+            trusted_workflows=TRUSTED_WORKFLOWS if multiple else None,
         )
         guard()
         return repo, token, preflight
@@ -92,7 +113,13 @@ class WindowsBuild:
         repo, token, preflight = self._authorize(source_ids, guard, submitting=True, dispatch=True)
         if not preflight["dispatch_registered"]:
             register_dispatch_workflow(
-                self.client, repo, token, preflight, guard=guard, workflow=WORKFLOWS[self.platform]
+                self.client,
+                repo,
+                token,
+                preflight,
+                guard=guard,
+                workflow=WORKFLOWS[self.platform],
+                workflow_path=self.workflow_path,
             )
             return None  # Read back the reviewed template and workflow ID on a fresh tick.
         if not preflight.get("workflow_id"):
@@ -155,6 +182,8 @@ class WindowsBuild:
         explicit_dispatch=False,
         candidate_policy=None,
     ):
+        if self.target.branch:
+            raise DomainError("DESTINATION_DENIED", 409, "共享构建仓只接受译文补丁交付")
         if candidate_policy not in (None, *WINDOWS_PACKAGER_LIMITS):
             raise DomainError("CONFIG_INVALID", 409, "Windows 候选生成规则不可用")
         repo, token, preflight = self._authorize(

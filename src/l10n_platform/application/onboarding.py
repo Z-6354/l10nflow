@@ -170,6 +170,7 @@ def queue_onboarding(db, actor, inspection, body, service):
         onboarding={
             "locale": body.locale,
             "public_builds": bool(build_platforms),
+            **({"shared_build": True} if body.public else {}),
             "catalogs": inspection.catalogs,
             "initial_release": initial,
         },

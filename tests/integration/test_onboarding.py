@@ -92,9 +92,14 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
         == data
     )
     pid = data["project_id"]
-    with app.state.sessions() as db:
+    with app.state.sessions.begin() as db:
         project = db.get(Project, pid)
         assert not project.enabled
+        if public:
+            # An operation queued before the shared-build rollout has no shared-build marker.
+            project.onboarding = {
+                k: v for k, v in project.onboarding.items() if k != "shared_build"
+            }
         remote = f"https://github.com/{project.owner}/{project.repo_name}.git"
         slug = project.slug
 
