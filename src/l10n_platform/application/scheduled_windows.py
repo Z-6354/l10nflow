@@ -170,7 +170,8 @@ class ScheduledWindows:
         )
         if getattr(self.settings, "windows_public_acceptance_repo_id", None) is not None:
             service.public_scope = (project_id, run_id)
-        source_ids = set() if (shared or destination[0].startswith("cloud:")) else {commit["github_repo_id"]}
+        is_cloud_target = shared or destination[0].startswith("cloud:")
+        source_ids = set() if is_cloud_target else {commit["github_repo_id"]}
         if "submitted" not in checkpoint:
             frozen = spec.get("frozen_catalogs")
             if "patch_lock" not in commit and (not frozen or digest(frozen) != frozen_digest):
