@@ -1,8 +1,10 @@
 import base64
 import hashlib
 import json
+from urllib.parse import urlsplit
 
 import pytest
+import yaml
 from sqlalchemy import select
 
 from l10n_platform.release import versioning
@@ -28,7 +30,7 @@ def publish(admin, m3, version, platform, artifact_id, expected=0):
         json={
             "release_version": version,
             "platform": platform,
-            "arch": "x64",
+            "arch": "arm64-v8a" if platform == "android" else "x64",
             "channel": "stable",
             "artifact_id": artifact_id,
             "compatibility": {},
@@ -62,8 +64,11 @@ def test_windows_feed_binds_exact_installer_bytes(app, m3):
         assert app.state.artifact_store.read(feed_artifact).decode() == feed
 
 
-def test_android_version_code_is_monotonic(app, m3):
+def test_android_version_code_is_monotonic(app, m3, client):
     admin = m3["admin"]
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled, project.page_visibility = True, "public"
     first_version, first_id, _ = installer_release(app, m3, b"apk-one")
     first = publish(admin, m3, first_version, "android", first_id)
     assert first.status_code == 200, first.text
@@ -84,7 +89,12 @@ def test_android_version_code_is_monotonic(app, m3):
     second = publish(admin, m3, second_version, "android", second_id, expected=1)
     assert second.status_code == 200, second.text
     assert second.json()["data"]["version_code"] == 2
-    assert second.json()["data"]["manifest"]["signed"]["sequence"] == 2
+    channel = client.get("/api/public/v1/projects/t3code/channels/android/arm64-v8a/stable.json")
+    assert channel.status_code == 200, channel.text
+    assert channel.json() == second.json()["data"]["manifest"]
+    signed = app.state.releases.verify(channel.json(), app.state.releases.public_key_pem())
+    assert signed["sequence"] == 2
+    assert signed["release"]["version"] == second_version
 
 
 def test_linux_feed_contains_digest_and_url(app, m3):
@@ -103,6 +113,78 @@ def test_linux_feed_contains_digest_and_url(app, m3):
         if item["kind"] == "installer"
     )
     assert payload["url"] == installer_url
+
+
+@pytest.mark.parametrize(
+    ("platform", "feed_name", "suffix"),
+    [("windows", "latest.yml", ".exe"), ("linux", "latest-linux.yml", ".AppImage")],
+)
+def test_electron_generic_directory(app, m3, client, platform, feed_name, suffix):
+    version, artifact_id, data = installer_release(app, m3)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled, project.page_visibility = True, "public"
+        if platform == "windows":
+            release = versioning.require(db, project.id, version)
+            release.release_lock = {
+                "delivery_intent": "windows_website",
+                "artifact_ids": [artifact_id],
+            }
+    base = f"/api/public/v1/projects/t3code/updates/{platform}/"
+    assert client.get(base + feed_name).status_code == 404
+    response = publish(m3["admin"], m3, version, platform, artifact_id)
+    assert response.status_code == 200, response.text
+    release_docs = client.get(base + feed_name)
+    assert release_docs.status_code == 200, release_docs.text
+    assert release_docs.headers["content-type"] == "application/yaml"
+    assert release_docs.headers["cache-control"] == "no-store"
+    feed = yaml.safe_load(release_docs.content)
+    assert feed["version"] == version
+    (file,) = feed["files"]
+    assert file["sha512"] == base64.b64encode(hashlib.sha512(data).digest()).decode()
+    assert file["size"] == len(data)
+    assert feed["path"].endswith(suffix)
+    assert client.get(urlsplit(file["url"]).path).content == data
+    assert client.get(base + feed["path"], headers={"Range": "bytes=0-2"}).content == data[:3]
+    assert client.head(base + feed["path"]).headers["content-length"] == str(len(data))
+    assert client.get(base + "other" + suffix).status_code == 404
+    if platform == "linux":
+        assert client.get(base + "linux.json").json()["sha256"] == hashlib.sha256(data).hexdigest()
+    else:
+        refreshed = publish(m3["admin"], m3, version, platform, artifact_id, expected=1)
+        assert refreshed.status_code == 200, refreshed.text
+        manifest = client.get("/api/public/v1/projects/t3code/channels/windows/x64/stable.json")
+        signed = app.state.releases.verify(manifest.json(), app.state.releases.public_key_pem())
+        assert signed["sequence"] == 2
+    with write_transaction(app.state.sessions) as db:
+        db.get(Project, m3["project_id"]).enabled = False
+    assert client.get(base + feed_name).status_code == 404
+    assert client.get(base + feed["path"]).status_code == 404
+
+
+def test_latest_release_compatibility_returns_platform_published_version(app, m3, client):
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled, project.page_visibility = True, "public"
+        windows = versioning.reserve(db, project.id, "windows")
+        windows.state, windows.published_at = "PUBLISHED", 10
+        versioning.reserve(db, project.id, "windows")
+        linux = versioning.reserve(db, project.id, "linux")
+        linux.state, linux.published_at = "PUBLISHED", 20
+        linux = versioning.reserve(db, project.id, "linux")
+        linux.state, linux.published_at = "PUBLISHED", 30
+        linux_version = linux.version
+    path = "/api/public/v1/projects/t3code/releases/latest"
+    assert client.get(path).json()["tag_name"] == f"v{linux_version}"
+    response = client.get(path, params={"platform": "windows"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "tag_name": "v1.0.1",
+        "name": "1.0.1",
+        "draft": False,
+        "prerelease": False,
+    }
+    assert client.get(path, params={"platform": "android"}).status_code == 404
 
 
 def test_platform_publish_requires_published_release_and_installer(app, m3):

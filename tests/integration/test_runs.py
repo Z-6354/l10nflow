@@ -613,8 +613,13 @@ def test_scheduler_queues_the_locked_release_for_translation(
         (record,) = page.json()["data"]["current_releases"]
         if full_website == "linux":
             download_files = [item for item in record["files"] if item["kind"] != "update_feed"]
-            feeds = [item for item in record["files"] if item["kind"] == "update_feed"]
-            assert len(feeds) == 1
+            directory = "/api/public/v1/projects/t3code/updates/linux/"
+            feed = client.get(directory + "linux.json")
+            assert feed.status_code == 200, feed.text
+            assert feed.json()["sha256"] == hashlib.sha256(payload).hexdigest()
+            electron_feed = client.get(directory + "latest-linux.yml")
+            assert electron_feed.status_code == 200, electron_feed.text
+            assert f"version: {record['version']}\n" in electron_feed.text
             (file,) = download_files
         else:
             (file,) = record["files"]

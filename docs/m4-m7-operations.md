@@ -6,11 +6,15 @@
 
 `POST /api/admin/v1/projects/{id}/platform-releases` 接收发行版本、平台、架构、渠道、final installer 制品、兼容性与期望渠道序号。要求发行状态为 `PUBLISHED`，installer 为公开 final 制品；生成 feed、保存为公开 `update_feed` 制品，并把 installer 与 feed 一起写入 Ed25519 签名渠道清单。
 
-- **Windows（M4）**：生成版本化 `latest.yml`，包含稳定版本、installer 绝对 URL、SHA512（Base64）、大小与发布时间；`url` 与签名清单中的 installer URL 一致。未生成 blockmap，差分更新暂不实现；客户端应失败回完整包。
+- **Windows（M4）**：网站发行默认只提供安装包下载。管理员可对已发布的安装包调用 `platform-releases`，以 `platform=windows`、`arch=x64`、`channel=stable` 启用签名渠道。首次签发传 `expected_sequence: 0`，刷新传当前渠道序号。生成的 `latest.yml` 含安装包绝对 URL、Base64 SHA512、大小和发布时间。更新下载完整安装包。
 - **Android（M5）**：生成 JSON feed，包含 `version_name`、单调递增的 `version_code`、APK URL、SHA256、大小与渠道。`version_code` 在独立短事务中持久预留，后续渠道 CAS/签名失败会留下空号、不回收。真实 APK 签名、keystore、设备安装与原生依赖替换未接入。
-- **Linux（M6）**：生成 JSON feed，包含版本、URL、SHA256、大小、渠道与发布时间。AppImage 等实际安装格式、桌面集成与更新器未接入。
-- **Web**：不生成原生 feed；使用 M3 的 Web bundle 与原子部署。
-- 所有 feed 只引用平台下载 URL；私有制品不能进入平台发布。同一 installer 在 feed 与签名清单中的下载 URL 使用同一平台后缀（`.exe`/`.apk`/`.AppImage`），逐字一致。签名清单序号 CAS、过期与签名校验沿用 M3。
+- **Linux（M6）**：继续生成含 SHA256 的 `linux.json`，并生成含 Base64 SHA512 的 `latest-linux.yml`。旧渠道仍可读取 `linux.json`，使用 Electron generic 前需重新签发以生成 YAML。
+- **Web**：使用 M3 的 Web bundle 与原子部署。
+- Feed 与签名渠道清单引用同一个公开安装包 URL。签名清单序号 CAS、过期与签名校验沿用 M3。
+
+Electron generic 的目录地址是 `/api/public/v1/projects/{slug}/updates/windows/` 或 `/api/public/v1/projects/{slug}/updates/linux/`，读取 `x64/stable` 已签发渠道中的文件。安装包 URL 支持平台下载或 R2，目录中的同名安装包路径转向平台下载。Electron YAML 通过 SHA512 校验安装包，Android 继续通过 `/api/public/v1/projects/{slug}/channels/android/arm64-v8a/stable.json` 和已分发的 Ed25519 公钥验签。
+
+只做版本提示的客户端可请求 `/api/public/v1/projects/{slug}/releases/latest?platform=windows`。该端点返回 GitHub 风格的 `tag_name`（如 `v1.0.2`）、`name`、`draft` 与 `prerelease`，可以按平台筛选已公开发布的版本。
 
 当前能力声明：Windows/Android/Linux 的 feed 生成与版本计数为本地实现并通过合成测试；真实构建、签名、安装与升级**未验收**，能力应视为未就绪。
 

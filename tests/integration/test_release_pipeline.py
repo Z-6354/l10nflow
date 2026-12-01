@@ -1243,9 +1243,10 @@ def test_scheduled_windows_publication_delivers_website_download_only(app, m3, c
         response.headers["content-disposition"]
         == f'attachment; filename="T3-Code-{version}-x64.exe"'
     )
-    with pytest.raises(DomainError) as denied:
-        publish(app, project_id, version, [artifact_id])
-    assert denied.value.code == "PRECONDITION_FAILED"
+    assert (
+        client.get(f"{PUBLIC}/projects/t3code/channels/windows/x64/stable.json").status_code == 404
+    )
+    assert client.get(f"{PUBLIC}/projects/t3code/updates/windows/latest.yml").status_code == 404
     response = admin.patch(
         endpoint, headers={"If-Match": '"2"'}, json={"page_visibility": "private"}
     )
