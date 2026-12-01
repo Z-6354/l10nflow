@@ -166,6 +166,7 @@ def main():
                     store,
                     sessions,
                     older_than_seconds=args.older_than_hours * 3600,
+                    retention_count=settings.release_retention_count,
                     apply=args.apply,
                 )
             else:

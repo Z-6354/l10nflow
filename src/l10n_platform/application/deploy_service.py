@@ -8,6 +8,7 @@ from l10n_platform.adapters.deploy.web_atomic import WebAtomicDeployer
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
+from l10n_platform.release.retention import effective_count
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import Artifact, Deployment
 from l10n_platform.storage.transactions import write_transaction
@@ -35,7 +36,7 @@ class DeployService:
     def _pending(self, db, project_id, release_id, artifact, entry, operation_id):
         """Persist the artifact reference before any external filesystem action.
 
-        Retention treats any deployment row as a live reference, so the row must
+        Retention treats a pending deployment as a live reference, so the row must
         commit before the deployer can switch ``current`` or a concurrent
         publish could delete the artifact mid-deploy.
         """
@@ -70,6 +71,7 @@ class DeployService:
                 "entry": entry,
                 "status": state,
                 "at": int(time.time()),
+                "finished_at_ns": time.time_ns(),
             }
         )
         row.state = state
@@ -254,4 +256,18 @@ class DeployService:
                 error = DomainError("DEPLOY_FAILED", 503, "部署入口健康检查失败，已回退")
                 error.deploy_state = result
                 raise error
+            # A pending deployment may have prepared its target outside this lock.
+            with write_transaction(self.sessions) as db:
+                keep = effective_count(db, project_id, self.settings.release_retention_count)
+                pending = set(
+                    db.scalars(
+                        select(Artifact.sha256)
+                        .join(
+                            Deployment,
+                            Deployment.artifact_id == Artifact.id,
+                        )
+                        .where(Deployment.project_id == project_id, Deployment.state == "DEPLOYING")
+                    )
+                )
+                self.deployer.prune_versions(project_id, keep, pending)
             return row

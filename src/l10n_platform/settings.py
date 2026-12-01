@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     r2_upload_ticket_secret: SecretStr | None = None
     r2_upload_ticket_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     channel_ttl_seconds: int = Field(default=86400, ge=300, le=2592000)
-    release_retention_count: int = Field(default=5, ge=0, le=1000)
+    release_retention_count: int = Field(default=3, ge=0, le=1000)
     extractor_bridge: Path | None = None
     extractor_revision: str = Field(default="t3code-1.0.0", min_length=1, max_length=64)
     extractor_timeout_seconds: int = Field(default=120, ge=10, le=600)

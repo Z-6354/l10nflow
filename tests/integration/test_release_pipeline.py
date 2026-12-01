@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import func, select
 
+from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
@@ -1002,10 +1003,11 @@ def test_publish_backfills_legacy_head_before_overwrite(app, m3):
         assert legacy is not None
         assert legacy.manifest_digest == "sha256:" + "0" * 64
     with write_transaction(app.state.sessions) as db:
-        assert retention.enforce(db, project_id, 1) == []
+        assert retention.enforce(db, project_id, 1) == [created[0][0]]
     with app.state.sessions() as db:
-        assert db.get(Release, created[0][1]).state == "PUBLISHED"
-        assert db.get(Artifact, created[0][2]) is not None
+        assert db.get(Release, created[0][1]).state == "ARCHIVED"
+        assert db.get(Artifact, created[0][2]) is None
+        assert db.scalar(select(ChannelManifest).where(ChannelManifest.sequence == 1)) is None
 
 
 def test_retention_keeps_channel_referenced_release(app, m3):
@@ -1061,20 +1063,25 @@ def test_retention_keeps_channel_referenced_release(app, m3):
             {"pack_schema": 1},
             1,
         )
-        # The previous manifest is still unexpired, so clients holding it can
-        # keep downloading release A.
-        assert retention.enforce(db, project_id, 1) == []
+    # The old manifest is still valid, but this release exceeds the cap.
+    dry = prune(
+        app.state.artifact_store, app.state.sessions, retention_count=1, older_than_seconds=0
+    )
+    assert dry["orphan_files"] == 1
     with app.state.sessions() as db:
         assert db.get(Release, created[0][0]).state == "PUBLISHED"
-        assert db.get(Artifact, created[0][2]) is not None
-
-    with write_transaction(app.state.sessions) as db:
-        for manifest in db.scalars(select(ChannelManifest)):
-            manifest.expires_at = 0
-        assert retention.enforce(db, project_id, 1) == [created[0][1]]
+    applied = prune(
+        app.state.artifact_store,
+        app.state.sessions,
+        retention_count=1,
+        older_than_seconds=0,
+        apply=True,
+    )
+    assert applied["deleted_files"] == 1
     with app.state.sessions() as db:
         assert db.get(Release, created[0][0]).state == "ARCHIVED"
         assert db.get(Artifact, created[0][2]) is None
+        assert db.scalar(select(ChannelManifest).where(ChannelManifest.sequence == 1)) is None
 
 
 @pytest.mark.parametrize("mode", ["automatic", "manual"])

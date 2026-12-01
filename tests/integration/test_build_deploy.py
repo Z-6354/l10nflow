@@ -186,6 +186,28 @@ def test_web_deploy_switches_atomically_and_records_receipt(app, m3):
         assert all(row.receipt_digest.startswith("sha256:") for row in rows)
 
 
+def test_web_deploy_trims_old_versions_using_project_override(app, m3):
+    project_id = m3["project_id"]
+    response = m3["admin"].post(
+        f"{PREFIX}/projects/{project_id}/configs/schedule/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"release_retention_count": 1}},
+    )
+    assert response.status_code == 201, response.text
+    for text in ("one", "two"):
+        with write_transaction(app.state.sessions) as db:
+            release = versioning.reserve(db, project_id, "web")
+            release.state = "PUBLISHED"
+            artifact = app.state.artifact_store.put(
+                db, project_id, bundle(text), "web_bundle", release_id=release.id, stage="final"
+            )
+            version, artifact_id = release.version, artifact.id
+        deployment = app.state.deploy_service.deploy(project_id, version, artifact_id)
+    target = app.state.settings.deploy_root / project_id
+    assert (target / "current/index.html").read_text() == "two"
+    assert list((target / "versions").iterdir()) == [target / deployment.current_ref]
+
+
 @pytest.mark.parametrize(
     ("interrupt_at", "has_previous", "scheduled"),
     [

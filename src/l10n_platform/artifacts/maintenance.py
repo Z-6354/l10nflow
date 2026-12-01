@@ -8,7 +8,8 @@ from contextlib import contextmanager
 from sqlalchemy import func, select
 
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.storage.models import Artifact
+from l10n_platform.release import retention
+from l10n_platform.storage.models import Artifact, Release
 from l10n_platform.storage.transactions import write_transaction
 
 SHA_NAME = re.compile(r"^[0-9a-f]{64}$")
@@ -85,7 +86,9 @@ def _scan(store):
 def audit(store, sessions):
     with sessions() as db:
         rows = db.scalar(select(func.count()).select_from(Artifact))
-        referenced = set(db.scalars(select(Artifact.sha256)))
+        referenced = set(
+            db.scalars(select(Artifact.sha256).where(Artifact.storage_backend != "r2"))
+        )
     blobs, staging = _scan(store)
     orphans = [row for row in blobs if row[0] not in referenced]
     return {
@@ -121,7 +124,17 @@ def _report(orphans, stale, apply):
     }
 
 
-def prune(store, sessions, *, older_than_seconds=86400, apply=False):
+def _retire_releases(db, default):
+    if default is None:
+        return
+    projects = list(
+        db.scalars(select(Release.project_id).where(Release.state == "PUBLISHED").distinct())
+    )
+    for project_id in projects:
+        retention.enforce(db, project_id, retention.effective_count(db, project_id, default))
+
+
+def prune(store, sessions, *, older_than_seconds=86400, apply=False, retention_count=None):
     """Delete unreferenced blobs and stale staging files older than the threshold.
 
     The apply path holds the same SQLite write lock as artifact writers while it
@@ -131,13 +144,19 @@ def prune(store, sessions, *, older_than_seconds=86400, apply=False):
     now = time.time()
     if not apply:
         with sessions() as db:
-            referenced = set(db.scalars(select(Artifact.sha256)))
+            _retire_releases(db, retention_count)
+            referenced = set(
+                db.scalars(select(Artifact.sha256).where(Artifact.storage_backend != "r2"))
+            )
         blobs, staging = _scan(store)
         orphans, stale = _candidates(blobs, staging, referenced, now, older_than_seconds)
         return _report(orphans, stale, False)
 
     with write_transaction(sessions) as db:
-        referenced = set(db.scalars(select(Artifact.sha256)))
+        _retire_releases(db, retention_count)
+        referenced = set(
+            db.scalars(select(Artifact.sha256).where(Artifact.storage_backend != "r2"))
+        )
         with (
             _root_fd(store.root) as root_descriptor,
             _subdir_fd(root_descriptor, "sha256") as blobs_fd,

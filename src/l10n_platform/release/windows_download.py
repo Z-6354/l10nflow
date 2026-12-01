@@ -139,4 +139,9 @@ def publish(db, release, artifact_ids, *, actor, retention_count):
         {"version": release.version, "candidate_sha": artifact.candidate_sha},
     )
     db.flush()
-    retention.enforce(db, project.id, retention_count, protect={release.id})
+    retention.enforce(
+        db,
+        project.id,
+        retention.effective_count(db, project.id, retention_count),
+        protect={release.id},
+    )

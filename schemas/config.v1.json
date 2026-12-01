@@ -153,6 +153,20 @@
           "title": "Release Publish Mode",
           "type": "string"
         },
+        "release_retention_count": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Release Retention Count"
+        },
         "localization_pool_id": {
           "anyOf": [
             {

@@ -1,7 +1,7 @@
 """Keep only the newest N published releases per project.
 
 Retention never removes a release whose artifacts are still referenced by a
-current or unexpired channel manifest, a deployment receipt, an in-flight
+current channel manifest, a live deployment, an in-flight
 build, or a download that has started but not finished.  Removing an older
 release deletes its artifact rows (and their download events) so the existing
 content-addressed prune can reclaim the blobs; the release row itself is kept
@@ -10,8 +10,9 @@ in ``ARCHIVED`` state as history.
 
 import time
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
+from l10n_platform.application.config_service import get_head
 from l10n_platform.storage.models import (
     Artifact,
     BuildJob,
@@ -36,21 +37,29 @@ def _manifest_artifact_ids(manifest) -> set[str]:
     }
 
 
-def _channel_artifact_ids(db, project_id, now) -> set[str]:
+def effective_count(db, project_id, default):
+    for scope in (project_id, None):
+        count = (get_head(db, scope, "schedule")["content"] or {}).get("release_retention_count")
+        if count is not None:
+            return count
+    return default
+
+
+def _channel_artifact_ids(db, project_id) -> set[str]:
     referenced: set[str] = set()
     for head in db.scalars(select(ChannelHead).where(ChannelHead.project_id == project_id)):
         referenced |= _manifest_artifact_ids(head.manifest_json)
-    # Clients may still hold a manifest that has not expired even after a newer
-    # one replaced the head, so every unexpired issued manifest protects its
-    # artifacts.
-    for manifest in db.scalars(
-        select(ChannelManifest).where(
-            ChannelManifest.project_id == project_id,
-            ChannelManifest.expires_at > now,
-        )
-    ):
-        referenced |= _manifest_artifact_ids(manifest.manifest_json)
     return referenced
+
+
+def _retire_manifests(db, release, artifact_ids):
+    # Legacy manifests may omit release metadata or use another platform name.
+    rows = db.scalars(
+        select(ChannelManifest).where(ChannelManifest.project_id == release.project_id)
+    )
+    for row in rows:
+        if artifact_ids.intersection(_manifest_artifact_ids(row.manifest_json)):
+            db.delete(row)
 
 
 def _active_builds(db, release_id) -> int:
@@ -67,12 +76,26 @@ def _active_builds(db, release_id) -> int:
     )
 
 
-def _has_deployment(db, release_id) -> bool:
-    return bool(
-        db.scalar(
-            select(func.count()).select_from(Deployment).where(Deployment.release_id == release_id)
+def _live_deployments(db, project_id) -> set[str]:
+    rows = db.scalars(
+        select(Deployment)
+        .where(Deployment.project_id == project_id, Deployment.state.in_(("DEPLOYED", "DEPLOYING")))
+        .order_by(
+            Deployment.receipt["finished_at_ns"].as_integer().desc(),
+            Deployment.receipt["at"].as_integer().desc(),
+            Deployment.created_at.desc(),
         )
     )
+    latest = {}
+    live = set()
+    for row in rows:
+        if row.state == "DEPLOYING":
+            live.add(row.release_id)
+        else:
+            timestamp = (row.receipt.get("finished_at_ns"), row.receipt.get("at", row.created_at))
+            if latest.setdefault(row.target_ref, timestamp) == timestamp:
+                live.add(row.release_id)
+    return live
 
 
 def _active_downloads(db, artifact_ids, now) -> set[str]:
@@ -113,7 +136,8 @@ def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> 
             )
         )
     )
-    protected = _channel_artifact_ids(db, project_id, now)
+    protected = _channel_artifact_ids(db, project_id)
+    live_deployments = _live_deployments(db, project_id)
     archived: list[str] = []
     grouped = {}
     for release in releases:
@@ -130,10 +154,11 @@ def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> 
         artifacts = list(db.scalars(select(Artifact).where(Artifact.release_id == release.id)))
         if any(artifact.id in protected for artifact in artifacts):
             continue
-        if _active_builds(db, release.id) or _has_deployment(db, release.id):
+        if _active_builds(db, release.id) or release.id in live_deployments:
             continue
         if _active_downloads(db, {artifact.id for artifact in artifacts}, now):
             continue
+        db.execute(delete(Deployment).where(Deployment.release_id == release.id))
         for artifact in artifacts:
             db.query(DownloadEvent).filter(DownloadEvent.artifact_id == artifact.id).delete(
                 synchronize_session=False
@@ -147,6 +172,7 @@ def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> 
             "keep": keep,
         }
         release.release_lock = lock
+        _retire_manifests(db, release, {artifact.id for artifact in artifacts})
         archived.append(release.version)
     db.flush()
     return archived
