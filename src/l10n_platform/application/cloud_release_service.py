@@ -22,8 +22,9 @@ ASSETS = {
 
 
 class CloudReleaseService:
-    def __init__(self, sessions, settings, store, github: GithubService):
+    def __init__(self, sessions, settings, store, github: GithubService, *, r2=None):
         self.sessions, self.settings, self.store, self.github = sessions, settings, store, github
+        self.r2 = r2
 
     def tick(self):
         repository = getattr(self.settings, "shared_build_repository", None)
@@ -82,7 +83,7 @@ class CloudReleaseService:
         with ExitStack() as stack:
             assets = {
                 ASSETS[platform]: (
-                    stack.enter_context(self.store.open_verified(artifact)),
+                    stack.enter_context(self.store.open_for_publish(artifact, r2=self.r2)),
                     artifact.size,
                     artifact.sha256,
                 )
@@ -95,6 +96,10 @@ class CloudReleaseService:
 
     @staticmethod
     def _latest_complete(db, project_id):
+        project = db.get(Project, project_id)
+        platforms = set(project.platforms or ()) if project is not None else set()
+        if not platforms or not platforms.issubset(ASSETS):
+            return None
         parents = db.scalars(
             select(Run)
             .where(
@@ -134,7 +139,7 @@ class CloudReleaseService:
             )
             for child, step in children:
                 platform = child.spec.get("scheduled_platform")
-                if platform not in ASSETS:
+                if platform not in platforms:
                     continue
                 artifact = db.get(Artifact, (step.result or {}).get("artifact_id") or "")
                 if (
@@ -156,6 +161,6 @@ class CloudReleaseService:
                     and artifact.id in (release.release_lock or {}).get("artifact_ids", [])
                 ):
                     artifacts[platform] = artifact
-            if artifacts.keys() == ASSETS.keys():
+            if artifacts.keys() == platforms:
                 return parent, candidate_sha, artifacts
         return None

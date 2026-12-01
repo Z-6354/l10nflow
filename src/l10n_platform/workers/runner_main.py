@@ -4,6 +4,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from l10n_platform.adapters.kaggle import KaggleRunner
+from l10n_platform.adapters.storage.r2 import R2Client
 from l10n_platform.application.build_service import BuildService
 from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.cloud_release_service import CloudReleaseService
@@ -98,7 +99,9 @@ def runner(settings, *, once=False, stop=None):
             ),
             translation_service=TranslationService(sessions, vault, settings),
         )
-        cloud_releases = CloudReleaseService(sessions, settings, store, github)
+        cloud_releases = CloudReleaseService(
+            sessions, settings, store, github, r2=R2Client(settings)
+        )
 
         def maintenance():
             cloud_releases.tick()

@@ -26,6 +26,51 @@ class ProjectRelease:
     def _releases(self):
         return self.client.pages(self.path + "/releases", self.token)
 
+    def _assets(self, release_id):
+        return {
+            row["name"]: row
+            for row in self.client.pages(f"{self.path}/releases/{release_id}/assets", self.token)
+        }
+
+    @staticmethod
+    def _asset_matches(row, size, sha256):
+        return (
+            row.get("state") == "uploaded"
+            and row.get("size") == size
+            and row.get("digest") == f"sha256:{sha256}"
+        )
+
+    def _verify_release(self, release_id, tag, assets, *, draft):
+        release = self._json("GET", f"/releases/{release_id}")
+        if (
+            not isinstance(release, dict)
+            or release.get("id") != release_id
+            or release.get("tag_name") != tag
+            or release.get("draft") is not draft
+        ):
+            raise DomainError("SOURCE_CONFLICT", 409, "GitHub Release 状态不一致")
+        uploaded = self._assets(release_id)
+        for name, (_, size, sha256) in assets.items():
+            if not self._asset_matches(uploaded.get(name, {}), size, sha256):
+                raise DomainError("ARTIFACT_MISMATCH", 409, "GitHub Release 制品不齐或不一致")
+
+    def _verify_tag(self, tag, commit, *, create=False):
+        endpoint = f"/git/ref/tags/{quote(tag, safe='/')}"
+        ref = self._json("GET", endpoint, missing_ok=True)
+        if ref is None and create:
+            # GitHub drafts do not necessarily materialize the tag. Pin it to
+            # the candidate before publishing, then verify what GitHub stored.
+            self._json("POST", "/git/refs", body={"ref": f"refs/tags/{tag}", "sha": commit})
+            ref = self._json("GET", endpoint, missing_ok=True)
+        target = ref.get("object") if isinstance(ref, dict) else None
+        if (
+            not isinstance(target, dict)
+            or ref.get("ref") != f"refs/tags/{tag}"
+            or target.get("type") != "commit"
+            or target.get("sha") != commit
+        ):
+            raise DomainError("SOURCE_CONFLICT", 409, "GitHub Release Tag 未指向候选提交")
+
     def reconcile(self, tag, commit, assets):
         """Publish all verified assets together, then remove older managed releases and tags."""
         if not self.managed.fullmatch(tag) or not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -50,18 +95,13 @@ class ProjectRelease:
                     "make_latest": "false",
                 },
             )
+        release_id = current["id"]
         if current["draft"]:
-            release_id = current["id"]
-            uploaded = {
-                row["name"]: row
-                for row in self.client.pages(
-                    f"{self.path}/releases/{release_id}/assets", self.token
-                )
-            }
+            uploaded = self._assets(release_id)
             for name, (stream, size, sha256) in assets.items():
                 previous = uploaded.get(name)
                 if previous:
-                    if previous.get("digest") == f"sha256:{sha256}" and previous["size"] == size:
+                    if self._asset_matches(previous, size, sha256):
                         continue
                     self._delete(f"/releases/assets/{previous['id']}")
                 response = self.client.network.request(
@@ -80,15 +120,19 @@ class ProjectRelease:
                 self.client.check(response)
                 if (response.json() or {}).get("digest") != f"sha256:{sha256}":
                     raise DomainError("ARTIFACT_MISMATCH", 409, "GitHub Release 制品摘要不一致")
+            self._verify_release(release_id, tag, assets, draft=True)
+            self._verify_tag(tag, commit, create=True)
             self._json(
                 "PATCH", f"/releases/{release_id}", body={"draft": False, "make_latest": "false"}
             )
 
+        self._verify_tag(tag, commit)
+        self._verify_release(release_id, tag, assets, draft=False)
+        refs = self._json("GET", f"/git/matching-refs/tags/{self.slug}/", missing_ok=True) or []
         for row in releases:
             old = row["tag_name"]
             if self.managed.fullmatch(old) and old < tag:
                 self._delete(f"/releases/{row['id']}")
-        refs = self._json("GET", f"/git/matching-refs/tags/{self.slug}/", missing_ok=True) or []
         for row in refs:
             ref = row["ref"]
             old = ref.removeprefix("refs/tags/")
