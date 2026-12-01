@@ -1921,6 +1921,14 @@ def test_publish_android_accepts_unattached_preview_artifact(app, m2, tmp_path):
     project_id, slug, head, run_id = _prepare_mobile_mirror(
         app, m2, tmp_path, repo_id=777015, release_id=902, page_visibility="public"
     )
+    app.state.settings.release_retention_count = 1
+    with write_transaction(app.state.sessions) as db:
+        from l10n_platform.release import versioning
+        from l10n_platform.storage.models import Release
+
+        old = versioning.reserve(db, project_id, "android")
+        old.state, old.published_at = "PUBLISHED", 1
+        old_id = old.id
     with write_transaction(app.state.sessions) as db:
         artifact = app.state.artifact_store.put(
             db,
@@ -1961,3 +1969,5 @@ def test_publish_android_accepts_unattached_preview_artifact(app, m2, tmp_path):
     )
     assert channel.status_code == 200, channel.text
     assert channel.json()["signed"]["release"]["version"] == published["version"]
+    with app.state.sessions() as db:
+        assert db.get(Release, old_id).state == "ARCHIVED"

@@ -278,7 +278,9 @@ def publish_release(
         retention.enforce(
             db,
             project_id,
-            request.app.state.settings.release_retention_count,
+            retention.effective_count(
+                db, project_id, request.app.state.settings.release_retention_count
+            ),
             protect={release.id},
         )
         return result(request, release_data(release))
@@ -318,7 +320,9 @@ def publish_release(
     archived = retention.enforce(
         db,
         project_id,
-        request.app.state.settings.release_retention_count,
+        retention.effective_count(
+            db, project_id, request.app.state.settings.release_retention_count
+        ),
         protect={release.id},
     )
     if archived:

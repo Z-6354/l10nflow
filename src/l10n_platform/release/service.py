@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release import versioning
+from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import ChannelHead, ChannelManifest
 
 CONTENT_TYPES = {
@@ -254,9 +254,7 @@ class ReleaseService:
         envelope = {"schema_version": 1, "signed": signed, "signatures": [self.sign(signed)]}
         manifest_digest = digest(envelope)
         if head is not None:
-            # A database upgraded from a schema without manifest history may
-            # still have only the current head.  Persist it before overwriting
-            # so a still-valid manifest keeps protecting its artifacts.
+            # Preserve an upgraded head's history until its release is archived.
             old_signed = (head.manifest_json or {}).get("signed") or {}
             old_expires = old_signed.get("expires_at")
             self._persist_manifest(
@@ -304,6 +302,12 @@ class ReleaseService:
             head.row_version += 1
             head.updated_at = now
         db.flush()
+        retention.enforce(
+            db,
+            project_id,
+            retention.effective_count(db, project_id, self.settings.release_retention_count),
+            protect={release.id},
+        )
         return envelope
 
     def get_channel(self, db, project_id, platform, arch, channel):

@@ -124,7 +124,7 @@ L10NFLOW_SECURE_COOKIES=false .venv/bin/l10nflow serve --bootstrap
 # L10NFLOW_EXTRACTOR_BRIDGE=/srv/l10nflow/adapters/extractor/extractor.v1.mjs
 ```
 
-发行保留由 `L10NFLOW_RELEASE_RETENTION_COUNT` 控制（默认 5）：只保留最新 N 个已发布版本，被渠道引用的版本不回收。
+本地发行按平台保留最新版本，`L10NFLOW_RELEASE_RETENTION_COUNT` 默认为 3。项目 `schedule` 配置可覆盖此值。当前渠道引用的版本仍受保护。
 
 缺少提取桥接时运行会进入 `CONFIG_BLOCKED` 并按间隔重试，不会静默成功。真实 T3/GT 桥接、模型调用和平台构建仍需对应部署输入。
 

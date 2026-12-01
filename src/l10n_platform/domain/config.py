@@ -44,6 +44,7 @@ class ScheduleConfig(Contract):
     enabled: bool = False
     build_execution: Literal["cloud", "local"] = "cloud"
     release_publish_mode: Literal["automatic", "manual"] = "automatic"
+    release_retention_count: int | None = Field(default=None, ge=0, le=1000)
     localization_pool_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     discover_interval_seconds: int = Field(default=900, ge=60, le=86400)
     lease_seconds: int = Field(default=120, ge=30, le=3600)

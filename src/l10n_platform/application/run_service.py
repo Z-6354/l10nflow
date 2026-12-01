@@ -42,7 +42,7 @@ from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRe
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
-from l10n_platform.release import versioning, windows_download
+from l10n_platform.release import retention, versioning, windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
     Artifact,
@@ -1358,6 +1358,14 @@ class RunService:
                             "state": "PUBLISHED",
                         },
                     }
+                retention.enforce(
+                    db,
+                    project.id,
+                    retention.effective_count(
+                        db, project.id, self.settings.release_retention_count
+                    ),
+                    protect={release.id},
+                )
                 return_result = {
                     "state": "PUBLISHED",
                     "version": release.version,

@@ -44,13 +44,21 @@ class NetworkClient:
         token=None,
         json=None,
         data=None,
+        content=None,
         headers=None,
         maximum_bytes=2097152,
         timeout=None,
         purpose="github",
         allowed_hosts=None,
     ):
-        validate_destination(url, purpose, allowed_hosts, self.github_api_base_url)
+        is_release_upload = purpose == "github_release_upload"
+        if is_release_upload and (
+            method != "POST" or not url.startswith("https://uploads.github.com/repos/")
+        ):
+            raise DomainError("DESTINATION_DENIED", 422, "GitHub Release 上传地址无效")
+        validate_destination(
+            url, "github" if is_release_upload else purpose, allowed_hosts, self.github_api_base_url
+        )
         accept = "application/vnd.github+json" if purpose == "github" else "application/json"
         request_headers = {
             "Accept": accept,
@@ -60,9 +68,10 @@ class NetworkClient:
         if headers:
             request_headers.update(headers)
         if token:
-            if not url.startswith(self.github_api_base_url + "/"):
+            if not (is_release_upload or url.startswith(self.github_api_base_url + "/")):
                 raise DomainError("DESTINATION_DENIED", 422, "凭据不能发送到其他来源")
             request_headers["Authorization"] = f"Bearer {token}"
+        stream_options = {"content": content} if content is not None else {}
         for egress in self.egresses():
             try:
                 with (
@@ -74,7 +83,7 @@ class NetworkClient:
                         timeout=httpx.Timeout(timeout or egress.timeout, connect=10),
                     ) as client,
                     client.stream(
-                        method, url, headers=request_headers, json=json, data=data
+                        method, url, headers=request_headers, json=json, data=data, **stream_options
                     ) as response,
                 ):
                     encoding = (response.headers.get("content-encoding") or "").strip().lower()
