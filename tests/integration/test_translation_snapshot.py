@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from l10n_platform.adapters.github.trusted_snapshot import SNAPSHOT_SCRIPT
 from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
+from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application.candidate_commit import CATALOGS, write_candidate
 from l10n_platform.application.source_workspace import materialize
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
@@ -34,6 +35,16 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypat
     (upstream / catalog).parent.mkdir(parents=True)
     (upstream / catalog).write_text('{"aaaaaaaa":"Settings"}')
     (upstream / "unrelated.txt").write_text("unrelated source blob")
+    config = "electron-builder.json"
+    upstream_url = "https://github.com/example/upstream"
+    (upstream / config).write_text(
+        json.dumps(
+            {
+                "homepage": upstream_url,
+                "publish": {"provider": "github", "owner": "example", "repo": "upstream"},
+            }
+        )
+    )
     git("add", ".")
     git("commit", "-m", "Parent")
     parent = git("rev-parse", "HEAD")
@@ -57,15 +68,18 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypat
 
     network = SimpleNamespace(egresses=lambda: [SimpleNamespace(proxy=None)])
     transport = GitHttpsSource(tmp_path, network, runner=runner)
-    transport.fetch_release(scoped, source_url, "v1", head, paths=[catalog, target])
+    transport.fetch_release(scoped, source_url, "v1", head, paths=[catalog, target, config])
     assert git("rev-parse", "--is-shallow-repository", cwd=scoped) == "true"
     local = git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", cwd=scoped)
     assert parent not in local and unrelated not in local
-    root = materialize(scoped, head, tmp_path / "extraction", paths=[catalog], scoped=True)
+    root = materialize(scoped, head, tmp_path / "extraction", paths=[catalog, config], scoped=True)
     assert json.loads((root / catalog).read_text()) == {"aaaaaaaa": "Settings"}
     assert not (root / "unrelated.txt").exists()
 
     files = {}
+    feed_url = "https://updates.example/api/public/v1/projects/demo/updates/windows"
+    detected = source_rules.scan(root)
+    assert [(row["rule"], row["path"]) for row in detected] == [("electron-publish", config)]
     timestamp = int(time.time())
     expected = write_candidate(
         scoped,
@@ -75,6 +89,8 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypat
         rendered=files,
         strip_workflows=True,
         orphan=True,
+        detected_update_sources=detected,
+        electron_update_url=feed_url,
     )
     assert git("rev-list", "--parents", "-n1", expected, cwd=scoped) == expected
     local = git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", cwd=scoped)
@@ -130,6 +146,11 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypat
     assert git("rev-list", "--parents", "-n1", ref, cwd=build) == expected
     assert git("show", f"{ref}:unrelated.txt", cwd=build) == "unrelated source blob"
     assert json.loads(git("show", f"{ref}:{target}", cwd=build)) == {"aaaaaaaa": "设置"}
+    assert json.loads(git("show", f"{ref}:{config}", cwd=build)) == {
+        "homepage": upstream_url,
+        "publish": {"provider": "generic", "url": feed_url},
+    }
+    assert json.loads((root / config).read_text())["publish"]["provider"] == "github"
     assert ".github/workflows/upstream.yml" not in git(
         "ls-tree", "-r", "--name-only", ref, cwd=build
     )

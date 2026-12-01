@@ -87,11 +87,13 @@ def git(*arguments, cwd):
     ).stdout.strip()
 
 
-def make_mirror(tmp_path, settings, project_id):
+def make_mirror(tmp_path, settings, project_id, *, files=None):
     source = tmp_path / f"upstream-{new_id()}"
     source.mkdir()
     git("init", "-b", "main", cwd=source)
     (source / "README.md").write_text("locked source\n", encoding="utf-8")
+    for path, content in (files or {}).items():
+        (source / path).write_text(content, encoding="utf-8")
     git("add", ".", cwd=source)
     git("commit", "-m", "initial", cwd=source)
     head = git("rev-parse", "HEAD", cwd=source)
@@ -139,7 +141,11 @@ def test_run_extracts_translates_and_writes(app, m2, tmp_path):
     missing = start(m2["admin"], project_id, m2["pool"]["id"])
     assert missing.status_code == 409
     assert missing.json()["code"] == "CAPABILITY_MISSING"
-    mirror, head = make_mirror(tmp_path, app.state.settings, project_id)
+    app.state.settings.extractor_source_paths = "README.md"
+    config = '{"publish":{"provider":"generic","url":"https://upstream.example/feed"}}'
+    mirror, head = make_mirror(
+        tmp_path, app.state.settings, project_id, files={"electron-builder.json": config}
+    )
     bind(app, project_id, head)
     extractor = FixtureExtractor(
         [unit("Settings", "nav", "settings"), unit("Save", "button", "save")]
@@ -161,15 +167,22 @@ def test_run_extracts_translates_and_writes(app, m2, tmp_path):
     assert [step["state"] for step in data["steps"]] == ["SUCCEEDED"] * 3
     assert data["steps"][0]["result"]["units"] == 2
     assert data["steps"][0]["result"]["source_head"] == head
+    detected = [{
+        "rule": "electron-publish", "path": "electron-builder.json", "field": "publish",
+        "provider": "generic", "url": "https://upstream.example/feed",
+    }]
+    assert data["steps"][0]["result"]["detected_update_sources"] == detected
     assert data["steps"][1]["result"]["translated"] == 2
     assert data["steps"][2]["result"]["files"]["web"]["entries"] == 2
     root, platforms, _ = extractor.calls[0]
     assert (root / "README.md").read_text(encoding="utf-8") == "locked source\n"
     assert platforms == ["web"]
+    assert (root / "electron-builder.json").read_text() == config
     generated = app.state.settings.workspace_root / project_id / "generated" / "web"
     assert (generated / "locales" / "zh-CN.json").is_file()
     with app.state.sessions() as db:
         assert db.scalar(select(func.count()).select_from(Translation)) == 2
+        assert db.get(Run, run_id).spec["detected_update_sources"] == detected
 
 
 def test_unexpected_run_error_records_safe_diagnostic(app, m2, tmp_path, monkeypatch):
@@ -711,11 +724,20 @@ def enable_localization(app, m2, head, platforms, **policy):
 
 @pytest.fixture
 def shared_release(app, m2, tmp_path, monkeypatch):
-    def prepare(platforms):
+    def prepare(platforms, *, include_updaters=False):
         upstream = tmp_path / "shared-upstream"
         upstream.mkdir()
         git("init", "-b", "main", cwd=upstream)
         (upstream / "README.md").write_text("locked source\n", encoding="utf-8")
+        homepage = "https://github.com/example/upstream"
+        desktop = {
+            "homepage": homepage,
+            "publish": {"provider": "github", "owner": "example", "repo": "upstream"},
+        }
+        mobile = {"expo": {"updates": {"enabled": True, "url": "https://u.expo.dev/demo"}}}
+        if include_updaters:
+            (upstream / "electron-builder.json").write_text(json.dumps(desktop), encoding="utf-8")
+            (upstream / "app.json").write_text(json.dumps(mobile), encoding="utf-8")
         paths = {}
         units = []
         for platform, app_name, key in (
@@ -742,6 +764,12 @@ def shared_release(app, m2, tmp_path, monkeypatch):
         mirror = tmp_path / "shared-upstream.git"
         git("clone", "--bare", str(upstream), str(mirror), cwd=tmp_path)
         pid = enable_localization(app, m2, head, platforms, build_execution="local")
+        if include_updaters:
+            with write_transaction(app.state.sessions) as db:
+                project = db.get(Project, pid)
+                project.page_visibility = "public"
+                slug = project.slug
+            monkeypatch.setattr(app.state.settings, "public_base_url", "https://updates.example")
         release = dict(
             github_release_id=201, repository="pingdotgg/t3code", tag="v2", commit_sha=head
         )
@@ -764,6 +792,21 @@ def shared_release(app, m2, tmp_path, monkeypatch):
             for path, expected in paths.items():
                 rendered = path.replace("en.json", "zh.json")
                 assert json.loads(git("show", f"{candidate}:{rendered}", cwd=repo)) == expected
+            if include_updaters:
+                candidate_desktop = json.loads(
+                    git("show", f"{candidate}:electron-builder.json", cwd=repo)
+                )
+                assert candidate_desktop["homepage"] == homepage
+                if "windows" in platforms:
+                    feed = f"https://updates.example/api/public/v1/projects/{slug}/updates/windows"
+                    assert candidate_desktop["publish"] == {"provider": "generic", "url": feed}
+                else:
+                    assert candidate_desktop == desktop
+                candidate_mobile = json.loads(git("show", f"{candidate}:app.json", cwd=repo))
+                assert candidate_mobile["expo"]["updates"] == {
+                    "enabled": False,
+                    "url": "https://u.expo.dev/demo",
+                }
             return {
                 "candidate_ref": f"refs/heads/l10nflow/candidate/{run_id}",
                 "github_repo_id": 999,
@@ -806,7 +849,7 @@ def shared_release(app, m2, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("platforms", [["android"], ["windows", "android"]])
 def test_scheduled_localization_shares_one_candidate(app, m2, shared_release, platforms):
-    fixture = shared_release(platforms)
+    fixture = shared_release(platforms, include_updaters=True)
     for now in (1000, 1900):
         assert fixture.scheduler.tick(now=now) == 1
     with app.state.sessions() as db:

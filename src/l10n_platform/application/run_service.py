@@ -23,6 +23,7 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     WORKFLOWS,
 )
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
+from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application import source_workspace
 from l10n_platform.application.candidate_commit import (
     CATALOGS,
@@ -534,6 +535,8 @@ class RunService:
             platforms = list(spec.get("platforms") or project.platforms)
             source_digest = spec.get("source_digest") or digest({"head": head})
         paths = self._source_paths(spec)
+        if paths:
+            paths = tuple(dict.fromkeys((*paths, *source_rules.SCAN_PATHS)))
 
         def materialize(mirror, *, scoped=False):
             return source_workspace.materialize(
@@ -629,7 +632,18 @@ class RunService:
             source_lock_id=head,
             guard=self._guard(run_id, token),
         )
+        detected = source_rules.scan(root)
+        desktop = sorted({"windows", "linux"}.intersection(available_platforms))
+        update_policy = {"disable_expo_ota": "android" in available_platforms}
+        base = (self.settings.public_base_url or "").rstrip("/")
+        if detected and desktop and base and project.page_visibility == "public":
+            suffix = desktop[0] if len(desktop) == 1 else "${os}"
+            update_policy["electron_update_url"] = (
+                f"{base}/api/public/v1/projects/{project.slug}/updates/{suffix}"
+            )
         return {
+            "detected_update_sources": detected,
+            "update_source_policy": update_policy,
             "snapshot_id": prepared["snapshot_id"],
             "digest": prepared["digest"],
             "units": len(prepared["unit_ids"]),
@@ -734,6 +748,14 @@ class RunService:
 
         head = spec["source_head"]
         rendered = {} if "PUBLISH_CATALOG" in spec["steps"] else None
+        detected = spec.get("detected_update_sources", ()) if rendered is None else ()
+        policy = spec.get("update_source_policy", {})
+        update_options = {
+            "detected_update_sources": detected,
+            "electron_update_url": policy.get("electron_update_url"),
+            "disable_expo_ota": policy.get("disable_expo_ota", False),
+        } if detected else {}
+        update_paths = source_rules.rewrite_paths(detected)
         if (
             isinstance(self.release_source, UpstreamReleaseSource)
             and isinstance(self.candidate_delivery, GithubCandidateDelivery)
@@ -761,6 +783,7 @@ class RunService:
                 else CATALOGS
             )
             paths = [*frozen, *(targets[path] for path in frozen if targets.get(path))]
+            paths.extend(update_paths)
             windows_policy = WINDOWS_PACKAGER_POLICY_V2 if "windows" in spec["platforms"] else None
             if windows_policy:
                 paths.append(WINDOWS_PACKAGER)
@@ -779,6 +802,7 @@ class RunService:
                     strip_workflows=True,
                     orphan=True,
                     windows_packager_policy=windows_policy,
+                    **update_options,
                 )
             if rendered is not None:
                 with self.sessions() as db:
@@ -823,7 +847,7 @@ class RunService:
                     project_id,
                     spec["upstream_release_id"],
                     head,
-                    self._source_paths(spec),
+                    (*self._source_paths(spec), *update_paths),
                     guard,
                 )
                 repo = Path(temporary)
@@ -856,6 +880,7 @@ class RunService:
                     rendered=rendered,
                     strip_workflows="build_execution" in spec
                     or "WINDOWS_BUILD" in spec.get("steps", ()),
+                    **update_options,
                 )
                 delivery = (
                     self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
@@ -883,6 +908,7 @@ class RunService:
                         and "windows" in extracted_platforms
                         else None
                     ),
+                    **update_options,
                 )
                 delivery = (
                     delivery_service.push(project_id, run_id, repo, candidate, guard)
@@ -1533,6 +1559,12 @@ class RunService:
             step = db.get(RunStep, step_id)
             if step is None:
                 raise LeaseLost
+            if step.name == "EXTRACT":
+                run.spec = {
+                    **run.spec,
+                    "detected_update_sources": result["detected_update_sources"],
+                    "update_source_policy": result["update_source_policy"],
+                }
             if step.name == "TRANSLATE" and "upstream_release_id" in run.spec:
                 result = dict(result)
                 accepted = result.pop("accepted_inputs", None)

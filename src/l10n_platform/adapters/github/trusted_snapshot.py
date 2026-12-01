@@ -2,6 +2,8 @@
 
 from textwrap import indent
 
+from l10n_platform.adapters.updates.source_rules import REWRITE_PATHS
+
 # The snapshot job never checks out or executes upstream files. Its write token
 # is scoped to the build repository and is unavailable in the read-only build job.
 SNAPSHOT_SCRIPT = r"""
@@ -70,7 +72,8 @@ with gzip.GzipFile(fileobj=io.BytesIO(patch)) as archive:
     raw = archive.read(32 * 1024 * 1024 + 1)
 require(len(raw) <= 32 * 1024 * 1024, 'Expanded patch exceeds size limit.')
 files = json.loads(raw)
-require(isinstance(files, dict) and 0 < len(files) <= 33, 'Invalid patch file list.')
+require(isinstance(files, dict) and 0 < len(files) <= __MAX_PATCH_FILES__,
+        'Invalid patch file list.')
 
 git('init', '--bare', 'snapshot')
 
@@ -122,7 +125,7 @@ if previous != commit:
     status = snapshot('push', f'--force-with-lease={ref}:{previous}', '--', url,
                       f'{commit}:{ref}', auth=True, check=False)
     require(status == 0 or remote_head() == commit, 'Snapshot push failed.')
-""".strip()
+""".strip().replace("__MAX_PATCH_FILES__", str(33 + len(REWRITE_PATHS)))
 
 
 SNAPSHOT_JOB = (
