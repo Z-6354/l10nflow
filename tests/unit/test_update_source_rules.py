@@ -75,6 +75,34 @@ def test_scan_known_sources_without_executing_or_modifying_files(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("path", "source", "rule", "field", "provider", "url"),
+    [
+        (
+            "app.config.ts",
+            'export default { updates: { url: "https://u.expo.dev/project" } }',
+            "expo-ota",
+            "updates.url",
+            "expo",
+            "https://u.expo.dev/project",
+        ),
+        (
+            "main.ts",
+            'autoUpdater.setFeedURL({ provider: "generic", url: "https://updates.example" })',
+            "electron-feed-call",
+            "autoUpdater.setFeedURL",
+            "generic",
+            "https://updates.example",
+        ),
+    ],
+)
+def test_scan_script_object_at_eof(tmp_path, path, source, rule, field, provider, url):
+    put(tmp_path, path, source)
+    assert source_rules.scan(tmp_path) == [
+        {"path": path, "rule": rule, "field": field, "provider": provider, "url": url}
+    ]
+
+
+@pytest.mark.parametrize(
     ("path", "original", "lookup"),
     [
         (

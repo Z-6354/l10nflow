@@ -255,7 +255,7 @@ def _quoted(token):
 def _object_fields(tokens, start):
     """Return immediate object property value tokens for the supported literal syntax."""
     depth, fields = 0, {}
-    for index in range(start, len(tokens) - 2):
+    for index in range(start, len(tokens)):
         word = tokens[index][0]
         if word in {"{", "(", "["}:
             depth += 1
@@ -263,7 +263,12 @@ def _object_fields(tokens, start):
             depth -= 1
             if depth == 0:
                 return fields
-        elif depth == 1 and tokens[index - 1][0] in {"{", ","} and tokens[index + 1][0] == ":":
+        elif (
+            depth == 1
+            and index + 2 < len(tokens)
+            and tokens[index - 1][0] in {"{", ","}
+            and tokens[index + 1][0] == ":"
+        ):
             key = _quoted(word) or word
             if key in fields:
                 return {}
