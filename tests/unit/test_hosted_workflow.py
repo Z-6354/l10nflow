@@ -1,3 +1,5 @@
+import yaml
+
 from l10n_platform.adapters.github.build_repository import PREVIOUS_DISPATCH_BLOBS
 from l10n_platform.adapters.github.trusted_hosted_workflow import (
     BUILD_ARCHES,
@@ -5,6 +7,20 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     WORKFLOWS,
     output_name,
 )
+
+
+def test_hosted_platforms_rebuild_snapshots_before_read_only_builds():
+    assert set(WORKFLOWS) == {"web", "windows", "linux", "android"}
+    for workflow in WORKFLOWS.values():
+        document = yaml.load(workflow, Loader=yaml.BaseLoader)
+        inputs = document["on"]["workflow_dispatch"]["inputs"]
+        assert inputs["patch_lock"]["default"] == ""
+        jobs = document["jobs"]
+        assert document["permissions"] == {"contents": "read"}
+        assert jobs["snapshot"]["permissions"] == {"contents": "write"}
+        assert jobs["build"]["needs"] == "snapshot"
+        assert "permissions" not in jobs["build"]
+        assert "SNAPSHOT_TOKEN" not in str(jobs["build"])
 
 
 def test_android_hosted_workflow_is_pinned_and_uses_apk_validation():

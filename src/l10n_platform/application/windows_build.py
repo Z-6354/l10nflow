@@ -1,5 +1,9 @@
 """Windows build handoff against an explicitly configured dedicated repository."""
 
+import base64
+import binascii
+import hashlib
+import json
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -13,6 +17,7 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import ARTIFACT_NAMES
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_LIMITS, write_candidate
+from l10n_platform.application.candidate_delivery import MAX_PATCH_BYTES
 from l10n_platform.domain.errors import DomainError
 
 
@@ -130,6 +135,11 @@ class WindowsBuild:
                     "candidate_sha": submitted["candidate_sha"],
                     "installer_version": submitted["installer_version"],
                     "dispatch_id": plan["dispatch_id"],
+                    **(
+                        {"patch_lock": json.dumps(submitted["patch_lock"], separators=(",", ":"))}
+                        if "patch_lock" in submitted
+                        else {}
+                    ),
                 },
             },
         )
@@ -140,6 +150,41 @@ class WindowsBuild:
                 rejected()
             raise
         guard()
+
+    def stage_patch(self, commit, encoded_patch, *, version, run_id, source_ids, guard):
+        lock = commit["patch_lock"]
+        try:
+            patch = base64.b64decode(encoded_patch or "", validate=True)
+        except (ValueError, binascii.Error):
+            raise DomainError("SOURCE_CONFLICT", 409, "补丁编码与冻结回执不一致") from None
+        if (
+            not 0 < len(patch) <= MAX_PATCH_BYTES
+            or hashlib.sha256(patch).hexdigest() != lock["patch_sha256"]
+            or lock["source_sha"] != commit["source_head"]
+        ):
+            raise DomainError("SOURCE_CONFLICT", 409, "补丁与冻结回执不一致")
+        if self.public_scope is not None and self.public_scope[1] != run_id:
+            raise DomainError("DESTINATION_DENIED", 409, "公开验收候选运行身份不符")
+        repo, token, preflight = self._authorize(source_ids, guard, submitting=True, dispatch=True)
+        transport = self.source_factory(
+            self.settings.workspace_root,
+            self.client.network,
+            timeout=self.settings.git_timeout_seconds,
+            guard=guard,
+        )
+        patch_commit, ref = transport.push_patch(
+            f"https://github.com/{repo}.git", token, run_id, patch, lock["timestamp"]
+        )
+        guard()
+        return {
+            "repository_id": self.target.repository_id,
+            "candidate_sha": commit["candidate_sha"],
+            "candidate_ref": ref,
+            "installer_version": version,
+            "workflow_id": preflight.get("workflow_id"),
+            "trigger": "dispatch",
+            "patch_lock": {**lock, "patch_commit": patch_commit, "patch_ref": ref},
+        }
 
     def submit(
         self,

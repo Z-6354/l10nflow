@@ -203,7 +203,37 @@ def _cleanup_stale(sources: Path):
             continue
 
 
-def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120, paths=()) -> Path:
+def _archive_scoped(mirror, head, target, temporary, *, timeout, paths):
+    # Git archive on a promisor repository can hydrate the entire commit, even
+    # with pathspecs. Archive an index-built tree containing only the selected blobs.
+    env = {**_environment(), "GIT_INDEX_FILE": str(temporary / "index")}
+
+    def git(*args, data=None):
+        try:
+            return subprocess.run(
+                ["git", "--git-dir", str(mirror), "--literal-pathspecs", *args],
+                input=data,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                timeout=timeout,
+                check=True,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            raise DomainError("SOURCE_INVALID", 409, "无法生成限定范围的源码归档") from None
+
+    entries = git("ls-tree", "-rz", head, "--", *paths)
+    if not entries:
+        raise DomainError("SOURCE_INVALID", 409, "配置的提取路径在来源中不存在")
+    git("update-index", "-z", "--index-info", data=entries)
+    tree = git("write-tree", "--missing-ok").decode().strip()
+    (temporary / "index").unlink()
+    _archive(mirror, tree, target, timeout=timeout)
+
+
+def materialize(
+    mirror: Path, head: str, sources: Path, *, timeout: int = 120, paths=(), scoped=False
+) -> Path:
     """Extract the locked commit into an immutable, content-addressed directory."""
     if not SHA.fullmatch(head):
         raise DomainError("SOURCE_INVALID", 409, "来源 HEAD 无效")
@@ -221,10 +251,13 @@ def materialize(mirror: Path, head: str, sources: Path, *, timeout: int = 120, p
     temporary = sources / f".{name}-{uuid.uuid4().hex}.tmp"
     temporary.mkdir(mode=0o700)
     try:
-        existing = _existing_paths(mirror, head, scope, timeout=timeout) if scope else ()
-        if scope and not existing:
-            raise DomainError("SOURCE_INVALID", 409, "配置的提取路径在来源中不存在")
-        _archive(mirror, head, archive_path, timeout=timeout, paths=existing)
+        if scoped and scope:
+            _archive_scoped(mirror, head, archive_path, temporary, timeout=timeout, paths=scope)
+        else:
+            existing = _existing_paths(mirror, head, scope, timeout=timeout) if scope else ()
+            if scope and not existing:
+                raise DomainError("SOURCE_INVALID", 409, "配置的提取路径在来源中不存在")
+            _archive(mirror, head, archive_path, timeout=timeout, paths=existing)
         try:
             if archive_path.stat().st_size > MAX_ARCHIVE:
                 raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码归档超过提取范围")

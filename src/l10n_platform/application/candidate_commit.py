@@ -33,7 +33,7 @@ WINDOWS_PACKAGER_LIMITS = {
 }
 
 
-def _apply_windows_compatibility(git, read_blob, head, directory, policy):
+def _apply_windows_compatibility(git, read_blob, head, directory, policy, rendered=None):
     entry = git("ls-tree", head, "--", WINDOWS_PACKAGER)
     prefix, separator, path = entry.partition("\t")
     fields = prefix.split()
@@ -50,7 +50,10 @@ def _apply_windows_compatibility(git, read_blob, head, directory, policy):
     if code.count(old) != 1:
         raise DomainError("SOURCE_CONFLICT", 409, "Windows 载荷兼容补丁未匹配唯一声明")
     payload = Path(directory) / "windows-packager.ts"
-    payload.write_bytes(code.replace(old, new).encode("utf-8"))
+    content = code.replace(old, new)
+    payload.write_bytes(content.encode("utf-8"))
+    if rendered is not None:
+        rendered[WINDOWS_PACKAGER] = content
     patched = git("hash-object", "-w", "--no-filters", str(payload))
     git("update-index", "--add", "--cacheinfo", f"100644,{patched},{WINDOWS_PACKAGER}")
 
@@ -67,6 +70,7 @@ def write_candidate(
     windows_packager_policy=None,
     generic=False,
     rendered=None,
+    orphan=False,
 ):
     targets = (
         {path: generic_catalog.target_path(path) for path in catalogs} if generic else CATALOGS
@@ -207,11 +211,18 @@ def write_candidate(
                 head,
                 temp,
                 windows_packager_policy,
+                rendered,
             )
         if windows_version is not None:
             payload = Path(temp) / "workflow.yml"
             payload.write_text(render_workflow(windows_version), encoding="utf-8")
             blob = git("hash-object", "-w", "--no-filters", str(payload))
             git("update-index", "--add", "--cacheinfo", f"100644,{blob},{WORKFLOW_PATH}")
-        tree = git("write-tree")
-        return git("commit-tree", tree, "-p", head, "-m", "Apply verified L10nFlow translations")
+        tree = git("write-tree", *(["--missing-ok"] if orphan else []))
+        return git(
+            "commit-tree",
+            tree,
+            *([] if orphan else ["-p", head]),
+            "-m",
+            "Apply verified L10nFlow translations",
+        )

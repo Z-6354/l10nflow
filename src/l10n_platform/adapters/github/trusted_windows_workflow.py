@@ -1,5 +1,6 @@
 """Render the sole workflow allowed on a Windows build candidate branch."""
 
+from l10n_platform.adapters.github.trusted_snapshot import SNAPSHOT_BUILD, SNAPSHOT_JOB
 from l10n_platform.adapters.github.windows_artifact import VERSION
 from l10n_platform.domain.errors import DomainError
 
@@ -114,6 +115,10 @@ DISPATCH_WORKFLOW = (
       dispatch_id:
         required: true
         type: string
+      patch_lock:
+        required: false
+        default: ''
+        type: string
       r2_upload_ticket:
         required: false
         default: ''
@@ -125,14 +130,16 @@ DISPATCH_WORKFLOW = (
 run-name: l10nflow:${{ inputs.candidate_sha }}:${{ inputs.installer_version }}:"""
         "${{ inputs.dispatch_id }}",
     )
+    .replace("jobs:\n  build:\n", "jobs:\n" + SNAPSHOT_JOB + "  build:\n" + SNAPSHOT_BUILD)
     .replace(
         "T3CODE_DESKTOP_VERSION: '__VERSION__'",
         "T3CODE_DESKTOP_VERSION: ${{ inputs.installer_version }}\n"
         "      L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}",
     )
     .replace(
-        "    steps:\n",
-        """    steps:
+        "      L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}\n    steps:\n",
+        """      L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
       - name: Validate locked dispatch inputs
         shell: pwsh
         run: |

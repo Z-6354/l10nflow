@@ -1,3 +1,8 @@
+import base64
+import gzip
+import hashlib
+import json
+
 from sqlalchemy import select
 
 from l10n_platform.adapters.github.repository import repository_name
@@ -10,6 +15,9 @@ from l10n_platform.storage.models import (
     RepositoryBinding,
     RepositoryJob,
 )
+
+MAX_PATCH_BYTES = 1024 * 1024
+MAX_PATCH_EXPANDED = 32 * 1024 * 1024
 
 
 class GithubCandidateDelivery:
@@ -57,6 +65,67 @@ class GithubCandidateDelivery:
         if not connection.enabled:
             raise DomainError("CREDENTIAL_REVOKED", 409, "本地化仓库连接已撤销")
         return (binding.id, owner, name, repo_id, target, connection.id, connection.installation_id)
+
+    @classmethod
+    def _patch_destination(cls, db, project_id):
+        project = db.get(Project, project_id)
+        saved = getattr(project, "build_repository", None) or {}
+        if not saved:
+            return cls._destination(db, project_id)
+        owner, name = saved.get("owner"), saved.get("name")
+        repository_id, installation_id = saved.get("repository_id"), saved.get("installation_id")
+        repo = repository_name(f"https://github.com/{owner}/{name}.git")
+        if (
+            not project.enabled
+            or project.page_visibility != "public"
+            or saved.get("public") is not True
+            or saved.get("installation_verified") is not True
+            or saved.get("branch") != f"projects/{project.slug}"
+            or not owner
+            or not name
+            or repo is None
+            or repo == repository_name(project.upstream_url)
+            or type(repository_id) is not int
+            or repository_id <= 0
+            or type(installation_id) is not int
+            or installation_id <= 0
+        ):
+            raise DomainError("CAPABILITY_MISSING", 409, "缺少已核验的共享构建仓配置")
+        return (
+            f"cloud:{project_id}",
+            owner,
+            name,
+            repository_id,
+            f"https://github.com/{owner}/{name}.git",
+            None,
+            installation_id,
+        )
+
+    def freeze_patch(self, project_id, head, candidate, timestamp, files, guard):
+        guard()
+        with self.sessions() as db:
+            destination = self._patch_destination(db, project_id)
+            project = db.get(Project, project_id)
+            repository = repository_name(project.upstream_url)
+            slug = project.slug
+        raw = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        patch = gzip.compress(raw, mtime=0)
+        if not files or len(raw) > MAX_PATCH_EXPANDED or len(patch) > MAX_PATCH_BYTES:
+            raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "译文补丁超过处理范围")
+        return {
+            "candidate_sha": candidate,
+            "source_head": head,
+            "github_repo_id": destination[3],
+            "patch_lock": {
+                "source_repository": repository,
+                "source_sha": head,
+                "project_slug": slug,
+                "timestamp": timestamp,
+                "patch_sha256": hashlib.sha256(patch).hexdigest(),
+            },
+            "_translation_patch": base64.b64encode(patch).decode("ascii"),
+            "_delivery_destination": destination,
+        }
 
     def _push_git_data(self, project_id, run_id, directory, sha, guard):
         import subprocess
@@ -156,7 +225,11 @@ class GithubCandidateDelivery:
 
     def authorize_receipt(self, db, project_id, destination):
         # The caller supplies the same BEGIN IMMEDIATE transaction that persists the receipt.
-        if self._destination(db, project_id) != destination:
+        if destination and destination[0] == f"cloud:{project_id}":
+            actual = self._patch_destination(db, project_id)
+        else:
+            actual = self._destination(db, project_id)
+        if actual != tuple(destination or ()):
             raise DomainError("SOURCE_CONFLICT", 409, "本轮汉化交付的仓库绑定已变更")
 
     def push(self, project_id, run_id, directory, sha, guard):

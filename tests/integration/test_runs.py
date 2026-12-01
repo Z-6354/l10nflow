@@ -642,7 +642,9 @@ def test_scheduler_queues_the_locked_release_for_translation(
             assert delivery_calls == [run.spec["frozen_catalogs"][catalog]]
             assert "accepted_inputs" not in result["steps"][1]["result"]
             assert "frozen_catalogs" not in result
-        assert (extractor.calls[0][0] / "README.md").read_text() == "new release source"
+        extracted = extractor.calls[0][0]
+        assert json.loads((extracted / catalog).read_text()) == {"aaaaaaaa": "Settings"}
+        assert not (extracted / "README.md").exists()
 
 
 @pytest.mark.parametrize("execution", [None, "local"])
