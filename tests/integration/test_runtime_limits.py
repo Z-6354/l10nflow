@@ -2,12 +2,12 @@ import time
 
 import pytest
 from argon2 import extract_parameters
+from conftest import BOOTSTRAP, PASSWORD
 from sqlalchemy import select
 
 from l10n_platform.release import versioning
 from l10n_platform.storage.models import Admin, BuildJob, Deployment, LoginThrottle
 from l10n_platform.storage.transactions import write_transaction
-from conftest import BOOTSTRAP, PASSWORD
 
 PREFIX = "/api/admin/v1"
 
