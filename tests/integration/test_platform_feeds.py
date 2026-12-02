@@ -721,3 +721,5 @@ def test_public_project_includes_older_platform_and_orders_by_published_at(app, 
     assert "windows" in by_platform
     assert by_platform["windows"]["version"] == "1.0.1"
     assert by_platform["linux"]["version"] == "1.0.2"
+    stamps = [item["published_at"] or item["created_at"] for item in releases]
+    assert stamps == sorted(stamps, reverse=True)

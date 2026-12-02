@@ -144,6 +144,13 @@ def project(
             if latest_for_platform is not None:
                 releases.append(latest_for_platform)
                 present.add(platform_name)
+        releases.sort(
+            key=lambda item: (
+                item.published_at if item.published_at is not None else item.created_at,
+                item.id,
+            ),
+            reverse=True,
+        )
     return result(
         request,
         {

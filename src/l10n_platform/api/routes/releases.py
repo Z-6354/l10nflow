@@ -174,12 +174,14 @@ def publish_release(
         record = lock.get("hosted_download") or {}
         expected_artifacts = [record.get("artifact_id")]
         receipt = None
+        matched_run = None
         for run in db.scalars(select(Run).where(Run.project_id == project_id)):
             checkpoint = (run.spec or {}).get("android_publish") or {}
             if checkpoint.get("version") == release.version and checkpoint.get(
                 "artifact_id"
             ) == record.get("artifact_id"):
                 receipt = checkpoint.get("manifest")
+                matched_run = run
                 break
         if release.state == "PUBLISHED":
             if (
@@ -189,7 +191,10 @@ def publish_release(
             ):
                 raise DomainError("SOURCE_CONFLICT", 409, "Android 发布重放输入与不可变回执不一致")
             return result(request, release_data(release))
-        if body.source_sha not in (None, release.source_sha):
+        expected_upstream = (
+            versioning.upstream_sha(matched_run) if matched_run is not None else release.source_sha
+        )
+        if body.source_sha not in (None, release.source_sha, expected_upstream):
             raise DomainError("SOURCE_CONFLICT", 409, "Android 发行来源未锁定")
         project = db.get(Project, project_id)
         if project is None or not project.enabled or project.page_visibility != "public":
@@ -208,6 +213,8 @@ def publish_release(
         ):
             raise DomainError("ARTIFACT_MISMATCH", 409, "Android 制品与发行锁不一致")
         artifact.visibility = "public"
+        if expected_upstream:
+            release.source_sha = expected_upstream
         release.state, release.published_at = "PUBLISHED", int(time.time())
         from l10n_platform.policies import resolve_channel_arch
 

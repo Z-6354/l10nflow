@@ -1940,6 +1940,7 @@ class RunService:
                     "shared_candidate",
                     "candidate_destination",
                     "write_summary",
+                    "frozen_catalogs",
                 )
                 if key in spec
             }
@@ -1949,9 +1950,10 @@ class RunService:
             retried = Run(
                 project_id=run.project_id,
                 kind=run.kind,
-                state="QUEUED",
+                state="PENDING",
                 phase="QUEUED",
                 spec=child_spec,
+                created_by=run.created_by,
                 created_at=now,
                 updated_at=now,
             )
@@ -1974,6 +1976,8 @@ class RunService:
                 (run.project_id, upstream_release_id, scheduled_platform),
             )
             if link is not None:
+                if link.run_id != run.id:
+                    raise DomainError("CONFLICT", 409, "该运行已有更新的重试记录")
                 link.run_id = retried.id
             else:
                 db.add(

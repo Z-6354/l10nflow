@@ -98,15 +98,27 @@ export function ReleaseOps({ project }: { project: Project }) {
     };
   }, [load]);
 
+  const current = releases.find((row) => row.id === releaseId);
+  const targetPlatform =
+    current?.platform && current.platform !== "legacy"
+      ? current.platform
+      : platform;
+
   useEffect(() => {
     const match = channels.find(
       (row) =>
-        row.platform === platform &&
+        row.platform === targetPlatform &&
         row.arch === arch &&
         row.channel === channel,
     );
     setSequence(String(match?.sequence ?? 0));
-  }, [channels, platform, arch, channel]);
+  }, [channels, targetPlatform, arch, channel]);
+
+  useEffect(() => {
+    if (current?.platform && current.platform !== "legacy") {
+      setPlatform(current.platform);
+    }
+  }, [current?.id, current?.platform]);
 
   useEffect(() => {
     if (source) return;
@@ -114,7 +126,6 @@ export function ReleaseOps({ project }: { project: Project }) {
     if (value) setSource(value);
   }, [project, source]);
 
-  const current = releases.find((row) => row.id === releaseId);
   const releaseArtifacts = current
     ? artifacts.filter((row) => row.release_id === current.id)
     : [];
@@ -183,7 +194,6 @@ export function ReleaseOps({ project }: { project: Project }) {
 
   async function createBuild() {
     if (!current) return;
-    const targetPlatform = current.platform || platform;
     await act(async () => {
       const created = await api<Build>(`/projects/${project.id}/builds`, {
         method: "POST",
@@ -202,7 +212,6 @@ export function ReleaseOps({ project }: { project: Project }) {
 
   async function publishChannel() {
     if (!current) return;
-    const targetPlatform = current.platform || platform;
     await act(
       () =>
         api(
@@ -300,7 +309,9 @@ export function ReleaseOps({ project }: { project: Project }) {
                         const nextId = e.target.value;
                         setReleaseId(nextId);
                         const match = releases.find((row) => row.id === nextId);
-                        if (match) setPlatform(match.platform);
+                        if (match?.platform && match.platform !== "legacy") {
+                          setPlatform(match.platform);
+                        }
                       }}
                     >
                       {releases.map((row) => (
@@ -389,7 +400,8 @@ export function ReleaseOps({ project }: { project: Project }) {
                 <label>
                   平台
                   <select
-                    value={platform}
+                    value={targetPlatform}
+                    disabled={Boolean(current && current.platform !== "legacy")}
                     onChange={(e) => setPlatform(e.target.value)}
                   >
                     {project.platforms.map((value) => (

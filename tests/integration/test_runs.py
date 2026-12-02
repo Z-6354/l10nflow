@@ -2059,6 +2059,7 @@ def test_retry_failed_hosted_run_rebinds_upstream_and_reuses_reserved_release(ap
                 "scheduled_platform": "windows",
                 "steps": ["WINDOWS_BUILD", "PUBLISH"],
                 "shared_candidate": {"candidate_sha": "b" * 40},
+                "frozen_catalogs": {"zh-CN": {"a": "b"}},
             },
             created_at=1000,
             updated_at=1001,
@@ -2079,10 +2080,24 @@ def test_retry_failed_hosted_run_rebinds_upstream_and_reuses_reserved_release(ap
     assert resp.status_code == 202, resp.text
     retried_id = resp.json()["data"]["id"]
     assert retried_id != failed_id
-    assert resp.json()["data"]["state"] == "QUEUED"
-    with app.state.sessions() as db:
+    assert resp.json()["data"]["state"] == "PENDING"
+    assert admin.post(f"/api/admin/v1/runs/{failed_id}/retry").status_code == 409
+    claimed = app.state.runs.claim(10)
+    assert [item[0] for item in claimed] == [retried_id]
+    with app.state.sessions.begin() as db:
         link = db.get(UpstreamPlatformRun, (project_id, 9001, "windows"))
         assert link is not None and link.run_id == retried_id
+        retried_row = db.get(Run, retried_id)
+        assert retried_row.spec.get("frozen_catalogs") == {"zh-CN": {"a": "b"}}
+        retried_row.state = "FAILED"
+    resp2 = admin.post(f"/api/admin/v1/runs/{retried_id}/retry")
+    assert resp2.status_code == 202, resp2.text
+    retried2_id = resp2.json()["data"]["id"]
+    # Replaying the older failed run_id must not hijack the newer UpstreamPlatformRun link.
+    assert admin.post(f"/api/admin/v1/runs/{failed_id}/retry").status_code == 409
+    with app.state.sessions() as db:
+        link = db.get(UpstreamPlatformRun, (project_id, 9001, "windows"))
+        assert link is not None and link.run_id == retried2_id
 
 
 def test_preupgrade_reserved_android_checkpoint_updates_source_sha_to_upstream(app, m2):
@@ -2147,3 +2162,75 @@ def test_preupgrade_reserved_android_checkpoint_updates_source_sha_to_upstream(a
             db.scalar(select(Release).where(Release.project_id == project_id)).source_sha
             == "a" * 40
         )
+
+
+def test_preupgrade_reserved_android_direct_admin_publish_updates_source_sha_to_upstream(app, m2):
+    from l10n_platform.release.service import initialize_signing_key
+    from l10n_platform.storage.models import Release
+
+    app.state.settings.public_base_url = "https://downloads.example.test"
+    initialize_signing_key(app.state.settings.signing_key_file)
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        proj = db.get(Project, project_id)
+        proj.enabled = True
+        proj.page_visibility = "public"
+        proj_slug = proj.slug
+        release = Release(
+            project_id=project_id,
+            platform="android",
+            version="1.0.1",
+            source_sha="b" * 40,
+            state="RESERVED",
+            created_at=100,
+        )
+        db.add(release)
+        db.flush()
+        artifact = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"apk-bytes",
+            "installer",
+            stage="final",
+            candidate_sha="b" * 40,
+            release_id=release.id,
+        )
+        release.release_lock = {
+            "delivery_intent": "android_website",
+            "hosted_download": {
+                "artifact_id": artifact.id,
+                "kind": "installer",
+                "sha256": artifact.sha256,
+                "candidate_sha": "b" * 40,
+            },
+        }
+        db.add(
+            Run(
+                project_id=project_id,
+                kind="LOCALIZE",
+                state="RUNNING",
+                phase="PUBLISH",
+                spec={
+                    "source_head": "a" * 40,
+                    "shared_candidate": {"candidate_sha": "b" * 40, "source_head": "a" * 40},
+                    "android_publish": {"version": "1.0.1", "artifact_id": artifact.id},
+                },
+                created_at=100,
+                updated_at=100,
+            )
+        )
+        artifact_id = artifact.id
+
+    resp = admin.post(
+        f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
+        json={"platform": "android", "artifact_ids": [artifact_id]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["source_sha"] == "a" * 40
+    from l10n_platform.policies import resolve_channel_arch
+
+    arch = resolve_channel_arch(app.state.settings, "android")
+    channel = admin.get(f"/api/public/v1/projects/{proj_slug}/channels/android/{arch}/stable.json")
+    assert channel.status_code == 200, channel.text
+    assert channel.json()["signed"]["release"]["upstream_commit"] == "a" * 40

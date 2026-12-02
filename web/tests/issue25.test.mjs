@@ -202,6 +202,72 @@ test("build uses the selected release's version and runs the created build", asy
   ]);
 });
 
+test("legacy release uses selected valid platform and channel publish uses release platform sequence", async (t) => {
+  const releases = [
+    {
+      id: "r-linux",
+      version: "1.0.22",
+      state: "RESERVED",
+      platform: "linux",
+    },
+    {
+      id: "r-legacy",
+      version: "1.0.23",
+      state: "RESERVED",
+      platform: "legacy",
+    },
+  ];
+  const channels = [
+    { platform: "web", arch: "x64", channel: "stable", sequence: 2 },
+    { platform: "linux", arch: "x64", channel: "stable", sequence: 7 },
+  ];
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (options.method === "POST") {
+      requests.push([url, options.body && JSON.parse(options.body)]);
+      return response({ id: "build-2" });
+    }
+    if (url.endsWith("/releases")) return response(releases);
+    if (url.endsWith("/channels")) return response(channels);
+    return response([]);
+  });
+  const render = await mount("admin/ReleaseOps", "ReleaseOps", {
+    project: {
+      id: "p1",
+      platforms: ["web", "linux"],
+      operation: {
+        repository: { verified_refs: { "refs/heads/main": "a".repeat(40) } },
+      },
+    },
+  });
+  await setImmediate();
+  render();
+  await setImmediate();
+  const publishChannelBtn = button(render(), "发布渠道");
+  publishChannelBtn.onClick();
+  await setImmediate();
+  const [select] = elements(
+    render(),
+    (node) => node.type === "select" && node.props.value === releases[0].id,
+  );
+  select.props.onChange({ target: { value: releases[1].id } });
+  await setImmediate();
+  const create = button(render(), "构建并验收");
+  create.onClick();
+  await setImmediate();
+  assert.deepEqual(requests[0], [
+    "/api/admin/v1/projects/p1/channels/linux/x64/stable",
+    {
+      release_version: "1.0.22",
+      artifact_ids: [],
+      compatibility: {},
+      expected_sequence: 7,
+    },
+  ]);
+  assert.equal(requests[1][0], "/api/admin/v1/projects/p1/builds");
+  assert.equal(requests[1][1].platform, "linux");
+});
+
 test("shows current releases across platforms and keeps distinct historical releases", async (t) => {
   function release(platform, version) {
     const id = `${platform}-${version}`;
