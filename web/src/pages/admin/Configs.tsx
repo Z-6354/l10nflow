@@ -19,7 +19,9 @@ const kindNames: Record<Kind, string> = {
 export function ConfigEditor({ project }: { project: Project | null }) {
   const [kind, setKind] = useState<Kind>("translation");
   const [config, setConfig] = useState<Config | null>(null);
-  const [effective, setEffective] = useState<Record<string, EffectiveItem>>({});
+  const [fallbackValues, setFallbackValues] = useState<Record<string, unknown>>(
+    {},
+  );
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -80,9 +82,33 @@ export function ConfigEditor({ project }: { project: Project | null }) {
     ])
       .then(([head, eff, defaults]) => {
         if (!active) return;
+        const inherited = eff[kind];
+        let fallback = inherited?.content ?? defaults[kind];
+        if (
+          project &&
+          kind === "translation" &&
+          inherited?.source === "global" &&
+          inherited.content
+        ) {
+          const {
+            max_items,
+            max_input_tokens,
+            max_output_tokens,
+            concurrency,
+            quality_attempts,
+          } = inherited.content;
+          fallback = {
+            locale: defaults.translation.locale,
+            max_items,
+            max_input_tokens,
+            max_output_tokens,
+            concurrency,
+            quality_attempts,
+          };
+        }
         setConfig(head);
-        setEffective(eff);
-        setValues(head.content ?? eff[kind]?.content ?? defaults[kind]);
+        setFallbackValues(fallback);
+        setValues(head.content ?? fallback);
       })
       .catch((e) => {
         if (active) setError(errorText(e));
@@ -129,7 +155,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
     try {
       const head = await api<Config>(`/configs/export?${query}`);
       setConfig(head);
-      setValues(head.content ?? effective[kind]?.content ?? values);
+      setValues(head.content ?? fallbackValues);
       setConflict(false);
     } catch (e) {
       setError(errorText(e));

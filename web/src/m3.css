@@ -74,6 +74,9 @@
   border-radius: 8px;
   padding: 26px;
 }
+.public-release + .public-release {
+  margin-top: 12px;
+}
 .release-heading {
   display: flex;
   align-items: flex-start;
