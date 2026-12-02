@@ -196,3 +196,40 @@ def test_network_and_schedule_validation(admin):
         ).status_code
         == 422
     )
+
+
+def test_config_defaults_honor_policies_and_project_onboarding_locale(app, admin):
+    from l10n_platform.policies import LOCALIZATION, RELEASE
+    from l10n_platform.storage.models import Project
+    from l10n_platform.storage.transactions import write_transaction
+
+    global_resp = admin.get(f"{PREFIX}/configs/defaults")
+    assert global_resp.status_code == 200
+    global_data = global_resp.json()["data"]
+    assert global_data["translation"]["locale"] == LOCALIZATION.default_locale
+    assert global_data["schedule"]["discover_interval_seconds"] == (
+        RELEASE.schedule.discover_interval_seconds
+    )
+    assert global_data["template"] == {
+        "id": LOCALIZATION.default_template.id,
+        "version": LOCALIZATION.default_template.version,
+    }
+
+    with write_transaction(app.state.sessions) as db:
+        project = Project(
+            slug="custom-locale-proj",
+            name="Custom Locale",
+            adapter_id="generic",
+            upstream_url="https://github.com/owner/repo",
+            owner="owner",
+            repo_name="repo",
+            platforms=["web"],
+            onboarding={"locale": "fr-CA"},
+        )
+        db.add(project)
+        db.flush()
+        project_id = project.id
+
+    proj_resp = admin.get(f"{PREFIX}/configs/defaults?project_id={project_id}")
+    assert proj_resp.status_code == 200
+    assert proj_resp.json()["data"]["translation"]["locale"] == "fr-CA"

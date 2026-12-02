@@ -25,6 +25,41 @@ def schemas(request: Request, actor: Actor):
     )
 
 
+@router.get("/configs/defaults")
+def defaults(request: Request, db: DB, actor: Actor, project_id: str | None = None):
+    from l10n_platform.domain.config import (
+        NetworkConfig,
+        ScheduleConfig,
+        TemplateConfig,
+        TranslationConfig,
+    )
+    from l10n_platform.domain.errors import DomainError
+    from l10n_platform.policies import LOCALIZATION, T3
+    from l10n_platform.storage.models import Project
+
+    locale = LOCALIZATION.default_locale
+    if project_id is not None:
+        project = db.get(Project, project_id)
+        if project is None:
+            raise DomainError("NOT_FOUND", 404, "项目不存在")
+        onboarding_locale = (
+            project.onboarding.get("locale") if isinstance(project.onboarding, dict) else None
+        )
+        if isinstance(onboarding_locale, str) and onboarding_locale:
+            locale = onboarding_locale
+        elif project.adapter_id == "t3code":
+            locale = T3.locale
+    return result(
+        request,
+        {
+            "translation": TranslationConfig(locale=locale).model_dump(),
+            "schedule": ScheduleConfig().model_dump(),
+            "template": TemplateConfig().model_dump(),
+            "network": NetworkConfig().model_dump(),
+        },
+    )
+
+
 @router.post("/configs/validate")
 def validate(body: ConfigInput, request: Request, actor: Actor):
     return result(request, {"valid": True, "content": validate_config(body.kind, body.content)})

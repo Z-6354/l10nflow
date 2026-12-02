@@ -16,15 +16,6 @@ const kindNames: Record<Kind, string> = {
   schedule: "运行调度",
   template: "说明模板",
 };
-
-const defaultTranslation = {
-  max_items: 40,
-  max_input_tokens: 8192,
-  max_output_tokens: 8192,
-  concurrency: 8,
-  quality_attempts: 3,
-  locale: "zh-CN",
-};
 export function ConfigEditor({ project }: { project: Project | null }) {
   const [kind, setKind] = useState<Kind>("translation");
   const [config, setConfig] = useState<Config | null>(null);
@@ -83,43 +74,15 @@ export function ConfigEditor({ project }: { project: Project | null }) {
           ? `/projects/${project.id}/configs/effective`
           : "/configs/effective",
       ),
-      api<{ default_locale: string; t3_locale: string }>(
-        "/projects/onboard/options",
-      ).catch(() => null),
+      api<Record<Kind, Record<string, unknown>>>(
+        `/configs/defaults${project ? `?project_id=${encodeURIComponent(project.id)}` : ""}`,
+      ),
     ])
-      .then(([head, eff, opts]) => {
+      .then(([head, eff, defaults]) => {
         if (!active) return;
-        const fallbackLocale =
-          (project?.adapter_id === "t3code"
-            ? opts?.t3_locale
-            : opts?.default_locale) ??
-          opts?.default_locale ??
-          "";
         setConfig(head);
         setEffective(eff);
-        setValues(
-          head.content ??
-            eff[kind]?.content ??
-            (kind === "translation"
-              ? {
-                  ...defaultTranslation,
-                  ...(fallbackLocale ? { locale: fallbackLocale } : {}),
-                }
-              : kind === "schedule"
-                ? {
-                    enabled: false,
-                    discover_interval_seconds: 900,
-                    lease_seconds: 120,
-                    heartbeat_seconds: 30,
-                  }
-                : kind === "template"
-                  ? { id: "localization-readme", version: "1.0.0" }
-                  : {
-                      github: { mode: "proxy_required", profile_refs: [] },
-                      models: { mode: "proxy_required", profile_refs: [] },
-                      build_deps: { mode: "proxy_required", profile_refs: [] },
-                    }),
-        );
+        setValues(head.content ?? eff[kind]?.content ?? defaults[kind]);
       })
       .catch((e) => {
         if (active) setError(errorText(e));
@@ -330,7 +293,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
                 )}
                 <label>
                   目标语言
-                  <input value={String(values.locale || defaultTranslation.locale)} readOnly />
+                  <input value={String(values.locale ?? "")} readOnly />
                 </label>
               </div>
               <div className="notice">
