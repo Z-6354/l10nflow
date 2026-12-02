@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Languages, Play, RefreshCw, XCircle } from "lucide-react";
-import { api, errorText } from "../../api/client";
+import { api, apiList, errorText } from "../../api/client";
 import type { Project, ResourcePool, RunStep, RunView } from "../../api/client";
 import { RunStatistics } from "./RunStatistics";
 import { Message } from "../../components/Message";
@@ -98,7 +98,7 @@ export function LocalizationRuns({ project }: { project: Project }) {
   const load = useCallback(
     async (signal?: AbortSignal) => {
       const [poolRows, runRows] = await Promise.all([
-        api<ResourcePool[]>("/resource-pools", { signal }),
+        apiList<ResourcePool>("/resource-pools", { signal }),
         api<RunView[]>(`/projects/${project.id}/runs`, { signal }),
       ]);
       const usable = poolRows.filter(

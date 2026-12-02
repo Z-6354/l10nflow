@@ -219,7 +219,9 @@ class PreviewBuild:
             if platform == "android":
                 validate_apk(artifact, size, settings=self.settings)
             else:
-                verify_windows_installer(artifact, receipt["version"], guard=lambda: None)
+                verify_windows_installer(
+                    artifact, receipt["version"], guard=lambda: None, settings=self.settings
+                )
         except (ValueError, TypeError, KeyError, OSError, zipfile.BadZipFile):
             raise DomainError("ARTIFACT_MISMATCH", 409, "构建制品或回执无效") from None
 

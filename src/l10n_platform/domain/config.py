@@ -16,7 +16,7 @@ class TranslationConfig(Contract):
     max_items: int = Field(default=40, ge=1, le=200)
     max_input_tokens: int = Field(default=8192, ge=128, le=2000000)
     max_output_tokens: int = Field(default=8192, ge=128, le=2000000)
-    concurrency: int = Field(default=2, ge=1, le=16)
+    concurrency: int = Field(default=8, ge=1, le=16)
     quality_attempts: int = Field(default=3, ge=1, le=3)
     locale: Literal["zh-CN"] = "zh-CN"
 

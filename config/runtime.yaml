@@ -136,7 +136,6 @@ github_per_page: 100
 github_max_pages: 1000
 github_actions_max_pages: 10
 github_actions_dispatch_clock_skew_seconds: 60
-github_actions_redirect_max_bytes: 65536
 github_rate_limit_default_retry_seconds: 60
 github_rate_limit_max_retry_seconds: 2592000
 github_jwt_skew_seconds: 30

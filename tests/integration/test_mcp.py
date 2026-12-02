@@ -18,6 +18,12 @@ from l10n_platform.mcp_server import AdminClient
 
 def test_stdio_mcp_uses_live_admin_api(app, admin, m2):
     app.state.settings.secure_cookies = False
+    app.state.settings.api_max_page_limit = 1
+    second_pool = admin.post(
+        "/api/admin/v1/resource-pools",
+        json={"name": "second-pool", "routes": m2["pool"]["routes"]},
+    )
+    assert second_pool.status_code == 201, second_pool.text
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
@@ -55,6 +61,18 @@ def test_stdio_mcp_uses_live_admin_api(app, admin, m2):
                 "list_deployments",
                 "list_releases",
             } <= tools
+            pools = await session.call_tool("list_resource_pools", {})
+            assert not pools.isError, pools.content
+            page = pools.structuredContent
+            assert [row["id"] for row in page["data"]] == [m2["pool"]["id"]]
+            pools = await session.call_tool(
+                "list_resource_pools", {"cursor": page["meta"]["next_cursor"]}
+            )
+            assert not pools.isError, pools.content
+            assert [row["id"] for row in pools.structuredContent["data"]] == [
+                second_pool.json()["data"]["id"]
+            ]
+            assert pools.structuredContent["meta"].get("next_cursor") is None
             key = str(uuid4())
             params = {
                 "project": {

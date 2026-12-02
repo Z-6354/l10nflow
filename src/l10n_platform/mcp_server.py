@@ -160,9 +160,10 @@ def create_server(admin):
         }
 
     @server.tool()
-    async def list_resource_pools() -> dict[str, Any]:
-        """List resource pools and their project ownership."""
-        return await admin.call("GET", "/resource-pools")
+    async def list_resource_pools(cursor: str | None = None) -> dict[str, Any]:
+        """List resource pools. Pass meta.next_cursor to read the next page."""
+        params = {"cursor": cursor} if cursor is not None else {}
+        return await admin.call("GET", "/resource-pools", params=params)
 
     @server.tool()
     async def start_run(project_id: UUID, pool_id: UUID) -> dict[str, Any]:

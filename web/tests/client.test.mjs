@@ -1,6 +1,6 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { api, apiPage, setIdentity } from "../src/api/client.ts";
+import { api, apiCursorPage, apiList, setIdentity } from "../src/api/client.ts";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -8,38 +8,49 @@ afterEach(() => {
   setIdentity(null);
 });
 
-test("paginated requests retain cursors after the first 200 projects", async () => {
-  let page = 0;
+for (const path of ["/projects", "/projects/test/releases", "/accounts"]) {
+  test(`${path} collects all rows with a server page limit of 25`, async () => {
+    const rows = Array.from({ length: 205 }, (_, id) => ({ id }));
+    const cursorFor = (index) => `游标:${index}&next`;
+    let start = 0;
+    globalThis.fetch = async (url) => {
+      const parsed = new URL(String(url), "https://example.invalid");
+      assert.equal(parsed.pathname, `/api/admin/v1${path}`);
+      assert.equal(
+        parsed.searchParams.get("cursor"),
+        start ? cursorFor(start) : null,
+      );
+      if (parsed.searchParams.has("limit")) {
+        return Response.json({ code: "CONFIG_INVALID" }, { status: 422 });
+      }
+      const data = rows.slice(start, start + 25);
+      start += 25;
+      return Response.json({
+        data,
+        meta: {
+          request_id: "test",
+          next_cursor: start < rows.length ? cursorFor(start) : null,
+        },
+      });
+    };
+    assert.deepEqual(await apiList(path), rows);
+  });
+}
+
+test("a resumed project list sends only its encoded cursor", async () => {
+  const cursor = '项目 & "游标"';
   globalThis.fetch = async (url) => {
     const parsed = new URL(String(url), "https://example.invalid");
-    assert.equal(
-      parsed.searchParams.get("cursor"),
-      page === 0 ? null : String(page * 50),
-    );
-    const start = page++ * 50;
-    const data = Array.from({ length: Math.min(50, 205 - start) }, (_, i) => ({
-      id: start + i,
-    }));
+    assert.equal(parsed.pathname, "/api/admin/v1/projects");
+    assert.deepEqual([...parsed.searchParams], [["cursor", cursor]]);
     return Response.json({
-      data,
-      meta: {
-        request_id: "test",
-        next_cursor: start + 50 < 205 ? String(start + 50) : null,
-      },
+      data: [{ id: "second" }],
+      meta: { request_id: "test" },
     });
   };
-  const projects = [];
-  let cursor = null;
-  do {
-    const response = await apiPage(
-      `/projects?limit=50${cursor ? `&cursor=${cursor}` : ""}`,
-    );
-    projects.push(...response.data);
-    cursor = response.meta.next_cursor;
-  } while (cursor);
-  assert.equal(projects.length, 205);
-  assert.equal(new Set(projects.map((p) => p.id)).size, 205);
-  assert.equal(projects[204].id, 204);
+  assert.deepEqual((await apiCursorPage("/projects", cursor)).data, [
+    { id: "second" },
+  ]);
 });
 
 test("aborted requests reject instead of delivering a late response", async () => {

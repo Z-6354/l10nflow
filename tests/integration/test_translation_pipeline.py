@@ -1,7 +1,7 @@
 import json
 import time
 from hashlib import sha256
-from threading import Event, Lock
+from threading import Barrier, Event, Lock
 
 import httpx
 import pytest
@@ -276,6 +276,27 @@ def single_account_pool(m2):
     )
     assert response.status_code == 201, response.text
     return response.json()["data"]["id"]
+
+
+def test_omitted_project_concurrency_runs_eight_batches_at_once(app, m2):
+    pid = m2["project_id"]
+    response = m2["admin"].post(
+        f"{PREFIX}/projects/{pid}/configs/translation/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"max_items": 1}},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["content"]["concurrency"] == 8
+    pool_id = single_account_pool(m2)
+    fake = m2["fake"]
+    fake.barrier = Barrier(8, timeout=8)
+    service = app.state.translation_service
+    service.prepare(
+        pid, [unit(f"Source {i}", "nav", f"item-{i}") for i in range(8)], "fixture-extractor-1"
+    )
+    outcome = service.translate(pid, pool_id)
+    assert outcome["state"] == "SUCCEEDED", outcome
+    assert outcome["translated"] == fake.concurrent_hits == 8
 
 
 @pytest.mark.parametrize("project_limit", [8, 0])

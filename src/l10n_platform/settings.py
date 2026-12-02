@@ -85,7 +85,6 @@ class Settings(BaseSettings):
     github_max_pages: int = Field(default=1000, gt=0)
     github_actions_max_pages: int = Field(default=10, gt=0)
     github_actions_dispatch_clock_skew_seconds: int = Field(default=60, ge=0)
-    github_actions_redirect_max_bytes: int = Field(default=65536, gt=0)
     github_rate_limit_default_retry_seconds: int = Field(default=60, gt=0)
     github_rate_limit_max_retry_seconds: int = Field(default=2592000, gt=0)
     github_jwt_skew_seconds: int = Field(default=30, ge=0)

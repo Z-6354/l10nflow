@@ -1,8 +1,9 @@
+import json
 import re
 from typing import Annotated
 
 from fastapi import Depends, Query, Request
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, select, tuple_
 
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.settings import Settings
@@ -89,4 +90,42 @@ def release_page(rows, limit):
     if has_more and page:
         last = page[-1]
         next_cursor = f"{last.created_at}:{last.id}"
+    return page, next_cursor
+
+
+ResourceCursor = Annotated[str | None, Query(max_length=1024)]
+RESOURCE_CURSOR_PREFIX = "r1:"
+
+
+def resource_page(db, model, columns, limit, cursor, *, descending=False):
+    """Page by the existing sort columns, ending with a unique key or key combination."""
+    query = select(model)
+    if cursor is not None:
+        try:
+            if not cursor.startswith(RESOURCE_CURSOR_PREFIX):
+                raise ValueError
+            values = json.loads(cursor[len(RESOURCE_CURSOR_PREFIX) :])
+            if not isinstance(values, list) or len(values) != len(columns):
+                raise ValueError
+            for column, value in zip(columns, values, strict=True):
+                if type(value) is not column.type.python_type:
+                    raise ValueError
+                if isinstance(value, str):
+                    value.encode("utf-8")
+                elif not -MAX_CURSOR_INT - 1 <= value <= MAX_CURSOR_INT:
+                    raise ValueError
+        except (ValueError, RecursionError):
+            raise DomainError("CONFIG_INVALID", 422, "分页游标无效") from None
+        key, anchor = tuple_(*columns), tuple_(*values)
+        query = query.where(key < anchor if descending else key > anchor)
+    ordering = [column.desc() if descending else column.asc() for column in columns]
+    rows = list(db.scalars(query.order_by(*ordering).limit(limit + 1)))
+    page = rows[:limit]
+    next_cursor = None
+    if len(rows) > limit:
+        next_cursor = RESOURCE_CURSOR_PREFIX + json.dumps(
+            [getattr(page[-1], column.key) for column in columns],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
     return page, next_cursor

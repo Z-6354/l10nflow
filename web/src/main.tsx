@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import {
   api,
-  apiPage,
+  apiList,
   ApiError,
   errorText,
   onSessionExpired,
@@ -63,7 +63,6 @@ function App() {
   };
   const [project, selectProject] = useState<Project | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [listBusy, setListBusy] = useState(false);
   const projectsRequest = useRef(0);
   const [overview, setOverview] = useState<
@@ -100,30 +99,13 @@ function App() {
     onSessionExpired(() => signedIn(null));
     void initialize();
   }, []);
-  async function loadProjects(append = false) {
+  async function loadProjects() {
     const generation = ++projectsRequest.current;
     setRefreshError("");
     setListBusy(true);
     try {
-      const cursor =
-        append && nextCursor ? `&cursor=${encodeURIComponent(nextCursor)}` : "";
-      const response = await apiPage<Project[]>(`/projects?limit=50${cursor}`);
-      if (generation !== projectsRequest.current) return;
-      setProjects((current) =>
-        append
-          ? [
-              ...current,
-              ...response.data.filter(
-                (row) => !current.some((existing) => existing.id === row.id),
-              ),
-            ]
-          : response.data,
-      );
-      setNextCursor(
-        typeof response.meta.next_cursor === "string"
-          ? response.meta.next_cursor
-          : null,
-      );
+      const rows = await apiList<Project>("/projects");
+      if (generation === projectsRequest.current) setProjects(rows);
     } catch (e) {
       if (generation === projectsRequest.current) setRefreshError(errorText(e));
     } finally {
@@ -141,22 +123,15 @@ function App() {
     let timer: ReturnType<typeof setTimeout>;
     async function refreshOverview() {
       try {
-        let cursor = "";
-        const rows: typeof overview = {};
-        do {
-          const response = await apiPage<
-            components["schemas"]["ProjectOverview"][]
-          >(
-            `/projects/overview?limit=50&cursor=${encodeURIComponent(cursor)}`,
-            { signal: controller.signal },
+        const rows = await apiList<components["schemas"]["ProjectOverview"]>(
+          "/projects/overview",
+          { signal: controller.signal },
+        );
+        if (!controller.signal.aborted) {
+          setOverview(
+            Object.fromEntries(rows.map((row) => [row.project_id, row])),
           );
-          for (const row of response.data) rows[row.project_id] = row;
-          cursor =
-            typeof response.meta.next_cursor === "string"
-              ? response.meta.next_cursor
-              : "";
-        } while (cursor && Object.keys(rows).length < projects.length);
-        if (!controller.signal.aborted) setOverview(rows);
+        }
       } catch (failure) {
         if (!controller.signal.aborted) setRefreshError(errorText(failure));
       } finally {
@@ -359,12 +334,7 @@ function App() {
               <section className="project-section">
                 <div className="section-toolbar">
                   <h2>
-                    全部项目{" "}
-                    <span>
-                      {nextCursor
-                        ? `已加载 ${projects.length}`
-                        : projects.length}
-                    </span>
+                    全部项目 <span>{projects.length}</span>
                   </h2>
                   <button
                     className="quiet"
@@ -441,17 +411,6 @@ function App() {
                         <ChevronRight size={18} />
                       </button>
                     ))}
-                  </div>
-                )}
-                {nextCursor && (
-                  <div className="section-toolbar">
-                    <span className="muted">还有更多项目</span>
-                    <button
-                      disabled={listBusy}
-                      onClick={() => void loadProjects(true)}
-                    >
-                      {listBusy ? "正在读取…" : "加载更多项目"}
-                    </button>
                   </div>
                 )}
               </section>

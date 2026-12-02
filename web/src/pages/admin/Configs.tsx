@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Check, Globe2, Languages } from "lucide-react";
-import { api, ApiError, errorText } from "../../api/client";
+import { api, apiList, ApiError, errorText } from "../../api/client";
 import type {
   Config,
   EffectiveItem,
@@ -21,7 +21,7 @@ const defaultTranslation = {
   max_items: 40,
   max_input_tokens: 8192,
   max_output_tokens: 8192,
-  concurrency: 2,
+  concurrency: 8,
   quality_attempts: 3,
   locale: "zh-CN",
 };
@@ -40,7 +40,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
   useEffect(() => {
     if (kind !== "schedule") return;
     const controller = new AbortController();
-    api<ResourcePool[]>("/resource-pools", { signal: controller.signal })
+    apiList<ResourcePool>("/resource-pools", { signal: controller.signal })
       .then((rows) =>
         setPools(
           rows.filter(

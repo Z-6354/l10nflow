@@ -1,9 +1,15 @@
+import json
 import struct
+import time
+from hashlib import sha256
+from uuid import uuid4
 
 import pytest
 
 from l10n_platform.adapters.github.windows_pe import verify_windows_installer
+from l10n_platform.application.preview_build import PreviewBuild, digest
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.storage.models import Project, Run
 
 
 def pe_fixture(*, x64=False):
@@ -83,3 +89,54 @@ def test_invalid_installer_rejected(tmp_path, case):
             installer, "0.1.12" if case == "wrong_version" else "0.1.11", guard=lambda: None
         )
     assert caught.value.code == "BUILD_INVALID"
+
+
+def test_windows_preview_uses_configured_pe_limit(app, project, tmp_path):
+    project_id = project["project_id"]
+    run_id = str(uuid4())
+    catalogs = {"web": {"settings": "设置"}}
+    now = int(time.time())
+    with app.state.sessions.begin() as db:
+        db.get(Project, project_id).enabled = True
+        db.add(
+            Run(
+                id=run_id,
+                project_id=project_id,
+                created_at=now,
+                updated_at=now,
+                spec={
+                    "source_head": "a" * 40,
+                    "frozen_catalogs": catalogs,
+                    "build_execution": "local",
+                },
+            )
+        )
+
+    def stage_fixture(argv, *, cwd, env, timeout, guard):
+        guard()
+        request = json.loads((cwd / "request.json").read_text())
+        raw = pe_fixture()
+        (cwd / "installer.exe").write_bytes(raw)
+        receipt = {key: request[key] for key in ("run_id", "source_sha", "catalog_digest")}
+        receipt.update(size=len(raw), sha256=sha256(raw).hexdigest(), version="0.1.11")
+        (cwd / "receipt.json").write_text(json.dumps(receipt))
+
+    executable = tmp_path / "windows-runner"
+    executable.touch(mode=0o700)
+    settings = app.state.settings
+    settings.windows_local_build_command = executable
+    settings.pe_max_resource_bytes = 255
+    build = PreviewBuild(
+        app.state.sessions, settings, app.state.artifact_store, None, runner=stage_fixture
+    )
+
+    def tick():
+        return build.tick(
+            "windows", run_id, fence=lambda db: db.get(Run, run_id), frozen_digest=digest(catalogs)
+        )
+
+    with pytest.raises(DomainError) as caught:
+        tick()
+    assert caught.value.code == "BUILD_INVALID"
+    settings.pe_max_resource_bytes = 256
+    assert tick()["state"] == "VERIFIED"

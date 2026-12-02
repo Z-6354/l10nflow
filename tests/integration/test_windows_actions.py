@@ -16,6 +16,7 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.network.client import NetworkClient
 from l10n_platform.network.resolver import Egress
 from l10n_platform.release.versioning import reserve
+from l10n_platform.settings import Settings
 from l10n_platform.storage.models import Artifact, BuildJob
 from l10n_platform.storage.transactions import write_transaction
 
@@ -273,6 +274,40 @@ def test_actions_download_is_streamed_without_token_forwarding(tmp_path, mode):
         service.download(receipt, path)
         assert path.read_bytes() == payload
     assert len(requests) == (1 if mode == "bad_host" else 2)
+
+
+def test_actions_redirect_response_uses_configured_byte_limit(tmp_path, monkeypatch):
+    settings_path = tmp_path / "runtime.yaml"
+    settings_path.write_text("github_redirect_max_bytes: 4\n")
+    monkeypatch.setenv("L10NFLOW_RUNTIME_CONFIG", str(settings_path))
+    monkeypatch.delenv("L10NFLOW_GITHUB_REDIRECT_MAX_BYTES", raising=False)
+    settings = Settings(_env_file=None)
+    assert "github_actions_redirect_max_bytes" not in Settings.model_fields
+
+    def handle(request):
+        assert request.url.host == "api.github.com"
+        return httpx.Response(
+            302,
+            headers={
+                "Location": "https://productionresultssa16.blob.core.windows.net/actions-results/a"
+            },
+            content=b"12345",
+        )
+
+    def factory(**options):
+        options.pop("proxy")
+        return httpx.Client(transport=httpx.MockTransport(handle), **options)
+
+    network = NetworkClient(None, None, {}, client_factory=factory)
+    network.egresses = lambda: [Egress("http://127.0.0.1:3128", 5, "approved")]
+    service = GithubWindowsActions(
+        GithubClient(network), "owner", "repo", 23, 13, "fixture-token", settings=settings
+    )
+    path = tmp_path / "artifact.zip"
+    with pytest.raises(DomainError) as error:
+        service.download({"artifact_id": 90, "archive_size": 8}, path)
+    assert error.value.code == "RESPONSE_TOO_LARGE"
+    assert not path.exists()
 
 
 @pytest.mark.parametrize(

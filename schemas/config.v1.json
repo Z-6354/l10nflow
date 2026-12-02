@@ -55,7 +55,7 @@
           "type": "integer"
         },
         "concurrency": {
-          "default": 2,
+          "default": 8,
           "maximum": 16,
           "minimum": 1,
           "title": "Concurrency",

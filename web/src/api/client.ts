@@ -1,4 +1,5 @@
 import type { components } from "./generated";
+import { collectPages } from "../pagination.ts";
 
 export type Identity = components["schemas"]["IdentityView"];
 export type Project = components["schemas"]["ProjectView"];
@@ -117,6 +118,22 @@ export async function apiPage<T>(
   }
   return payload;
 }
+export function apiCursorPage<T>(
+  path: string,
+  cursor: string | null,
+  options: Pick<RequestOptions, "signal"> = {},
+): Promise<{ data: T[]; meta: Meta }> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  return apiPage<T[]>(`${path}${query}`, options);
+}
+
+export function apiList<T>(
+  path: string,
+  options: Pick<RequestOptions, "signal"> = {},
+): Promise<T[]> {
+  return collectPages((cursor) => apiCursorPage<T>(path, cursor, options));
+}
+
 export async function api<T>(
   path: string,
   options: RequestOptions = {},
