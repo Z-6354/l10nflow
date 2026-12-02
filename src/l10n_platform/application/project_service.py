@@ -191,14 +191,18 @@ class ProjectService:
             expected_source = job.source_snapshot or None
             shared_onboarding = (project.onboarding or {}).get("shared_build") is True
             operation = db.get(Operation, operation_id)
-            use_shared = shared_onboarding or operation.phase == SHARED_BUILD_PHASE or (
-                project.page_visibility == "public"
-                and getattr(self.settings, "shared_build_repository", None)
-                and not expected_source
-                and db.scalar(
-                    select(OutboxRecord.id).where(OutboxRecord.idempotency_key == operation_id)
+            use_shared = (
+                shared_onboarding
+                or operation.phase == SHARED_BUILD_PHASE
+                or (
+                    project.page_visibility == "public"
+                    and getattr(self.settings, "shared_build_repository", None)
+                    and not expected_source
+                    and db.scalar(
+                        select(OutboxRecord.id).where(OutboxRecord.idempotency_key == operation_id)
+                    )
+                    is None
                 )
-                is None
             )
             allowed_gitlinks = (
                 T3_REFERENCE_GITLINKS

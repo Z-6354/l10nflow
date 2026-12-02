@@ -167,10 +167,15 @@ def test_run_extracts_translates_and_writes(app, m2, tmp_path):
     assert [step["state"] for step in data["steps"]] == ["SUCCEEDED"] * 3
     assert data["steps"][0]["result"]["units"] == 2
     assert data["steps"][0]["result"]["source_head"] == head
-    detected = [{
-        "rule": "electron-publish", "path": "electron-builder.json", "field": "publish",
-        "provider": "generic", "url": "https://upstream.example/feed",
-    }]
+    detected = [
+        {
+            "rule": "electron-publish",
+            "path": "electron-builder.json",
+            "field": "publish",
+            "provider": "generic",
+            "url": "https://upstream.example/feed",
+        }
+    ]
     assert data["steps"][0]["result"]["detected_update_sources"] == detected
     assert data["steps"][1]["result"]["translated"] == 2
     assert data["steps"][2]["result"]["files"]["web"]["entries"] == 2

@@ -750,11 +750,15 @@ class RunService:
         rendered = {} if "PUBLISH_CATALOG" in spec["steps"] else None
         detected = spec.get("detected_update_sources", ()) if rendered is None else ()
         policy = spec.get("update_source_policy", {})
-        update_options = {
-            "detected_update_sources": detected,
-            "electron_update_url": policy.get("electron_update_url"),
-            "disable_expo_ota": policy.get("disable_expo_ota", False),
-        } if detected else {}
+        update_options = (
+            {
+                "detected_update_sources": detected,
+                "electron_update_url": policy.get("electron_update_url"),
+                "disable_expo_ota": policy.get("disable_expo_ota", False),
+            }
+            if detected
+            else {}
+        )
         update_paths = source_rules.rewrite_paths(detected)
         if (
             isinstance(self.release_source, UpstreamReleaseSource)
