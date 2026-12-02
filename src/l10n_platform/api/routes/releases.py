@@ -184,8 +184,11 @@ def publish_release(
                 matched_run = run
                 break
         if release.state == "PUBLISHED":
+            accepted_shas = {release.source_sha}
+            if migrated := lock.get("migrated_from_source_sha"):
+                accepted_shas.add(migrated)
             if (
-                (body.source_sha is not None and body.source_sha != release.source_sha)
+                (body.source_sha is not None and body.source_sha not in accepted_shas)
                 or body.artifact_ids != expected_artifacts
                 or not isinstance(receipt, dict)
             ):
@@ -213,7 +216,13 @@ def publish_release(
         ):
             raise DomainError("ARTIFACT_MISMATCH", 409, "Android 制品与发行锁不一致")
         artifact.visibility = "public"
-        if expected_upstream:
+        if expected_upstream and expected_upstream != release.source_sha:
+            release.release_lock = {
+                **lock,
+                "migrated_from_source_sha": release.source_sha,
+            }
+            release.source_sha = expected_upstream
+        elif expected_upstream:
             release.source_sha = expected_upstream
         release.state, release.published_at = "PUBLISHED", int(time.time())
         from l10n_platform.policies import resolve_channel_arch

@@ -99,10 +99,19 @@ export function ReleaseOps({ project }: { project: Project }) {
   }, [load]);
 
   const current = releases.find((row) => row.id === releaseId);
+  const selectedLegacyPlatform = project.platforms.includes(platform)
+    ? platform
+    : (project.platforms[0] ?? "web");
   const targetPlatform =
     current?.platform && current.platform !== "legacy"
       ? current.platform
-      : platform;
+      : selectedLegacyPlatform;
+  const platformOptions =
+    current?.platform &&
+    current.platform !== "legacy" &&
+    !project.platforms.includes(current.platform)
+      ? [current.platform, ...project.platforms]
+      : project.platforms;
 
   useEffect(() => {
     const match = channels.find(
@@ -115,10 +124,14 @@ export function ReleaseOps({ project }: { project: Project }) {
   }, [channels, targetPlatform, arch, channel]);
 
   useEffect(() => {
-    if (current?.platform && current.platform !== "legacy") {
+    if (
+      current?.platform &&
+      current.platform !== "legacy" &&
+      project.platforms.includes(current.platform)
+    ) {
       setPlatform(current.platform);
     }
-  }, [current?.id, current?.platform]);
+  }, [current?.id, current?.platform, project.platforms]);
 
   useEffect(() => {
     if (source) return;
@@ -311,7 +324,11 @@ export function ReleaseOps({ project }: { project: Project }) {
                         const nextId = e.target.value;
                         setReleaseId(nextId);
                         const match = releases.find((row) => row.id === nextId);
-                        if (match?.platform && match.platform !== "legacy") {
+                        if (
+                          match?.platform &&
+                          match.platform !== "legacy" &&
+                          project.platforms.includes(match.platform)
+                        ) {
                           setPlatform(match.platform);
                         }
                       }}
@@ -406,9 +423,9 @@ export function ReleaseOps({ project }: { project: Project }) {
                     disabled={Boolean(current && current.platform !== "legacy")}
                     onChange={(e) => setPlatform(e.target.value)}
                   >
-                    {project.platforms.map((value) => (
+                    {platformOptions.map((value) => (
                       <option key={value} value={value}>
-                        {platformNames[value]}
+                        {platformNames[value] ?? value}
                       </option>
                     ))}
                   </select>
@@ -470,9 +487,9 @@ export function ReleaseOps({ project }: { project: Project }) {
                   disabled={Boolean(current && current.platform !== "legacy")}
                   onChange={(e) => setPlatform(e.target.value)}
                 >
-                  {project.platforms.map((value) => (
+                  {platformOptions.map((value) => (
                     <option key={value} value={value}>
-                      {platformNames[value]}
+                      {platformNames[value] ?? value}
                     </option>
                   ))}
                 </select>

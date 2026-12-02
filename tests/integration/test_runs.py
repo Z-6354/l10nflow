@@ -2224,16 +2224,28 @@ def test_preupgrade_reserved_android_direct_admin_publish_updates_source_sha_to_
 
     resp = admin.post(
         f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
-        json={"platform": "android", "artifact_ids": [artifact_id]},
+        json={"platform": "android", "artifact_ids": [artifact_id], "source_sha": "b" * 40},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["source_sha"] == "a" * 40
+    replay_old = admin.post(
+        f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
+        json={"platform": "android", "artifact_ids": [artifact_id], "source_sha": "b" * 40},
+    )
+    assert replay_old.status_code == 200, replay_old.text
+    assert replay_old.json()["data"]["source_sha"] == "a" * 40
+    replay_wrong = admin.post(
+        f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
+        json={"platform": "android", "artifact_ids": [artifact_id], "source_sha": "c" * 40},
+    )
+    assert replay_wrong.status_code == 409, replay_wrong.text
     from l10n_platform.policies import resolve_channel_arch
 
     arch = resolve_channel_arch(app.state.settings, "android")
     channel = admin.get(f"/api/public/v1/projects/{proj_slug}/channels/android/{arch}/stable.json")
     assert channel.status_code == 200, channel.text
     assert channel.json()["signed"]["release"]["upstream_commit"] == "a" * 40
+    assert channel.json()["signed"]["sequence"] == 1
 
 
 def test_build_with_explicit_release_id_disambiguates_legacy_and_validates_platform(app, m2):

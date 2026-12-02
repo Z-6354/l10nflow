@@ -278,6 +278,72 @@ test("legacy release uses selected valid platform and channel publish uses relea
   assert.equal(lockedSelects.filter((node) => node.props.value === "linux" && node.props.disabled).length, 2);
 });
 
+test("out-of-list release displays its real platform and switching to legacy publishes to project platform", async (t) => {
+  const releases = [
+    { id: "r-linux", version: "1.0.22", state: "PUBLISHED", platform: "linux" },
+    { id: "r-legacy", version: "1.0.23", state: "PUBLISHED", platform: "legacy" },
+  ];
+  const channels = [
+    { platform: "web", arch: "x64", channel: "stable", sequence: 2 },
+    { platform: "android", arch: "x64", channel: "stable", sequence: 9 },
+    { platform: "linux", arch: "x64", channel: "stable", sequence: 7 },
+  ];
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (options.method === "POST") {
+      requests.push([url, options.body && JSON.parse(options.body)]);
+      return response({});
+    }
+    if (url.endsWith("/releases")) return response(releases);
+    if (url.endsWith("/channels")) return response(channels);
+    return response([]);
+  });
+  const render = await mount("admin/ReleaseOps", "ReleaseOps", {
+    project: {
+      id: "p1",
+      platforms: ["web", "android"],
+      operation: {
+        repository: { verified_refs: { "refs/heads/main": "a".repeat(40) } },
+      },
+    },
+  });
+  await setImmediate();
+  render();
+  await setImmediate();
+  const allSelects = elements(render(), (node) => node.type === "select");
+  const lockedSelects = allSelects.filter(
+    (node) => node.props.value === "linux" && node.props.disabled,
+  );
+  assert.equal(lockedSelects.length, 2);
+  assert.ok(
+    lockedSelects.every((selectNode) =>
+      selectNode.props.children.some((opt) => opt.props.value === "linux"),
+    ),
+  );
+  const [releaseSelect] = allSelects;
+  releaseSelect.props.onChange({ target: { value: "r-legacy" } });
+  await setImmediate();
+  render();
+  await setImmediate();
+  const legacySelects = elements(render(), (node) => node.type === "select");
+  assert.equal(
+    legacySelects.filter((node) => node.props.value === "web" && !node.props.disabled).length,
+    2,
+  );
+  button(render(), "发布渠道").onClick();
+  await setImmediate();
+  assert.deepEqual(requests[0], [
+    "/api/admin/v1/projects/p1/channels/web/x64/stable",
+    {
+      release_id: "r-legacy",
+      release_version: "1.0.23",
+      artifact_ids: [],
+      compatibility: {},
+      expected_sequence: 2,
+    },
+  ]);
+});
+
 test("shows current releases across platforms and keeps distinct historical releases", async (t) => {
   function release(platform, version) {
     const id = `${platform}-${version}`;

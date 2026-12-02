@@ -142,6 +142,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/projects/onboard/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Onboard Options */
+        get: operations["onboard_options_api_admin_v1_projects_onboard_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/projects/inspect": {
         parameters: {
             query?: never;
@@ -237,6 +254,23 @@ export interface paths {
         };
         /** Schemas */
         get: operations["schemas_api_admin_v1_configs_schemas_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/configs/defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Defaults */
+        get: operations["defaults_api_admin_v1_configs_defaults_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1004,6 +1038,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/runs/{run_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Run */
+        post: operations["retry_run_api_admin_v1_runs__run_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/runs/{run_id}/preview/{platform}": {
         parameters: {
             query?: never;
@@ -1353,13 +1404,15 @@ export interface components {
         };
         /** BuildInput */
         BuildInput: {
+            /** Release Id */
+            release_id?: string | null;
             /** Release Version */
             release_version: string;
             /**
              * Platform
              * @enum {string}
              */
-            platform: "web" | "windows" | "android" | "linux";
+            platform: "windows" | "linux" | "web" | "android";
             /** Arch */
             arch: string;
             /** Candidate Sha */
@@ -1395,6 +1448,8 @@ export interface components {
         };
         /** ChannelPublishInput */
         ChannelPublishInput: {
+            /** Release Id */
+            release_id?: string | null;
             /** Release Version */
             release_version: string;
             /** Artifact Ids */
@@ -2074,12 +2129,8 @@ export interface components {
         OnboardInput: {
             /** Repository */
             repository: string;
-            /**
-             * Locale
-             * @default zh-CN
-             * @constant
-             */
-            locale: "zh-CN";
+            /** Locale */
+            locale?: string | null;
             /**
              * Public
              * @default false
@@ -2128,7 +2179,7 @@ export interface components {
              * Platform
              * @enum {string}
              */
-            platform: "windows" | "linux" | "android" | "web";
+            platform: "windows" | "linux" | "web" | "android";
             /** Arch */
             arch: string;
             /** Channel */
@@ -2439,12 +2490,8 @@ export interface components {
         RunInput: {
             /** Pool Id */
             pool_id: string;
-            /**
-             * Locale
-             * @default zh-CN
-             * @constant
-             */
-            locale: "zh-CN";
+            /** Locale */
+            locale?: string | null;
         };
         /** RunStepView */
         RunStepView: {
@@ -2867,6 +2914,26 @@ export interface operations {
             };
         };
     };
+    onboard_options_api_admin_v1_projects_onboard_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     inspect_api_admin_v1_projects_inspect_get: {
         parameters: {
             query: {
@@ -3081,6 +3148,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    defaults_api_admin_v1_configs_defaults_get: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4854,6 +4952,37 @@ export interface operations {
             };
         };
     };
+    retry_run_api_admin_v1_runs__run_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_RunView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     download_preview_api_admin_v1_runs__run_id__preview__platform__get: {
         parameters: {
             query?: never;
@@ -5127,7 +5256,7 @@ export interface operations {
     latest_release_api_public_v1_projects__slug__releases_latest_get: {
         parameters: {
             query?: {
-                platform?: ("windows" | "linux" | "web" | "android" | "legacy") | null;
+                platform?: ("windows" | "linux" | "android" | "web" | "legacy") | null;
             };
             header?: never;
             path: {
