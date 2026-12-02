@@ -9,6 +9,7 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import WORKFLOWS
 from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW, WORKFLOW_PATH
 from l10n_platform.adapters.sources.git_https import SHA
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 # Reviewed templates superseded by checkout without submodule recursion.
 PREVIOUS_DISPATCH_BLOBS = {
@@ -89,6 +90,7 @@ def check_build_repository(
     previous_blobs=None,
     workflow_path=WORKFLOW_PATH,
     trusted_workflows=None,
+    settings: Settings | None = None,
 ):
     """Reject the localization mirror and default-branch or registered foreign workflows.
 
@@ -121,11 +123,12 @@ def check_build_repository(
         or info.get("disabled") is not False
     ):
         raise DomainError("CONFIG_BLOCKED", 409, "Windows 构建仓库身份或可见性未通过核验")
+    settings = settings if settings is not None else Settings()
     branch = info.get("default_branch")
     if (
         not isinstance(branch, str)
         or not branch
-        or branch.startswith(("l10nflow/candidate/", "projects/", "l10nflow-workflow-"))
+        or branch.startswith(("l10nflow/candidate/", "projects/", settings.workflow_ref_prefix))
     ):
         raise DomainError("CONFIG_BLOCKED", 409, "构建仓库必须有独立的默认分支")
     ref = quote(f"refs/heads/{branch}", safe="")
@@ -158,7 +161,9 @@ def check_build_repository(
                 raise DomainError("CONFIG_BLOCKED", 409, "构建仓默认分支含未批准的工作流")
             pinned_paths[path] = blob
     # One bounded page suffices only when the count proves it is complete.
-    response = client.json("GET", f"{base}/actions/workflows?per_page=100&page=1", token)
+    response = client.json(
+        "GET", f"{base}/actions/workflows?per_page={settings.github_per_page}&page=1", token
+    )
     rows = response.get("workflows") if isinstance(response, dict) else None
     total = response.get("total_count") if isinstance(response, dict) else None
     if not isinstance(rows, list) or type(total) is not int or total != len(rows):

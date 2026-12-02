@@ -1,5 +1,6 @@
 import json
 import time
+from functools import partial
 from pathlib import Path
 
 from sqlalchemy import select, text
@@ -35,9 +36,14 @@ from l10n_platform.translation.writer import emit_json_catalog
 
 
 class TranslationService:
-    def __init__(self, sessions, vault, settings, *, network_factory=NetworkClient):
+    def __init__(self, sessions, vault, settings, *, network_factory=None):
         self.sessions, self.vault, self.settings = sessions, vault, settings
-        self.executor = Executor(sessions, vault, network_factory, settings=settings)
+        self.executor = Executor(
+            sessions,
+            vault,
+            network_factory or partial(NetworkClient, settings=settings),
+            settings=settings,
+        )
 
     def prepare(self, project_id, units, extractor_revision, source_lock_id=None, *, guard=None):
         with write_transaction(self.sessions) as db:

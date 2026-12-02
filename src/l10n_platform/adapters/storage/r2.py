@@ -13,6 +13,7 @@ from l10n_platform.domain.errors import DomainError
 
 class R2Client:
     def __init__(self, settings, client=None):
+        self.settings = settings
         self.endpoint = (settings.r2_endpoint or "").rstrip("/")
         self.bucket = settings.r2_bucket
         self.access_key = settings.r2_access_key_id
@@ -23,7 +24,9 @@ class R2Client:
         )
         self.public_base = (settings.r2_public_base_url or "").rstrip("/")
         self.prefix = settings.r2_prefix.strip("/")
-        self.http = client or httpx.Client(timeout=60, follow_redirects=False)
+        self.http = client or httpx.Client(
+            timeout=settings.r2_timeout_seconds, follow_redirects=False
+        )
 
     @property
     def enabled(self):
@@ -37,7 +40,7 @@ class R2Client:
     def _signed(self, method, key, *, body=b"", expires=None, content_type=None):
         now = time.gmtime()
         stamp, date = time.strftime("%Y%m%dT%H%M%SZ", now), time.strftime("%Y%m%d", now)
-        region, service = "auto", "s3"
+        region, service = self.settings.r2_region, "s3"
         host = self.endpoint.split("//", 1)[1]
         path = f"/{self.bucket}/{quote(key, safe='/._-')}"
         payload = hashlib.sha256(body).hexdigest()
@@ -72,7 +75,7 @@ class R2Client:
         data,
         *,
         content_type="application/octet-stream",
-        cache_control="public, max-age=31536000, immutable",
+        cache_control=None,
     ):
         if isinstance(data, bytes):
             body = data
@@ -80,7 +83,9 @@ class R2Client:
             with open(data, "rb") as handle:
                 body = handle.read()
         url, headers = self._signed("PUT", key, body=body, content_type=content_type)
-        headers["cache-control"] = cache_control
+        headers["cache-control"] = (
+            self.settings.r2_cache_control if cache_control is None else cache_control
+        )
         response = self.http.put(url, content=body, headers=headers)
         response.raise_for_status()
 
@@ -109,10 +114,10 @@ class R2Client:
                 "STORAGE_UNAVAILABLE", 503, "R2 制品读取失败", retryable=True
             ) from None
 
-    def presign_put(self, key, *, expires_in=1800, content_type="application/octet-stream"):
+    def presign_put(self, key, *, expires_in=None, content_type="application/octet-stream"):
         now = time.gmtime()
         stamp, date = time.strftime("%Y%m%dT%H%M%SZ", now), time.strftime("%Y%m%d", now)
-        region, service = "auto", "s3"
+        region, service = self.settings.r2_region, "s3"
         host = self.endpoint.split("//", 1)[1]
         path = f"/{self.bucket}/{quote(key, safe='/._-')}"
         scope = f"{date}/{region}/{service}/aws4_request"
@@ -120,7 +125,9 @@ class R2Client:
             "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
             "X-Amz-Credential": f"{self.access_key}/{scope}",
             "X-Amz-Date": stamp,
-            "X-Amz-Expires": str(expires_in),
+            "X-Amz-Expires": str(
+                self.settings.r2_presign_ttl_seconds if expires_in is None else expires_in
+            ),
             "X-Amz-SignedHeaders": "content-type;host",
         }
         query = urlencode(sorted(params.items()))

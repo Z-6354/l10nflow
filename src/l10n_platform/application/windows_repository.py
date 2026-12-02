@@ -57,6 +57,7 @@ def verify_shared_workflows(client, settings, target, *, guard, source_ids=()):
         client,
         repo,
         token,
+        settings=settings,
         repository_id=target.repository_id,
         source_repository_ids=source_ids,
         allow_dispatch=True,
@@ -69,6 +70,7 @@ def verify_shared_workflows(client, settings, target, *, guard, source_ids=()):
         repo,
         token,
         preflight["default_branch_sha"],
+        settings=settings,
         create=True,
         guard=guard,
     )

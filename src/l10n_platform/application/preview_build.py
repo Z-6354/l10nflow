@@ -6,6 +6,7 @@ import re
 import struct
 import time
 import zipfile
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -63,9 +64,9 @@ def validate_apk(path, size):
 
 
 class PreviewBuild:
-    def __init__(self, sessions, settings, store, kaggle, *, runner=command_runner):
+    def __init__(self, sessions, settings, store, kaggle, *, runner=None):
         self.sessions, self.settings, self.store, self.kaggle = sessions, settings, store, kaggle
-        self.runner = runner
+        self.runner = runner or partial(command_runner, settings=settings)
 
     def tick(self, platform, run_id, *, fence, frozen_digest):
         with write_transaction(self.sessions) as db:
@@ -182,14 +183,15 @@ class PreviewBuild:
                     [str(command), str(request), str(output)],
                     cwd=output,
                     env={"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8"},
-                    timeout=3600,
+                    timeout=self.settings.local_build_timeout_seconds,
                     guard=guard,
                 )
             return self._import(output, platform, payload, notebook, key, authorize, previous)
 
-    @staticmethod
-    def _check_deadline(checkpoint):
-        if checkpoint and checkpoint["started_at"] + 7200 <= int(time.time()):
+    def _check_deadline(self, checkpoint):
+        if checkpoint and checkpoint[
+            "started_at"
+        ] + self.settings.preview_build_deadline_seconds <= int(time.time()):
             raise DomainError("BUILD_INVALID", 409, "Kaggle 构建等待超时")
 
     def _import(self, output, platform, payload, notebook, key, authorize, checkpoint):
@@ -251,7 +253,10 @@ class PreviewBuild:
                 timing = {k: v for k, v in checkpoint.items() if k != "notebook"}
                 timing["verified_at"] = finished
                 remote = receipt.get("remote_seconds")
-                if type(remote) is int and 0 <= remote <= 7200:
+                if (
+                    type(remote) is int
+                    and 0 <= remote <= self.settings.preview_build_deadline_seconds
+                ):
                     timing["remote_seconds"] = remote
                 result["timing"] = timing
             run.spec = {**run.spec, key: result}

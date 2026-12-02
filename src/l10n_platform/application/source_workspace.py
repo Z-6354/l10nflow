@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 MIRROR_NAME = re.compile(r"^[0-9a-f-]{36}-\d+-\d+\.git$")
@@ -79,12 +80,12 @@ def _archive(mirror: Path, head: str, target: Path, *, timeout: int, paths=()):
             process.stdout.close()
 
 
-def _contains(mirror: Path, sha: str) -> bool:
+def _contains(mirror: Path, sha: str, *, timeout: int) -> bool:
     try:
         result = subprocess.run(
             ["git", "--git-dir", str(mirror), "cat-file", "-e", f"{sha}^{{commit}}"],
             capture_output=True,
-            timeout=30,
+            timeout=timeout,
             env=_environment(),
             check=False,
         )
@@ -93,7 +94,10 @@ def _contains(mirror: Path, sha: str) -> bool:
     return result.returncode == 0
 
 
-def find_mirror(root: Path, project_id: str, head: str) -> Path:
+def find_mirror(
+    root: Path, project_id: str, head: str, *, settings: Settings | None = None
+) -> Path:
+    settings = settings if settings is not None else Settings()
     """Return the newest mirror that actually contains the locked commit."""
     if not IDENTITY.fullmatch(project_id) or not SHA.fullmatch(head):
         raise DomainError("SOURCE_INVALID", 409, "来源锁缺少有效的默认分支提交")
@@ -111,7 +115,7 @@ def find_mirror(root: Path, project_id: str, head: str) -> Path:
     ]
     candidates.sort(key=lambda row: row.stat().st_mtime, reverse=True)
     for mirror in candidates:
-        if _contains(mirror, head):
+        if _contains(mirror, head, timeout=settings.git_probe_timeout_seconds):
             return mirror
     raise DomainError("CAPABILITY_MISSING", 409, "本地源码镜像不可用")
 
@@ -193,11 +197,11 @@ def _marker_ok(target: Path, marker: Path, head: str, paths=()) -> bool:
     return recorded.get("head") == head and recorded_paths == tuple(paths)
 
 
-def _cleanup_stale(sources: Path):
+def _cleanup_stale(sources: Path, *, ttl_seconds: int):
     now = time.time()
     for row in sources.glob(".incomplete-*"):
         try:
-            if row.is_dir() and not row.is_symlink() and now - row.stat().st_mtime > 3600:
+            if row.is_dir() and not row.is_symlink() and now - row.stat().st_mtime > ttl_seconds:
                 shutil.rmtree(row, ignore_errors=True)
         except OSError:
             continue
@@ -232,13 +236,21 @@ def _archive_scoped(mirror, head, target, temporary, *, timeout, paths):
 
 
 def materialize(
-    mirror: Path, head: str, sources: Path, *, timeout: int = 120, paths=(), scoped=False
+    mirror: Path,
+    head: str,
+    sources: Path,
+    *,
+    settings: Settings | None = None,
+    paths=(),
+    scoped=False,
 ) -> Path:
     """Extract the locked commit into an immutable, content-addressed directory."""
     if not SHA.fullmatch(head):
         raise DomainError("SOURCE_INVALID", 409, "来源 HEAD 无效")
     sources.mkdir(parents=True, exist_ok=True, mode=0o700)
-    _cleanup_stale(sources)
+    settings = settings if settings is not None else Settings()
+    timeout = settings.git_timeout_seconds
+    _cleanup_stale(sources, ttl_seconds=settings.workspace_incomplete_ttl_seconds)
     scope = tuple(sorted(set(paths)))
     if any(not isinstance(path, str) or not path for path in scope):
         raise DomainError("SOURCE_INVALID", 409, "提取范围路径无效")

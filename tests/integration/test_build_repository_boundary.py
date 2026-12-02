@@ -1,6 +1,5 @@
 import base64
 import hashlib
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +14,7 @@ from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORK
 from l10n_platform.application import windows_build
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release.service import initialize_signing_key
+from l10n_platform.settings import Settings
 
 
 @pytest.fixture
@@ -246,8 +246,10 @@ def test_previous_android_workflow_upgrades_only_at_its_own_path(repository, wro
 def test_android_dispatch_sends_only_public_update_config(tmp_path, monkeypatch):
     key_file = tmp_path / "release-signing.pem"
     initialize_signing_key(key_file)
-    settings = SimpleNamespace(
-        signing_key_file=key_file, public_base_url="https://downloads.example.test"
+    settings = Settings(
+        signing_key_file=key_file,
+        public_base_url="https://downloads.example.test",
+        github_api_base_url="https://build-api.example.test/api/v3",
     )
     builder = windows_build.WindowsBuild(Mock(), settings, None, None, platform="android")
     monkeypatch.setattr(
@@ -271,7 +273,12 @@ def test_android_dispatch_sends_only_public_update_config(tmp_path, monkeypatch)
         "update_inputs": update,
     }
     builder.dispatch(submitted, plan, {4}, Mock(), authorize_send=Mock(), rejected=Mock())
-    payload = builder.client.network.request.call_args.kwargs["json"]
+    request = builder.client.network.request.call_args
+    assert request.args == (
+        "POST",
+        "https://build-api.example.test/api/v3/repos/owner/builds/actions/workflows/23/dispatches",
+    )
+    payload = request.kwargs["json"]
     assert payload == {"ref": "locked", "inputs": {**submitted, **update, "dispatch_id": "b" * 32}}
     assert payload["inputs"]["update_public_key"].startswith("-----BEGIN PUBLIC KEY-----")
     assert "PRIVATE KEY" not in repr(payload)

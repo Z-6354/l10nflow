@@ -89,7 +89,9 @@ class CloudReleaseService:
                 )
                 for platform, artifact in artifacts.items()
             }
-            ProjectRelease(client, repository, token, slug).reconcile(tag, commit, assets)
+            ProjectRelease(client, repository, token, slug, settings=self.settings).reconcile(
+                tag, commit, assets
+            )
         with write_transaction(self.sessions) as db:
             parent = db.get(Run, parent_id)
             parent.result = {**(parent.result or {}), "cloud_release": tag}

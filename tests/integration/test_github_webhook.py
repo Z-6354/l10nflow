@@ -83,7 +83,9 @@ def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
 
     github = SimpleNamespace(
         network_snapshot=lambda db, identity: {},
-        client=lambda snapshot: SimpleNamespace(network=SimpleNamespace(request=request)),
+        client=lambda snapshot: SimpleNamespace(
+            network=SimpleNamespace(request=request), base_url="https://api.github.com"
+        ),
     )
     discoverer = GithubReleaseDiscoverer(app.state.sessions, github)
     scheduler = Scheduler(app.state.sessions, app.state.settings, discoverer)
@@ -157,7 +159,9 @@ def test_pinned_nightly_discovery(app, project, case):
 
     github = SimpleNamespace(
         network_snapshot=lambda db, identity: {},
-        client=lambda snapshot: SimpleNamespace(network=SimpleNamespace(request=request)),
+        client=lambda snapshot: SimpleNamespace(
+            network=SimpleNamespace(request=request), base_url="https://api.github.com"
+        ),
     )
     discoverer = GithubReleaseDiscoverer(
         app.state.sessions,

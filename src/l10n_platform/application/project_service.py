@@ -227,7 +227,7 @@ class ProjectService:
         source = self.source_factory(
             self.settings.workspace_root,
             source_network,
-            timeout=self.settings.git_timeout_seconds,
+            settings=self.settings,
             guard=lambda: self.guard(operation_id, token),
             allowed_gitlinks=allowed_gitlinks,
         )
@@ -468,10 +468,16 @@ class ProjectService:
             operation.state, operation.code = state, error.code
             job.lease_expires_at = 0
             job.next_retry_at = int(time.time()) + max(
-                min(120, 2 ** min(job.attempts, 6)), error.retry_after or 0
+                min(
+                    self.settings.operation_retry_max_seconds,
+                    2 ** min(job.attempts, self.settings.operation_retry_max_exponent),
+                ),
+                error.retry_after or 0,
             )
             if state == "CONFIG_BLOCKED":
-                job.next_retry_at = int(time.time()) + 60
+                job.next_retry_at = (
+                    int(time.time()) + self.settings.operation_config_blocked_retry_seconds
+                )
             audit(
                 db,
                 "controller",
@@ -486,7 +492,8 @@ class ProjectService:
                 },
             )
 
-    def tick(self, maximum=10):
+    def tick(self, maximum=None):
+        maximum = self.settings.controller_batch_size if maximum is None else maximum
         now = int(time.time())
         with self.sessions() as db:
             ids = list(

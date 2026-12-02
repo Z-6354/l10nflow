@@ -2,6 +2,7 @@ import base64
 import hashlib
 import secrets
 import time
+from functools import partial
 from urllib.parse import urlencode, urlsplit
 
 from sqlalchemy import update
@@ -27,9 +28,9 @@ CALLBACK_PATH = "/api/admin/v1/github/callback"
 
 
 class GithubService:
-    def __init__(self, sessions, vault, settings, *, network_factory=NetworkClient):
+    def __init__(self, sessions, vault, settings, *, network_factory=None):
         self.sessions, self.vault, self.settings = sessions, vault, settings
-        self.network_factory = network_factory
+        self.network_factory = network_factory or partial(NetworkClient, settings=settings)
 
     def status(self):
         missing = [
@@ -89,18 +90,8 @@ class GithubService:
         return route
 
     def client(self, snapshot):
-        try:
-            network = self.network_factory(
-                self.sessions,
-                self.vault,
-                snapshot,
-                github_api_base_url=self.settings.github_api_base_url,
-            )
-        except TypeError as error:
-            if "github_api_base_url" not in str(error):
-                raise
-            network = self.network_factory(self.sessions, self.vault, snapshot)
-        return GithubClient(network, self.settings.github_api_base_url)
+        network = self.network_factory(self.sessions, self.vault, snapshot)
+        return GithubClient(network, settings=self.settings)
 
     def authorize(self, db, actor, installation_id):
         self.require_configured()
@@ -112,7 +103,7 @@ class GithubService:
         )
         state_hash = hash_token(state)
         secret_id = self.vault.put(db, "oauth-verifier", state_hash, {"verifier": verifier})
-        expires = int(time.time()) + 600
+        expires = int(time.time()) + self.settings.github_oauth_state_ttl_seconds
         db.add(
             OAuthState(
                 state_hash=state_hash,
@@ -128,14 +119,18 @@ class GithubService:
             .rstrip(b"=")
             .decode()
         )
-        url = "https://github.com/login/oauth/authorize?" + urlencode(
-            {
-                "client_id": self.settings.github_client_id,
-                "redirect_uri": self.settings.github_callback_url,
-                "state": state,
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-            }
+        url = (
+            self.settings.github_web_base_url
+            + "/login/oauth/authorize?"
+            + urlencode(
+                {
+                    "client_id": self.settings.github_client_id,
+                    "redirect_uri": self.settings.github_callback_url,
+                    "state": state,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                }
+            )
         )
         audit(db, actor.id, "GITHUB_AUTHORIZATION_STARTED", "github")
         return {"url": url, "expires_at": expires}, browser
@@ -145,7 +140,7 @@ class GithubService:
         network = self.network_factory(self.sessions, self.vault, snapshot)
         response = network.request(
             "POST",
-            "https://github.com/login/oauth/access_token",
+            self.settings.github_web_base_url + "/login/oauth/access_token",
             data={
                 "client_id": self.settings.github_client_id,
                 "client_secret": self.settings.github_client_secret.get_secret_value(),
@@ -153,7 +148,7 @@ class GithubService:
             },
             headers={"Accept": "application/json"},
         )
-        GithubClient.check(response)
+        GithubClient.check(response, settings=self.settings)
         try:
             body = response.json()
             if body.get("error") or not isinstance(body.get("access_token"), str):
@@ -262,7 +257,10 @@ class GithubService:
             if not row or not row.enabled:
                 raise DomainError("CREDENTIAL_REVOKED", 409, "GitHub 连接已撤销")
             value = self.vault.resolve(db, row.secret_id, purpose="github-user", target=row.id)
-            if row.expires_at is None or row.expires_at > now + 60:
+            if (
+                row.expires_at is None
+                or row.expires_at > now + self.settings.github_token_refresh_leeway_seconds
+            ):
                 return value["access_token"]
             if (
                 not value.get("refresh_token")
@@ -277,15 +275,22 @@ class GithubService:
                     409,
                     "此连接正在刷新令牌，请稍后重试",
                     retryable=True,
-                    retry_after=5,
+                    retry_after=self.settings.github_refresh_retry_after_seconds,
                 )
             token = lease.token + 1 if lease else 1
             if lease:
-                lease.owner, lease.token, lease.expires_at = owner, token, now + 300
+                lease.owner, lease.token, lease.expires_at = (
+                    owner,
+                    token,
+                    now + self.settings.github_refresh_lease_seconds,
+                )
             else:
                 db.add(
                     LeaseRecord(
-                        resource_key=resource, owner=owner, token=token, expires_at=now + 300
+                        resource_key=resource,
+                        owner=owner,
+                        token=token,
+                        expires_at=now + self.settings.github_refresh_lease_seconds,
                     )
                 )
             expected_secret = row.secret_id
@@ -302,7 +307,9 @@ class GithubService:
                 snapshot, {"grant_type": "refresh_token", "refresh_token": value["refresh_token"]}
             )
             refreshed = self.token_payload(result)
-            expires_at = int(time.time()) + int(result.get("expires_in", 28800))
+            expires_at = int(time.time()) + int(
+                result.get("expires_in", self.settings.github_token_default_ttl_seconds)
+            )
         except DomainError as error:
             with write_transaction(self.sessions) as db:
                 lease = db.get(LeaseRecord, resource)
@@ -346,7 +353,7 @@ class GithubService:
                     409,
                     "刷新租约已被接管，请稍后重试",
                     retryable=True,
-                    retry_after=5,
+                    retry_after=self.settings.github_refresh_retry_after_seconds,
                 )
             if owns_lease:
                 lease.expires_at = 0
