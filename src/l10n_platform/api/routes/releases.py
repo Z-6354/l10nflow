@@ -147,16 +147,36 @@ def publish_release(
             publish_key = f"{platform}_publish"
             for run in db.scalars(select(Run).where(Run.project_id == project_id)):
                 built = (run.spec or {}).get(f"{platform}_build") or {}
-                if built.get("version") == release.version:
-                    run.spec = {
-                        **run.spec,
-                        publish_key: {
-                            "version": release.version,
-                            "artifact_id": artifact_id,
-                            "manifest": outcome["manifest"],
-                            "state": "PUBLISHED",
-                        },
+                if built.get("version") != release.version:
+                    continue
+                if job_id := built.get("job_id"):
+                    job = db.get(BuildJob, job_id)
+                    result_json = (job.result_json or {}) if job is not None else {}
+                    artifact_ids = {
+                        item.get("artifact_id")
+                        for item in (result_json.get("artifacts") or ())
+                        if isinstance(item, dict)
                     }
+                    if result_json.get("artifact_id"):
+                        artifact_ids.add(result_json["artifact_id"])
+                    if (
+                        job is None
+                        or job.state != "VERIFIED"
+                        or job.release_id != release.id
+                        or artifact_id not in artifact_ids
+                    ):
+                        continue
+                elif run.state in {"FAILED", "CANCELLED"}:
+                    continue
+                run.spec = {
+                    **run.spec,
+                    publish_key: {
+                        "version": release.version,
+                        "artifact_id": artifact_id,
+                        "manifest": outcome["manifest"],
+                        "state": "PUBLISHED",
+                    },
+                }
             audit(
                 db,
                 actor.id,

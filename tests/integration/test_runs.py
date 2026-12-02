@@ -2549,3 +2549,114 @@ def test_retry_failed_shared_windows_upgrades_v2_translation_patch_to_v3(app, m2
     finally:
         sw_mod.WindowsBuild = orig_wb
     assert len(pushed) == 2
+
+
+@pytest.mark.parametrize("platform", ["web", "linux"])
+def test_manual_website_publish_records_receipt_only_on_matching_verified_run(app, m2, platform):
+    from l10n_platform.release.service import initialize_signing_key
+    from l10n_platform.storage.models import BuildJob, Release
+
+    app.state.settings.public_base_url = "https://downloads.example.test"
+    initialize_signing_key(app.state.settings.signing_key_file)
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        proj = db.get(Project, project_id)
+        proj.enabled = True
+        proj.page_visibility = "public"
+        release = Release(
+            project_id=project_id,
+            platform=platform,
+            version="1.0.1",
+            source_sha="a" * 40,
+            state="RESERVED",
+            release_lock={"delivery_intent": f"{platform}_website"},
+            created_at=100,
+        )
+        db.add(release)
+        db.flush()
+        kind = "web_bundle" if platform == "web" else "installer"
+        artifact = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"bundle-bytes",
+            kind,
+            stage="final",
+            candidate_sha="b" * 40,
+            release_id=release.id,
+        )
+        release.release_lock = {
+            "delivery_intent": f"{platform}_website",
+            "hosted_download": {
+                "artifact_id": artifact.id,
+                "kind": kind,
+                "sha256": artifact.sha256,
+                "candidate_sha": "b" * 40,
+            },
+        }
+        failed_job = BuildJob(
+            project_id=project_id,
+            release_id=release.id,
+            platform=platform,
+            arch="x64",
+            candidate_sha="b" * 40,
+            toolchain_digest="sha256:" + "0" * 64,
+            kind=kind,
+            state="FAILED",
+            attempts=1,
+            created_at=100,
+            updated_at=100,
+        )
+        ok_job = BuildJob(
+            project_id=project_id,
+            release_id=release.id,
+            platform=platform,
+            arch="x64",
+            candidate_sha="b" * 40,
+            toolchain_digest="sha256:" + "0" * 64,
+            kind=kind,
+            state="VERIFIED",
+            attempts=1,
+            result_json={"artifacts": [{"artifact_id": artifact.id}]},
+            created_at=101,
+            updated_at=101,
+        )
+        db.add_all([failed_job, ok_job])
+        db.flush()
+        failed_run = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="FAILED",
+            phase=f"{platform.upper()}_BUILD",
+            spec={
+                "source_head": "a" * 40,
+                f"{platform}_build": {"version": "1.0.1", "job_id": failed_job.id},
+            },
+            created_at=100,
+            updated_at=100,
+        )
+        ok_run = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="RUNNING",
+            phase="PUBLISH",
+            spec={
+                "source_head": "a" * 40,
+                f"{platform}_build": {"version": "1.0.1", "job_id": ok_job.id},
+            },
+            created_at=101,
+            updated_at=101,
+        )
+        db.add_all([failed_run, ok_run])
+        db.flush()
+        failed_run_id, ok_run_id, artifact_id = failed_run.id, ok_run.id, artifact.id
+
+    resp = admin.post(
+        f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
+        json={"platform": platform, "artifact_ids": [artifact_id]},
+    )
+    assert resp.status_code == 200, resp.text
+    with app.state.sessions() as db:
+        assert f"{platform}_publish" not in db.get(Run, failed_run_id).spec
+        pub = db.get(Run, ok_run_id).spec.get(f"{platform}_publish")
+        assert pub is not None and pub["artifact_id"] == artifact_id and pub["state"] == "PUBLISHED"
