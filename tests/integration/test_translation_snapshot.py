@@ -13,6 +13,7 @@ from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application.candidate_commit import CATALOGS, write_candidate
 from l10n_platform.application.source_workspace import materialize
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
+from l10n_platform.settings import Settings
 
 
 def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypatch):
@@ -99,7 +100,7 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypat
     run_id = str(uuid4())
     service = WindowsBuild(
         SimpleNamespace(network=network),
-        SimpleNamespace(workspace_root=tmp_path, git_timeout_seconds=10),
+        Settings(workspace_root=tmp_path, git_timeout_seconds=10),
         WindowsBuildRepository("example", "build", 101, 102),
         None,
         source_factory=lambda *args, **kwargs: GitHttpsSource(*args, **kwargs, runner=runner),
