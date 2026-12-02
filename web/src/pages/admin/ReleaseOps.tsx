@@ -45,7 +45,7 @@ export function ReleaseOps({ project }: { project: Project }) {
   const [builds, setBuilds] = useState<Build[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [deployments, setDeployments] = useState<Deployment[]>([]);
-  const [version, setVersion] = useState("");
+  const [releaseId, setReleaseId] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [source, setSource] = useState(() => headSha(project));
   const [platform, setPlatform] = useState(project.platforms[0] ?? "web");
@@ -73,7 +73,7 @@ export function ReleaseOps({ project }: { project: Project }) {
     setBuilds(buildRows);
     setChannels(channelRows);
     setDeployments(deploymentRows);
-    setVersion((current) =>
+    setReleaseId((current) =>
       releaseRows.some((row) => row.id === current)
         ? current
         : (releaseRows[0]?.id ?? ""),
@@ -114,7 +114,7 @@ export function ReleaseOps({ project }: { project: Project }) {
     if (value) setSource(value);
   }, [project, source]);
 
-  const current = releases.find((row) => row.id === version);
+  const current = releases.find((row) => row.id === releaseId);
   const releaseArtifacts = current
     ? artifacts.filter((row) => row.release_id === current.id)
     : [];
@@ -182,18 +182,21 @@ export function ReleaseOps({ project }: { project: Project }) {
   }
 
   async function createBuild() {
-    const created = await api<Build>(`/projects/${project.id}/builds`, {
-      method: "POST",
-      body: {
-        release_version: version,
-        platform,
-        arch,
-        candidate_sha: source,
-        toolchain_digest: toolchain,
-        kind: "web_bundle",
-      },
-    });
-    await api(`/builds/${created.id}/run`, { method: "POST" });
+    if (!current) return;
+    await act(async () => {
+      const created = await api<Build>(`/projects/${project.id}/builds`, {
+        method: "POST",
+        body: {
+          release_version: current.version,
+          platform,
+          arch,
+          candidate_sha: source,
+          toolchain_digest: toolchain,
+          kind: "web_bundle",
+        },
+      });
+      await api(`/builds/${created.id}/run`, { method: "POST" });
+    }, "构建任务已提交并执行。");
   }
 
   async function publishChannel() {
@@ -288,8 +291,8 @@ export function ReleaseOps({ project }: { project: Project }) {
                   <label>
                     当前版本
                     <select
-                      value={version}
-                      onChange={(e) => setVersion(e.target.value)}
+                      value={releaseId}
+                      onChange={(e) => setReleaseId(e.target.value)}
                     >
                       {releases.map((row) => (
                         <option key={row.id} value={row.id}>
@@ -405,10 +408,8 @@ export function ReleaseOps({ project }: { project: Project }) {
               <div className="form-actions">
                 <button
                   className="primary"
-                  disabled={busy || !version || source.length !== 40}
-                  onClick={() =>
-                    void act(createBuild, "构建任务已提交并执行。")
-                  }
+                  disabled={busy || !current || source.length !== 40}
+                  onClick={() => void createBuild()}
                 >
                   <Boxes size={16} />
                   构建并验收
