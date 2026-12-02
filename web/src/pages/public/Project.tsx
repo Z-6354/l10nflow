@@ -33,7 +33,7 @@ export function PublicProject({ slug }: { slug: string }) {
     setMoreBusy(true);
     try {
       const page = await publicApiPage<PublicRelease[]>(
-        `/projects/${encodeURIComponent(slug)}/releases?limit=50&cursor=${encodeURIComponent(nextCursor)}`,
+        `/projects/${encodeURIComponent(slug)}/releases?cursor=${encodeURIComponent(nextCursor)}`,
       );
       setOlder((current) => [...current, ...page.data]);
       setNextCursor(

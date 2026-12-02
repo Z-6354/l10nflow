@@ -243,6 +243,7 @@ class Settings(BaseSettings):
     deploy_max_uncompressed_bytes: int = Field(default=1024**3, gt=0)
     max_patch_bytes: int = Field(default=1024**2, gt=0)
     max_patch_expanded_bytes: int = Field(default=32 * 1024**2, gt=0)
+    max_patch_files: int = Field(default=43, gt=0)
     source_max_files: int = Field(default=200_000, gt=0)
     source_max_bytes: int = Field(default=2 * 1024**3, gt=0)
     source_archive_overhead_bytes: int = Field(default=64 * 1024**2, ge=0)
@@ -286,7 +287,6 @@ class Settings(BaseSettings):
         "https://raw.githubusercontent.com/github/gitignore/main/README.md"
     )
     network_probe_max_bytes: int = Field(default=1024**2, gt=0)
-    github_oauth_state_ttl_seconds: int = Field(default=600, gt=0)
     github_oauth_success_redirect: str = Field(default="/admin?github=connected", min_length=1)
 
     # Keep the existing endpoint defaults while publishing and enforcing limits from one place.
@@ -300,6 +300,13 @@ class Settings(BaseSettings):
     public_page_max_limit: int = Field(default=100, gt=0)
     public_history_page_default_limit: int = Field(default=50, gt=0)
     public_history_page_max_limit: int = Field(default=200, gt=0)
+
+    @field_validator("git_commit_author_name", "git_commit_author_email")
+    @classmethod
+    def validate_git_identity(cls, value):
+        if not value.strip() or re.search(r"[<>\x00-\x1f\x7f]", value):
+            raise ValueError("Git identity must be nonblank and contain no delimiters or controls")
+        return value
 
     @field_validator("kaggle_output_api_url", "network_probe_download_url")
     @classmethod

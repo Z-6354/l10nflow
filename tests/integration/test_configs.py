@@ -18,7 +18,8 @@ def create_revision(admin, project_id, content=None, revision=0, **headers):
     )
 
 
-def test_cas_preserves_history(admin, project):
+def test_cas_preserves_history(app, admin, project):
+    app.state.settings.api_max_page_limit = 10
     pid = project["project_id"]
     first = create_revision(admin, pid)
     assert first.status_code == 201
@@ -26,7 +27,9 @@ def test_cas_preserves_history(admin, project):
     assert create_revision(admin, pid, {"max_items": 20}).status_code == 412
     second = create_revision(admin, pid, {"max_items": 20}, revision=1)
     assert second.status_code == 201
-    history = admin.get(f"{PREFIX}/configs/translation/history?project_id={pid}").json()["data"]
+    response = admin.get(f"{PREFIX}/configs/translation/history", params={"project_id": pid})
+    assert response.status_code == 200, response.text
+    history = response.json()["data"]
     assert [r["revision"] for r in history] == [2, 1]
     assert history[1]["content"]["max_items"] == 40
     assert history[0]["content"]["max_items"] == 20

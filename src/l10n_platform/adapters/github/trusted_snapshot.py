@@ -2,7 +2,23 @@
 
 from textwrap import indent
 
-from l10n_platform.adapters.updates.source_rules import REWRITE_PATHS
+from l10n_platform.settings import Settings
+
+_POLICY_FIELDS = (
+    "git_commit_author_name",
+    "git_commit_author_email",
+    "max_patch_bytes",
+    "max_patch_expanded_bytes",
+    "max_patch_files",
+)
+
+
+def snapshot_policy(settings: Settings | None = None) -> dict:
+    if settings is None:
+        # Locks written before snapshot_policy used the built-in defaults.
+        return {field: Settings.model_fields[field].default for field in _POLICY_FIELDS}
+    return {field: getattr(settings, field) for field in _POLICY_FIELDS}
+
 
 # The snapshot job never checks out or executes upstream files. Its write token
 # is scoped to the build repository and is unavailable in the read-only build job.
@@ -38,6 +54,18 @@ require(re.fullmatch(r'refs/heads/l10nflow/candidate/[0-9a-f-]{36}', lock['patch
         'Invalid patch ref.')
 require(type(lock['timestamp']) is int and lock['timestamp'] > 0, 'Invalid timestamp.')
 require(re.fullmatch(r'[0-9a-f]{64}', lock['patch_sha256']), 'Invalid patch hash.')
+policy = lock.get('snapshot_policy', __DEFAULT_SNAPSHOT_POLICY__)
+require(isinstance(policy, dict), 'Invalid snapshot policy.')
+author_name = policy.get('git_commit_author_name')
+author_email = policy.get('git_commit_author_email')
+require(all(isinstance(value, str) and value.strip()
+            and not re.search(r'[<>\x00-\x1f\x7f]', value)
+            for value in (author_name, author_email)), 'Invalid snapshot Git identity.')
+max_bytes = policy.get('max_patch_bytes')
+max_expanded_bytes = policy.get('max_patch_expanded_bytes')
+max_files = policy.get('max_patch_files')
+require(all(type(value) is int and value > 0
+            for value in (max_bytes, max_expanded_bytes, max_files)), 'Invalid patch limits.')
 
 base_env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                 GIT_TERMINAL_PROMPT='0', GIT_ALLOW_PROTOCOL='https',
@@ -64,15 +92,15 @@ git('fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', '--', url,
     lock['patch_ref'], cwd='patch', auth=True)
 require(git('rev-parse', 'FETCH_HEAD', cwd='patch').decode().strip() == lock['patch_commit'],
         'Patch branch moved.')
-require(int(git('cat-file', '-s', 'FETCH_HEAD:translations.json.gz', cwd='patch')) <= 1024 * 1024,
-        'Patch exceeds size limit.')
+size = int(git('cat-file', '-s', 'FETCH_HEAD:translations.json.gz', cwd='patch'))
+require(0 < size <= max_bytes, 'Patch exceeds size limit.')
 patch = git('show', 'FETCH_HEAD:translations.json.gz', cwd='patch')
 require(hashlib.sha256(patch).hexdigest() == lock['patch_sha256'], 'Patch hash mismatch.')
 with gzip.GzipFile(fileobj=io.BytesIO(patch)) as archive:
-    raw = archive.read(32 * 1024 * 1024 + 1)
-require(len(raw) <= 32 * 1024 * 1024, 'Expanded patch exceeds size limit.')
+    raw = archive.read(max_expanded_bytes + 1)
+require(len(raw) <= max_expanded_bytes, 'Expanded patch exceeds size limit.')
 files = json.loads(raw)
-require(isinstance(files, dict) and 0 < len(files) <= __MAX_PATCH_FILES__,
+require(isinstance(files, dict) and 0 < len(files) <= max_files,
         'Invalid patch file list.')
 
 git('init', '--bare', 'snapshot')
@@ -101,8 +129,8 @@ for path, content in sorted(files.items()):
 
 tree = snapshot('write-tree').decode().strip()
 for role in ('AUTHOR', 'COMMITTER'):
-    base_env[f'GIT_{role}_NAME'] = 'L10nFlow'
-    base_env[f'GIT_{role}_EMAIL'] = 'l10nflow@example.invalid'
+    base_env[f'GIT_{role}_NAME'] = author_name
+    base_env[f'GIT_{role}_EMAIL'] = author_email
     base_env[f'GIT_{role}_DATE'] = f'@{lock["timestamp"]} +0000'
 message = 'Apply verified L10nFlow translations'
 commit = snapshot('commit-tree', tree, '-m', message).decode().strip()
@@ -125,7 +153,7 @@ if previous != commit:
     status = snapshot('push', f'--force-with-lease={ref}:{previous}', '--', url,
                       f'{commit}:{ref}', auth=True, check=False)
     require(status == 0 or remote_head() == commit, 'Snapshot push failed.')
-""".strip().replace("__MAX_PATCH_FILES__", str(33 + len(REWRITE_PATHS)))
+""".strip().replace("__DEFAULT_SNAPSHOT_POLICY__", ascii(snapshot_policy()))
 
 
 SNAPSHOT_JOB = (

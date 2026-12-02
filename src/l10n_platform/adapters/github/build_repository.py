@@ -64,8 +64,19 @@ PRE_UPDATE_BLOBS = {
     "linux": "c2d63bb2dd0acbcd64a232002d1577600192a2cb",
     "android": "8334d2560c027919c58b89b9046cc3de67e76ce9",
 }
+# Templates shipped before the snapshot policy was read from the dispatch lock.
+PRE_SNAPSHOT_POLICY_BLOBS = {
+    "windows": "69d66790ba999f1325acac06ff597c2a42b531d9",
+    "web": "e47da02db68e2af4aedf6cf589943398333f4aa2",
+    "linux": "5e0689628ffa787388a3025798b978fc85fe869b",
+    "android": "608dae57784693dd89b2f03c34d0a3377156486f",
+}
 PREVIOUS_WORKFLOWS = {
-    WORKFLOW_PATHS[platform]: {blob, PRE_UPDATE_BLOBS[platform]}
+    WORKFLOW_PATHS[platform]: {
+        blob,
+        PRE_UPDATE_BLOBS[platform],
+        PRE_SNAPSHOT_POLICY_BLOBS[platform],
+    }
     for platform, blob in LEGACY_PLATFORM_BLOBS.items()
 }
 PREVIOUS_WORKFLOWS[WORKFLOW_PATH].update(PREVIOUS_DISPATCH_BLOBS)

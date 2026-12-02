@@ -14,6 +14,9 @@ from l10n_platform.storage.models import (
     LoginThrottle,
     Provider,
     ResourceHealth,
+    Run,
+    RunStep,
+    UsageEvent,
 )
 from l10n_platform.storage.transactions import write_transaction
 
@@ -142,6 +145,65 @@ def test_admin_projects_overview_and_releases_honor_low_page_max(app, admin, pro
     assert len(first.json()["data"]) == len(second.json()["data"]) == 1
     assert first.json()["data"][0]["id"] != second.json()["data"][0]["id"]
     assert second.json()["meta"].get("next_cursor") is None
+
+
+def test_run_statistics_use_server_page_size_and_next_offset(app, admin, project):
+    app.state.settings.api_max_page_limit = 10
+    pid = project["project_id"]
+    with write_transaction(app.state.sessions) as db:
+        for i in range(12):
+            run = Run(project_id=pid, created_at=i, updated_at=i)
+            db.add(run)
+            db.flush()
+            db.add(
+                RunStep(
+                    project_id=pid,
+                    run_id=run.id,
+                    name="TRANSLATE",
+                    position=1,
+                    state="SUCCEEDED",
+                    result={
+                        "reuse_units": i,
+                        "estimated_saved_input_tokens": 0,
+                        "estimated_saved_output_tokens": 0,
+                    },
+                    created_at=i,
+                    updated_at=i,
+                )
+            )
+            db.add(
+                UsageEvent(
+                    request_id=f"fixture-{i}",
+                    project_id=pid,
+                    model_id=f"model-{i:02}",
+                    usage_status="REAL",
+                    created_at=i,
+                )
+            )
+
+    for route, query, field, ordered in (
+        (
+            "usage/breakdown",
+            {"group_by": "model"},
+            "model_id",
+            [f"model-{i:02}" for i in range(12)],
+        ),
+        ("reuse", {}, "reuse_units", list(reversed(range(12)))),
+    ):
+        url = f"{PREFIX}/stats/{route}"
+        params = {"project_id": pid, **query}
+        first = admin.get(url, params={**params, "offset": 0})
+        assert first.status_code == 200, first.text
+        data = first.json()
+        assert [row[field] for row in data["data"]] == ordered[:10]
+        assert data["meta"]["next_cursor"] == 10
+        tail = admin.get(url, params={**params, "offset": data["meta"]["next_cursor"]})
+        assert tail.status_code == 200, tail.text
+        assert [row[field] for row in tail.json()["data"]] == ordered[10:]
+        assert tail.json()["meta"].get("next_cursor") is None
+        rejected = admin.get(url, params={**params, "limit": 21})
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["code"] == "CONFIG_INVALID"
 
 
 def test_custom_auth_policy_reaches_setup_login_and_logout(app, client):

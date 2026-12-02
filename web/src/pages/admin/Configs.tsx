@@ -60,7 +60,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
     historyRequest.current = controller;
     try {
       const rows = await api<Config[]>(
-        `/configs/${kind}/history?${project ? `project_id=${project.id}&` : ""}limit=20`,
+        `/configs/${kind}/history${project ? `?project_id=${encodeURIComponent(project.id)}` : ""}`,
         { signal: controller.signal },
       );
       if (!controller.signal.aborted) setHistory(rows);

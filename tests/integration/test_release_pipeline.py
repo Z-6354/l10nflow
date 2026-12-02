@@ -668,19 +668,33 @@ def test_promote_does_not_load_artifact_bytes(app, m3, monkeypatch):
 
 
 def test_public_release_lists_are_capped(app, m3, client):
-    for _ in range(3):
+    app.state.settings.public_page_default_limit = 1
+    app.state.settings.public_history_page_max_limit = 10
+    for _ in range(12):
         make_release(app, m3["project_id"])
     with write_transaction(app.state.sessions) as db:
         project = db.get(Project, m3["project_id"])
         project.enabled = True
         project.page_visibility = "public"
-    project_page = client.get("/api/public/v1/projects/t3code?limit=1")
-    assert project_page.status_code == 200
-    assert len(project_page.json()["data"]["current_releases"]) == 1
-    listing = client.get("/api/public/v1/projects/t3code/releases?limit=2")
-    assert listing.status_code == 200
-    assert len(listing.json()["data"]) == 2
-    assert client.get("/api/public/v1/projects/t3code/releases?limit=0").status_code == 422
+    url = "/api/public/v1/projects/t3code"
+    project_page = client.get(url)
+    assert project_page.status_code == 200, project_page.text
+    current = project_page.json()["data"]["current_releases"]
+    assert len(current) == 1
+    cursor = project_page.json()["meta"]["next_cursor"]
+    listing = client.get(f"{url}/releases", params={"cursor": cursor})
+    assert listing.status_code == 200, listing.text
+    assert len(listing.json()["data"]) == 10
+    tail = client.get(f"{url}/releases", params={"cursor": listing.json()["meta"]["next_cursor"]})
+    assert tail.status_code == 200, tail.text
+    assert len(tail.json()["data"]) == 1
+    assert tail.json()["meta"].get("next_cursor") is None
+    versions = {
+        release["version"] for release in current + listing.json()["data"] + tail.json()["data"]
+    }
+    assert len(versions) == 12
+    assert client.get(f"{url}/releases", params={"limit": 50, "cursor": cursor}).status_code == 422
+    assert client.get(f"{url}/releases?limit=0").status_code == 422
 
 
 def test_release_pagination_reaches_all_versions(app, m3, client):

@@ -5,8 +5,6 @@ from unittest.mock import Mock
 import pytest
 
 from l10n_platform.adapters.github.build_repository import (
-    TRUSTED_WORKFLOWS,
-    WORKFLOW_PATHS,
     check_build_repository,
     register_dispatch_workflow,
 )
@@ -210,29 +208,30 @@ def test_dispatch_preflight_checks_every_allowlisted_workflow(repository, invali
 
 
 @pytest.mark.parametrize("wrong_path", [False, True])
-def test_previous_android_workflow_upgrades_only_at_its_own_path(repository, wrong_path):
+@pytest.mark.parametrize(
+    "blob", ["8334d2560c027919c58b89b9046cc3de67e76ce9", "608dae57784693dd89b2f03c34d0a3377156486f"]
+)
+@pytest.mark.parametrize("multi_platform", [False, True])
+def test_previous_android_workflow_upgrades_only_for_its_platform(
+    repository, wrong_path, blob, multi_platform
+):
     client, info, listing = repository
-    path = WORKFLOW_PATHS["linux" if wrong_path else "android"]
+    platform = "linux" if wrong_path else "android"
+    target = windows_build.WindowsBuildRepository(
+        "owner", "builds", 23, 24, multi_platform=multi_platform
+    )
+    builder = windows_build.WindowsBuild(client, Settings(), target, None, platform=platform)
+    path = builder.workflow_path
     listing["workflows"][0]["path"] = path
     client.json.side_effect = [
         info,
         {"sha": "a" * 40},
-        [{"path": path, "sha": "8334d2560c027919c58b89b9046cc3de67e76ce9", "type": "file"}],
+        [{"path": path, "sha": blob, "type": "file"}],
         listing,
     ]
 
     def preflight():
-        return check_build_repository(
-            client,
-            "owner/builds",
-            "token",
-            repository_id=23,
-            source_repository_ids={4},
-            allow_dispatch=True,
-            workflow=TRUSTED_WORKFLOWS[path],
-            workflow_path=path,
-            trusted_workflows=TRUSTED_WORKFLOWS,
-        )
+        return builder._authorize({4}, Mock(), submitting=True, dispatch=True)[2]
 
     if wrong_path:
         with pytest.raises(DomainError, match="CONFIG_BLOCKED"):

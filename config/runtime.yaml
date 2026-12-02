@@ -200,6 +200,7 @@ deploy_max_files: 10000
 deploy_max_uncompressed_bytes: 1073741824
 max_patch_bytes: 1048576
 max_patch_expanded_bytes: 33554432
+max_patch_files: 43
 source_max_files: 200000
 source_max_bytes: 2147483648
 source_archive_overhead_bytes: 67108864

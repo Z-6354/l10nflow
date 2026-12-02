@@ -6,6 +6,7 @@ import json
 from sqlalchemy import select
 
 from l10n_platform.adapters.github.repository import repository_name
+from l10n_platform.adapters.github.trusted_snapshot import snapshot_policy
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import (
@@ -122,7 +123,7 @@ class GithubCandidateDelivery:
         raw = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         patch = gzip.compress(raw, mtime=0)
         if (
-            not files
+            not 0 < len(files) <= self.settings.max_patch_files
             or len(raw) > self.settings.max_patch_expanded_bytes
             or len(patch) > self.settings.max_patch_bytes
         ):
@@ -137,6 +138,7 @@ class GithubCandidateDelivery:
                 "project_slug": slug,
                 "timestamp": timestamp,
                 "patch_sha256": hashlib.sha256(patch).hexdigest(),
+                "snapshot_policy": snapshot_policy(self.settings),
             },
             "_translation_patch": base64.b64encode(patch).decode("ascii"),
             "_delivery_destination": destination,

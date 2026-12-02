@@ -10,8 +10,6 @@ from uuid import uuid4
 
 from l10n_platform.adapters.github.actions import GithubWindowsActions
 from l10n_platform.adapters.github.build_repository import (
-    LEGACY_PLATFORM_BLOBS,
-    PRE_UPDATE_BLOBS,
     PREVIOUS_DISPATCH_BLOBS,
     PREVIOUS_WORKFLOWS,
     TRUSTED_WORKFLOWS,
@@ -20,6 +18,7 @@ from l10n_platform.adapters.github.build_repository import (
     register_dispatch_workflow,
 )
 from l10n_platform.adapters.github.trusted_hosted_workflow import ARTIFACT_NAMES, WORKFLOWS
+from l10n_platform.adapters.github.trusted_snapshot import snapshot_policy
 from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
@@ -132,11 +131,7 @@ class WindowsBuild:
             previous_blobs=(
                 PREVIOUS_WORKFLOWS[self.workflow_path]
                 if multiple
-                else {
-                    *PREVIOUS_DISPATCH_BLOBS,
-                    LEGACY_PLATFORM_BLOBS[self.platform],
-                    PRE_UPDATE_BLOBS[self.platform],
-                }
+                else PREVIOUS_DISPATCH_BLOBS | PREVIOUS_WORKFLOWS[WORKFLOW_PATHS[self.platform]]
             ),
             trusted_workflows=TRUSTED_WORKFLOWS if multiple else None,
         )
@@ -222,8 +217,9 @@ class WindowsBuild:
             patch = base64.b64decode(encoded_patch or "", validate=True)
         except (ValueError, binascii.Error):
             raise DomainError("SOURCE_CONFLICT", 409, "补丁编码与冻结回执不一致") from None
+        policy = lock.get("snapshot_policy", snapshot_policy())
         if (
-            not 0 < len(patch) <= self.settings.max_patch_bytes
+            not 0 < len(patch) <= policy["max_patch_bytes"]
             or hashlib.sha256(patch).hexdigest() != lock["patch_sha256"]
             or lock["source_sha"] != commit["source_head"]
         ):
