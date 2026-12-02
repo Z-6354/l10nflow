@@ -1941,6 +1941,7 @@ class RunService:
                     "candidate_destination",
                     "write_summary",
                     "frozen_catalogs",
+                    "translation_patch",
                 )
                 if key in spec
             }

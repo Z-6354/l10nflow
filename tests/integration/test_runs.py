@@ -2512,7 +2512,7 @@ def test_retry_failed_shared_windows_upgrades_v2_translation_patch_to_v3(app, m2
     assert len(pushed) == 1
     upgraded_files = json.loads(gzip.decompress(pushed[0]))
     assert "WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 128;" in upgraded_files[WINDOWS_PACKAGER]
-    with app.state.sessions() as db:
+    with app.state.sessions.begin() as db:
         retried_row = db.get(Run, retried_id)
         assert (
             retried_row.spec["shared_candidate"]["patch_lock"]["patch_sha256"]
@@ -2526,3 +2526,26 @@ def test_retry_failed_shared_windows_upgrades_v2_translation_patch_to_v3(app, m2
             )
         )
         assert len(releases) == 1 and releases[0].version == "1.0.1"
+        retried_row.state = "FAILED"
+
+    # Retrying an already-upgraded retry a second time must preserve its upgraded translation_patch.
+    resp2 = admin.post(f"/api/admin/v1/runs/{retried_id}/retry")
+    assert resp2.status_code == 202, resp2.text
+    retried2_id = resp2.json()["data"]["id"]
+    with app.state.sessions.begin() as db:
+        row2 = db.get(Run, retried2_id)
+        row2.state = "RUNNING"
+        row2.lease_token = "tok-win-2"
+        row2.lease_expires_at = 9999999999
+        commit2 = dict(row2.spec["shared_candidate"])
+    sw_mod.WindowsBuild = _FakeWindowsBuild
+    try:
+        svc.tick(
+            retried2_id,
+            fence=lambda db: db.get(Run, retried2_id, populate_existing=True),
+            frozen_digest="sha256:" + "1" * 64,
+            commit=commit2,
+        )
+    finally:
+        sw_mod.WindowsBuild = orig_wb
+    assert len(pushed) == 2

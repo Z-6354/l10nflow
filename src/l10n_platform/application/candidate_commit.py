@@ -9,6 +9,9 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from l10n_platform.adapters.github.trusted_snapshot import (
+    snapshot_policy as default_snapshot_policy,
+)
 from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH, render_workflow
 from l10n_platform.adapters.sources.git_https import SHA, command_runner
 from l10n_platform.adapters.updates import source_rules
@@ -296,7 +299,7 @@ def _reconstruct_patch_commit(
     settings: Settings,
     snapshot_policy: dict | None = None,
 ) -> str:
-    policy = snapshot_policy or {}
+    policy = snapshot_policy if snapshot_policy is not None else default_snapshot_policy()
     env = _git_commit_env(
         timestamp,
         settings,
