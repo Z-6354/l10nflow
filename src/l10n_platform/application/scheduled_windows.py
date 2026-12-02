@@ -9,7 +9,10 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     output_name,
     render_hosted_workflow,
 )
-from l10n_platform.application.candidate_commit import CURRENT_WINDOWS_PACKAGER_POLICY
+from l10n_platform.application.candidate_commit import (
+    CURRENT_WINDOWS_PACKAGER_POLICY,
+    upgrade_windows_patch,
+)
 from l10n_platform.application.windows_build import (
     WindowsBuild,
     WindowsBuildRepository,
@@ -192,7 +195,49 @@ class ScheduledWindows:
                         parent = db.get(Run, parent_id)
                         if parent is None or parent.project_id != project_id:
                             raise DomainError("SOURCE_CONFLICT", 409, "共享候选工作不存在")
-                        patch = parent.spec.get("translation_patch")
+                        if patch is None:
+                            patch = parent.spec.get("translation_patch")
+                if (
+                    self.platform == "windows"
+                    and checkpoint.get("candidate_policy")
+                    and patch is not None
+                ):
+                    policy = checkpoint["candidate_policy"]
+                    lock = commit["patch_lock"]
+                    if self.release_source is not None:
+                        with self.release_source.open(
+                            project_id, spec["upstream_release_id"], head, guard
+                        ) as repo:
+                            upgraded = upgrade_windows_patch(
+                                patch,
+                                policy,
+                                repo=repo,
+                                head=head,
+                                timestamp=lock["timestamp"],
+                                guard=guard,
+                                settings=self.settings,
+                            )
+                    else:
+                        upgraded = upgrade_windows_patch(patch, policy, settings=self.settings)
+                    if upgraded is not None:
+                        new_patch, new_patch_sha256, new_candidate_sha = upgraded
+                        patch = new_patch
+                        commit = {
+                            **commit,
+                            **(
+                                {"candidate_sha": new_candidate_sha}
+                                if new_candidate_sha is not None
+                                else {}
+                            ),
+                            "patch_lock": {**lock, "patch_sha256": new_patch_sha256},
+                        }
+                        with write_transaction(self.sessions) as db:
+                            current = authorize_run(db)
+                            current.spec = {
+                                **current.spec,
+                                "shared_candidate": commit,
+                                "translation_patch": patch,
+                            }
                 submitted = service.stage_patch(
                     commit,
                     patch,

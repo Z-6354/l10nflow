@@ -2310,3 +2310,219 @@ def test_build_with_explicit_release_id_disambiguates_legacy_and_validates_platf
         },
     )
     assert mismatch.status_code == 409, mismatch.text
+
+
+def test_retry_failed_shared_windows_upgrades_v2_translation_patch_to_v3(app, m2, tmp_path):
+    import base64
+    import gzip
+    import hashlib
+    import json
+    from types import SimpleNamespace
+
+    from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER
+    from l10n_platform.application.scheduled_windows import ScheduledWindows
+    from l10n_platform.storage.models import Release
+
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    parent_id = new_id()
+    v2_files = {
+        WINDOWS_PACKAGER: "export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 104;\n",
+        "apps/desktop/src/locales/zh-CN.json": '{"hello":"你好"}',
+    }
+    v2_patch = gzip.compress(
+        json.dumps(v2_files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(),
+        mtime=0,
+    )
+    v2_encoded = base64.b64encode(v2_patch).decode("ascii")
+    v2_sha256 = hashlib.sha256(v2_patch).hexdigest()
+
+    with app.state.sessions.begin() as db:
+        proj = db.get(Project, project_id)
+        proj.enabled = True
+        proj.build_repository = {
+            "owner": "fixture",
+            "name": "win-build",
+            "repository_id": 2,
+            "installation_id": 1,
+            "public": False,
+            "branch": None,
+            "multi_platform": True,
+            "installation_verified": True,
+        }
+        db.add(
+            UpstreamRelease(
+                project_id=project_id,
+                github_release_id=9002,
+                repository="owner/repo",
+                tag="v0.1.13",
+                commit_sha="a" * 40,
+                discovered_at=1000,
+            )
+        )
+        db.add(
+            Release(
+                project_id=project_id,
+                platform="windows",
+                version="1.0.1",
+                source_sha=None,
+                state="RESERVED",
+                release_lock={"delivery_intent": "windows_website"},
+                created_at=1000,
+            )
+        )
+        db.add(
+            Run(
+                id=parent_id,
+                project_id=project_id,
+                kind="LOCALIZE",
+                state="SUCCEEDED",
+                phase="SUCCEEDED",
+                spec={
+                    "source_head": "a" * 40,
+                    "windows_packager_policy": "reviewed-packager-v2",
+                    "translation_patch": v2_encoded,
+                },
+                created_at=1000,
+                updated_at=1000,
+            )
+        )
+        failed = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="FAILED",
+            phase="WINDOWS_BUILD",
+            error_code="BUILD_INVALID",
+            spec={
+                "shared_run_id": parent_id,
+                "upstream_release_id": 9002,
+                "source_head": "a" * 40,
+                "source_digest": "sha256:" + "1" * 64,
+                "build_execution": "cloud",
+                "locale": "zh-CN",
+                "platforms": ["windows"],
+                "scheduled_platform": "windows",
+                "steps": ["WINDOWS_BUILD", "PUBLISH"],
+                "windows_build": {"version": "1.0.1"},
+                "candidate_destination": [
+                    f"cloud:{project_id}",
+                    "fixture",
+                    "win-build",
+                    2,
+                    "url",
+                    None,
+                    1,
+                ],
+                "shared_candidate": {
+                    "candidate_sha": "b" * 40,
+                    "source_head": "a" * 40,
+                    "github_repo_id": 2,
+                    "patch_lock": {
+                        "source_repository": "owner/repo",
+                        "source_sha": "a" * 40,
+                        "project_slug": proj.slug,
+                        "timestamp": 1000,
+                        "patch_sha256": v2_sha256,
+                    },
+                },
+            },
+            created_at=1000,
+            updated_at=1001,
+        )
+        db.add(failed)
+        db.flush()
+        failed_id = failed.id
+        db.add(
+            UpstreamPlatformRun(
+                project_id=project_id,
+                github_release_id=9002,
+                platform="windows",
+                run_id=failed_id,
+            )
+        )
+
+    resp = admin.post(f"/api/admin/v1/runs/{failed_id}/retry")
+    assert resp.status_code == 202, resp.text
+    retried_id = resp.json()["data"]["id"]
+
+    pushed = []
+
+    class _FakeTransport:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def push_patch(self, url, token, run_id, patch, timestamp):
+            pushed.append(patch)
+            return "c" * 40, f"refs/heads/l10nflow/patch/{run_id}"
+
+    class _FakeWindowsBuild:
+        def __init__(self, client, settings, selected, collection, **kwargs):
+            from l10n_platform.application.windows_build import WindowsBuild
+
+            self._inner = WindowsBuild(
+                client,
+                settings,
+                selected,
+                collection,
+                source_factory=_FakeTransport,
+                **kwargs,
+            )
+            self._inner._authorize = lambda *a, **kw: ("owner/win-build", "tok", {"workflow_id": 1})
+            self._inner.dispatch = lambda *a, **kw: {"dispatch_id": "d-1"}
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    import l10n_platform.application.scheduled_windows as sw_mod
+
+    orig_wb = sw_mod.WindowsBuild
+    sw_mod.WindowsBuild = _FakeWindowsBuild
+    try:
+        svc = ScheduledWindows(
+            app.state.sessions,
+            app.state.settings,
+            SimpleNamespace(
+                network_snapshot=lambda db, pid: None,
+                client=lambda snap: SimpleNamespace(network=None),
+            ),
+            SimpleNamespace(authorize_receipt=lambda *a, **kw: None),
+            None,
+            app.state.build_service,
+            app.state.artifact_store,
+        )
+        with app.state.sessions.begin() as db:
+            run_row = db.get(Run, retried_id)
+            run_row.state = "RUNNING"
+            run_row.lease_token = "tok-win"
+            run_row.lease_expires_at = 9999999999
+            shared_candidate = dict(run_row.spec["shared_candidate"])
+
+        def _fence(db):
+            return db.get(Run, retried_id, populate_existing=True)
+
+        svc.tick(
+            retried_id,
+            fence=_fence,
+            frozen_digest="sha256:" + "1" * 64,
+            commit=shared_candidate,
+        )
+    finally:
+        sw_mod.WindowsBuild = orig_wb
+
+    assert len(pushed) == 1
+    upgraded_files = json.loads(gzip.decompress(pushed[0]))
+    assert "WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 128;" in upgraded_files[WINDOWS_PACKAGER]
+    with app.state.sessions() as db:
+        retried_row = db.get(Run, retried_id)
+        assert (
+            retried_row.spec["shared_candidate"]["patch_lock"]["patch_sha256"]
+            == hashlib.sha256(pushed[0]).hexdigest()
+        )
+        releases = list(
+            db.scalars(
+                select(Release).where(
+                    Release.project_id == project_id, Release.platform == "windows"
+                )
+            )
+        )
+        assert len(releases) == 1 and releases[0].version == "1.0.1"
