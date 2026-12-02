@@ -25,11 +25,9 @@ class GithubWindowsActions:
         token,
         *,
         dispatch=None,
-        settings: Settings | None = None,
         artifact_name=ARTIFACT_NAME,
         settings: Settings | None = None,
     ):
-        self.settings = settings or Settings()
         self.client, self.token = client, token
         self.settings = settings if settings is not None else Settings()
         self.artifact_name = artifact_name
