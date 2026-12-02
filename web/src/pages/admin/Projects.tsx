@@ -178,20 +178,25 @@ export function OnboardForm({
 }) {
   const [repository, setRepository] = useState("");
   const [locale, setLocale] = useState("");
-  const [locales, setLocales] = useState<{ code: string; label: string }[]>([]);
+  const [localeOptions, setLocaleOptions] = useState<{
+    default_locale: string;
+    t3_locale: string;
+    locales: { code: string; label: string }[];
+  } | null>(null);
   const [publish, setPublish] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [key, setKey] = useState(() => crypto.randomUUID());
   useEffect(() => {
     let active = true;
-    api<{ default_locale: string; locales: { code: string; label: string }[] }>(
-      "/projects/onboard/options",
-    )
+    api<{
+      default_locale: string;
+      t3_locale: string;
+      locales: { code: string; label: string }[];
+    }>("/projects/onboard/options")
       .then((data) => {
         if (!active) return;
-        setLocales(data.locales);
-        setLocale((current) => current || data.default_locale);
+        setLocaleOptions(data);
       })
       .catch(() => {});
     return () => {
@@ -264,14 +269,20 @@ export function OnboardForm({
                   setKey(crypto.randomUUID());
                 }}
               >
-                {locales.length === 0 ? (
-                  <option value="">默认目标语言</option>
+                {!localeOptions ? (
+                  <option value="">自动（按仓库类型）</option>
                 ) : (
-                  locales.map((item) => (
-                    <option key={item.code} value={item.code}>
-                      {item.label}（{item.code}）
+                  <>
+                    <option value="">
+                      自动（T3: {localeOptions.t3_locale} / 通用:{" "}
+                      {localeOptions.default_locale}）
                     </option>
-                  ))
+                    {localeOptions.locales.map((item) => (
+                      <option key={item.code} value={item.code}>
+                        {item.label}（{item.code}）
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
             </label>

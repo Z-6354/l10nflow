@@ -83,16 +83,28 @@ export function ConfigEditor({ project }: { project: Project | null }) {
           ? `/projects/${project.id}/configs/effective`
           : "/configs/effective",
       ),
+      api<{ default_locale: string; t3_locale: string }>(
+        "/projects/onboard/options",
+      ).catch(() => null),
     ])
-      .then(([head, eff]) => {
+      .then(([head, eff, opts]) => {
         if (!active) return;
+        const fallbackLocale =
+          (project?.adapter_id === "t3code"
+            ? opts?.t3_locale
+            : opts?.default_locale) ??
+          opts?.default_locale ??
+          "";
         setConfig(head);
         setEffective(eff);
         setValues(
           head.content ??
             eff[kind]?.content ??
             (kind === "translation"
-              ? defaultTranslation
+              ? {
+                  ...defaultTranslation,
+                  ...(fallbackLocale ? { locale: fallbackLocale } : {}),
+                }
               : kind === "schedule"
                 ? {
                     enabled: false,

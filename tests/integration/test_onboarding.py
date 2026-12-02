@@ -201,4 +201,6 @@ def test_onboard_options_reflect_configured_locale(admin):
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["default_locale"]
+    assert data["t3_locale"]
     assert any(item["code"] == data["default_locale"] for item in data["locales"])
+    assert any(item["code"] == data["t3_locale"] for item in data["locales"])

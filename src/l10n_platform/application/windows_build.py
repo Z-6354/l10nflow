@@ -140,7 +140,15 @@ class WindowsBuild:
             previous_blobs=(
                 PREVIOUS_WORKFLOWS[self.workflow_path]
                 if multiple
-                else PREVIOUS_DISPATCH_BLOBS | PREVIOUS_WORKFLOWS[WORKFLOW_PATHS[self.platform]]
+                else PREVIOUS_DISPATCH_BLOBS
+                | PREVIOUS_WORKFLOWS[WORKFLOW_PATHS[self.platform]]
+                | {
+                    blob
+                    for key in (self.platform, WORKFLOW_PATHS[self.platform], self.workflow_path)
+                    for blob in (getattr(self.settings, "legacy_workflow_blobs", None) or {}).get(
+                        key, ()
+                    )
+                }
             ),
             trusted_workflows=trusted_workflows(self.settings.toolchains) if multiple else None,
         )

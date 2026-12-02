@@ -437,6 +437,41 @@ def test_toolchain_upgrade_keeps_registered_repo_eligible_and_rejects_unknown():
         is True
     )
 
+    from l10n_platform.adapters.github.build_repository import (
+        PREVIOUS_DISPATCH_BLOBS,
+        PREVIOUS_WORKFLOWS,
+        WORKFLOW_PATH,
+    )
+
+    android_v1 = default_toolchains().model_copy(update={"android_arch": "x86_64"})
+    android_v1_wf = render_hosted_workflow("android", android_v1)
+    android_v2_settings = Settings(
+        toolchains={"android_arch": "armeabi-v7a"},
+        legacy_workflow_blobs={"android": [blob_sha(android_v1_wf)]},
+        _env_file=None,
+    )
+    single_android_wfs = {WORKFLOW_PATH: android_v1_wf}
+    assert (
+        check_build_repository(
+            make_client(single_android_wfs),
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            allow_public=True,
+            workflow=render_hosted_workflow("android", android_v2_settings.toolchains),
+            workflow_path=WORKFLOW_PATH,
+            previous_blobs=(
+                PREVIOUS_DISPATCH_BLOBS
+                | PREVIOUS_WORKFLOWS[WORKFLOW_PATHS["android"]]
+                | set(android_v2_settings.legacy_workflow_blobs["android"])
+            ),
+            settings=android_v2_settings,
+        )["dispatch_upgrade_allowed"]
+        is True
+    )
+
     unknown_wfs = {**default_wfs, WORKFLOW_PATHS["windows"]: "name: foreign\n"}
     with pytest.raises(DomainError) as exc:
         check_build_repository(

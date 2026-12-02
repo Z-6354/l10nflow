@@ -171,12 +171,16 @@ def overview(request: Request, db: DB, actor: Actor, limit: OverviewPageLimit, c
 def onboard_options(request: Request, actor: Actor):
     from l10n_platform.policies import LOCALIZATION, T3, locale_name
 
-    default_locale = T3.locale or LOCALIZATION.default_locale
-    codes = list(dict.fromkeys([default_locale, *LOCALIZATION.locale_display_names.keys()]))
+    default_locale = LOCALIZATION.default_locale
+    t3_locale = T3.locale or default_locale
+    codes = list(
+        dict.fromkeys([t3_locale, default_locale, *LOCALIZATION.locale_display_names.keys()])
+    )
     return result(
         request,
         {
             "default_locale": default_locale,
+            "t3_locale": t3_locale,
             "locales": [{"code": code, "label": locale_name(code, native=True)} for code in codes],
         },
     )
