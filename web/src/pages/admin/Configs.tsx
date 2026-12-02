@@ -399,7 +399,14 @@ export function ConfigEditor({ project }: { project: Project | null }) {
             <>
               <label>
                 说明模板
-                <input value="localization-readme @ 1.0.0" readOnly />
+                <input
+                  value={
+                    values.id && values.version
+                      ? `${String(values.id)} @ ${String(values.version)}`
+                      : ""
+                  }
+                  readOnly
+                />
               </label>
               <p className="muted">
                 固定输出「汉化.md」。模板渲染、预览及真实修改清单在发行闭环阶段接入。
