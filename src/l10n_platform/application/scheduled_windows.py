@@ -128,8 +128,7 @@ class ScheduledWindows:
                 raise DomainError("CONFIG_INVALID", 409, "Windows 构建仓不可使用上游仓库")
             checkpoint = spec.get(self.checkpoint_key)
             if checkpoint is None:
-                release = versioning.reserve(db, project_id, self.platform)
-                release.release_lock = {"delivery_intent": f"{self.platform}_website"}
+                release = versioning.reserve_hosted_build(db, run, self.platform)
                 checkpoint = {
                     "target": target,
                     "version": release.version,

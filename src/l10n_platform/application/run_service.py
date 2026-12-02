@@ -144,9 +144,7 @@ class RunService:
         if project is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
         if locale is None:
-            locale = translation_locale(
-                project, effective_config(db, project_id)["translation"]["content"]
-            )
+            locale = translation_locale(project, effective_config(db, project_id)["translation"])
         if project.adapter_id == "t3code" and locale != T3.locale:
             raise DomainError("CAPABILITY_MISSING", 409, "T3 适配器不支持此目标语言")
         if upstream_release is not None and upstream_release.project_id != project_id:
@@ -1193,9 +1191,9 @@ class RunService:
             upstream = repository_name(project.upstream_url)
             if upstream is None or f"{selected.owner}/{selected.name}".casefold() == upstream:
                 raise DomainError("CONFIG_INVALID", 409, "独立构建仓不可使用上游仓库")
+            checkpoint = run.spec.get(key)
             if checkpoint is None:
-                release = versioning.reserve(db, project_id, platform)
-                release.release_lock = {"delivery_intent": f"{platform}_website"}
+                release = versioning.reserve_hosted_build(db, run, platform)
                 checkpoint = {
                     "target": asdict(selected),
                     "version": release.version,
@@ -1404,7 +1402,7 @@ class RunService:
                         or release.platform != "android"
                     ):
                         raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建发行不一致")
-                release.source_sha = artifact.candidate_sha or run.spec["source_head"]
+                release.source_sha = versioning.upstream_sha(run)
                 release.release_lock = {
                     "delivery_intent": "android_website",
                     "hosted_download": {

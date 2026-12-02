@@ -33,7 +33,7 @@ def defaults(request: Request, db: DB, actor: Actor, project_id: str | None = No
         TranslationConfig,
     )
     from l10n_platform.domain.errors import DomainError
-    from l10n_platform.policies import LOCALIZATION, T3
+    from l10n_platform.policies import LOCALIZATION
     from l10n_platform.storage.models import Project
 
     locale = LOCALIZATION.default_locale
@@ -41,13 +41,7 @@ def defaults(request: Request, db: DB, actor: Actor, project_id: str | None = No
         project = db.get(Project, project_id)
         if project is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
-        onboarding_locale = (
-            project.onboarding.get("locale") if isinstance(project.onboarding, dict) else None
-        )
-        if isinstance(onboarding_locale, str) and onboarding_locale:
-            locale = onboarding_locale
-        elif project.adapter_id == "t3code":
-            locale = T3.locale
+        locale = service.translation_locale(project)
     return result(
         request,
         {

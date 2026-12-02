@@ -25,10 +25,11 @@ from l10n_platform.storage.models import Artifact, BuildJob, Project, Release, R
         "runner_timeout",
         "runner_timeout_twice",
         "legacy_candidate_checkpoint",
+        "v2_candidate_checkpoint",
     ],
 )
 def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
-    app, project, monkeypatch, scenario
+    app, project, admin, monkeypatch, scenario
 ):
     project_id = project["project_id"]
     run_id = new_id()
@@ -177,7 +178,7 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
             frozen_digest=digest(texts),
         )
 
-    if scenario == "legacy_candidate_checkpoint":
+    if scenario in {"legacy_candidate_checkpoint", "v2_candidate_checkpoint"}:
         from dataclasses import asdict
 
         from l10n_platform.release import versioning
@@ -193,13 +194,20 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
                     ),
                     "version": release.version,
                     "expires_at": now + 3600,
+                    **(
+                        {"candidate_policy": "reviewed-packager-v2"}
+                        if scenario == "v2_candidate_checkpoint"
+                        else {}
+                    ),
                 },
             }
         assert tick() == {"state": "WAITING"}
-        assert build.submit.call_args.kwargs["candidate_policy"] is None
+        assert build.submit.call_args.kwargs["candidate_policy"] == (
+            "reviewed-packager-v2" if scenario == "v2_candidate_checkpoint" else None
+        )
         return
     assert tick() == {"state": "WAITING"}
-    assert build.submit.call_args.kwargs["candidate_policy"] == "reviewed-packager-v2"
+    assert build.submit.call_args.kwargs["candidate_policy"] == "reviewed-packager-v3"
     if runner_timeout:
         assert tick() == {"state": "WAITING"}
         assert tick() == {"state": "WAITING"}
@@ -260,6 +268,35 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
             job = db.scalar(select(BuildJob))
             assert (job.state, job.result_json) == ("FAILED", {"error": "BUILD_INVALID"})
             assert db.scalar(select(Artifact)) is None
+        failed_run_id = run_id
+        run_id = new_id()
+        clock[0] = now
+        with app.state.sessions.begin() as db:
+            failed = db.get(Run, failed_run_id)
+            db.add(
+                Run(
+                    id=run_id,
+                    project_id=project_id,
+                    state="RUNNING",
+                    lease_token=1,
+                    lease_expires_at=now + 3600,
+                    created_at=now,
+                    updated_at=now,
+                    spec={
+                        key: value for key, value in failed.spec.items() if key != "windows_build"
+                    },
+                )
+            )
+        assert tick() == {"state": "WAITING"}
+        assert build.submit.call_args.kwargs["version"] == "1.0.1"
+        with app.state.sessions() as db:
+            jobs = list(db.scalars(select(BuildJob)))
+            assert {item.release_id for item in jobs} == {job.release_id}
+            assert sorted(item.state for item in jobs) == ["FAILED", "RUNNING"]
+            assert db.scalar(select(func.count()).select_from(Release)) == 1
+        replay = admin.post(f"/api/admin/v1/builds/{job.id}/run")
+        assert replay.status_code == 409, replay.text
+        assert replay.json()["code"] == "PRECONDITION_FAILED"
         return
     result = tick()
     assert result["state"] == "VERIFIED"

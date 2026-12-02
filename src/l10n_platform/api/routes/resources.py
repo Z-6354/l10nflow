@@ -207,7 +207,7 @@ def list_credentials(
     request: Request, db: DB, actor: Actor, limit: ApiPageLimit, cursor: ResourceCursor = None
 ):
     rows, next_cursor = resource_page(
-        db, Credential, (Credential.account_id, Credential.priority), limit, cursor
+        db, Credential, (Credential.account_id, Credential.priority, Credential.id), limit, cursor
     )
     return result(request, [credential_data(row) for row in rows], next_cursor=next_cursor)
 

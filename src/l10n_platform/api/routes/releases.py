@@ -200,7 +200,11 @@ def publish_release(
             or artifact.id != record.get("artifact_id")
             or artifact.release_id != release.id
             or artifact.stage != "final"
-            or artifact.candidate_sha != release.source_sha
+            or artifact.project_id != release.project_id
+            or artifact.kind != record.get("kind")
+            or artifact.sha256 != record.get("sha256")
+            or not record.get("candidate_sha")
+            or artifact.candidate_sha != record["candidate_sha"]
         ):
             raise DomainError("ARTIFACT_MISMATCH", 409, "Android 制品与发行锁不一致")
         artifact.visibility = "public"

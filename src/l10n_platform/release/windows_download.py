@@ -7,7 +7,7 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     output_name,
 )
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release import retention
+from l10n_platform.release import retention, versioning
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import Artifact, BuildJob, Project, Release
 from l10n_platform.toolchains import build_arches, default_toolchains
@@ -84,7 +84,7 @@ def stage(db, run, build_result, *, platform="windows", toolchains=None):
     artifact = _artifact(db, release, record)
     if release.state == "RESERVED":
         artifact.stage, artifact.visibility = "final", "private"
-        release.source_sha = run.spec["source_head"]
+        release.source_sha = versioning.upstream_sha(run)
         release.release_lock = {**lock, key: record}
         if platform == "web":
             release.release_lock = {**release.release_lock, "web_deploy_run_id": run.id}

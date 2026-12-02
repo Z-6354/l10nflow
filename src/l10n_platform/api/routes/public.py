@@ -14,8 +14,16 @@ from l10n_platform.api.pagination import (
 )
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.release.versioning import upstream_sha
 from l10n_platform.release.windows_download import download_record
-from l10n_platform.storage.models import Artifact, ChannelHead, Project, Release, RepositoryBinding
+from l10n_platform.storage.models import (
+    Artifact,
+    ChannelHead,
+    Project,
+    Release,
+    RepositoryBinding,
+    Run,
+)
 from l10n_platform.storage.transactions import write_transaction
 
 router = APIRouter(prefix="/api/public/v1", tags=["public"])
@@ -26,6 +34,28 @@ def public_project(db, slug):
     if not project or project.page_visibility != "public" or not project.enabled:
         raise DomainError("NOT_FOUND", 404, "项目不存在")
     return project
+
+
+def _published_source_sha(db, release, download):
+    # Historical Android releases stored the candidate in source_sha. Recover the
+    # upstream SHA from the matching publication receipt without rewriting signed feeds.
+    if (
+        (release.release_lock or {}).get("delivery_intent") != "android_website"
+        or not download.get("artifact_id")
+        or not release.source_sha
+        or release.source_sha != download.get("candidate_sha")
+    ):
+        return release.source_sha
+    receipt = Run.spec["android_publish"]
+    runs = db.scalars(
+        select(Run).where(
+            Run.project_id == release.project_id,
+            receipt["artifact_id"].as_string() == download["artifact_id"],
+            receipt["version"].as_string() == release.version,
+        )
+    )
+    sources = {upstream_sha(run) for run in runs if run.spec.get("source_head")}
+    return sources.pop() if len(sources) == 1 else release.source_sha
 
 
 def release_data(db, release, project):
@@ -49,7 +79,7 @@ def release_data(db, release, project):
     return {
         "version": release.version,
         "platform": release.platform,
-        "source_sha": release.source_sha,
+        "source_sha": _published_source_sha(db, release, download),
         "published_at": release.published_at or release.created_at,
         "files": [
             {
