@@ -259,13 +259,21 @@ def write_candidate(
         )
 
 
-def _git_commit_env(timestamp: int, settings: Settings) -> dict[str, str]:
+def _git_commit_env(
+    timestamp: int,
+    settings: Settings,
+    *,
+    author_name: str | None = None,
+    author_email: str | None = None,
+) -> dict[str, str]:
+    name = author_name or settings.git_commit_author_name
+    email = author_email or settings.git_commit_author_email
     return {
         **_environment(),
-        "GIT_AUTHOR_NAME": settings.git_commit_author_name,
-        "GIT_AUTHOR_EMAIL": settings.git_commit_author_email,
-        "GIT_COMMITTER_NAME": settings.git_commit_author_name,
-        "GIT_COMMITTER_EMAIL": settings.git_commit_author_email,
+        "GIT_AUTHOR_NAME": name,
+        "GIT_AUTHOR_EMAIL": email,
+        "GIT_COMMITTER_NAME": name,
+        "GIT_COMMITTER_EMAIL": email,
         "GIT_AUTHOR_DATE": f"@{timestamp} +0000",
         "GIT_COMMITTER_DATE": f"@{timestamp} +0000",
         "GIT_CONFIG_COUNT": "3",
@@ -286,8 +294,15 @@ def _reconstruct_patch_commit(
     *,
     guard=None,
     settings: Settings,
+    snapshot_policy: dict | None = None,
 ) -> str:
-    env = _git_commit_env(timestamp, settings)
+    policy = snapshot_policy or {}
+    env = _git_commit_env(
+        timestamp,
+        settings,
+        author_name=policy.get("git_commit_author_name"),
+        author_email=policy.get("git_commit_author_email"),
+    )
 
     def git(*args):
         if guard is not None:
@@ -334,6 +349,7 @@ def upgrade_windows_patch(
     timestamp: int | None = None,
     guard=None,
     settings: Settings | None = None,
+    snapshot_policy: dict | None = None,
 ) -> tuple[str, str, str | None] | None:
     """Upgrade a frozen Windows translation_patch to the target packager policy when needed."""
     if policy not in WINDOWS_PACKAGER_LIMITS:
@@ -401,7 +417,13 @@ def upgrade_windows_patch(
     new_sha256 = hashlib.sha256(patch_bytes).hexdigest()
     new_candidate_sha = (
         _reconstruct_patch_commit(
-            repo, head, upgraded_files, timestamp, guard=guard, settings=settings
+            repo,
+            head,
+            upgraded_files,
+            timestamp,
+            guard=guard,
+            settings=settings,
+            snapshot_policy=snapshot_policy,
         )
         if repo is not None and head is not None and timestamp is not None
         else None

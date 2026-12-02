@@ -1,5 +1,8 @@
 """Persist Windows submission and collection checkpoints inside the localization run."""
 
+import base64
+import binascii
+import hashlib
 import time
 from dataclasses import asdict
 
@@ -204,21 +207,38 @@ class ScheduledWindows:
                 ):
                     policy = checkpoint["candidate_policy"]
                     lock = commit["patch_lock"]
-                    if self.release_source is not None:
-                        with self.release_source.open(
-                            project_id, spec["upstream_release_id"], head, guard
-                        ) as repo:
+                    try:
+                        raw_patch = base64.b64decode(patch or "", validate=True)
+                    except (ValueError, binascii.Error):
+                        raw_patch = b""
+                    if hashlib.sha256(raw_patch).hexdigest() == lock.get("patch_sha256"):
+                        if self.release_source is not None:
+                            with self.release_source.open(
+                                project_id,
+                                spec["upstream_release_id"],
+                                head,
+                                guard,
+                                by_sha=True,
+                            ) as repo:
+                                upgraded = upgrade_windows_patch(
+                                    patch,
+                                    policy,
+                                    repo=repo,
+                                    head=head,
+                                    timestamp=lock["timestamp"],
+                                    guard=guard,
+                                    settings=self.settings,
+                                    snapshot_policy=lock.get("snapshot_policy"),
+                                )
+                        else:
                             upgraded = upgrade_windows_patch(
                                 patch,
                                 policy,
-                                repo=repo,
-                                head=head,
-                                timestamp=lock["timestamp"],
-                                guard=guard,
                                 settings=self.settings,
+                                snapshot_policy=lock.get("snapshot_policy"),
                             )
                     else:
-                        upgraded = upgrade_windows_patch(patch, policy, settings=self.settings)
+                        upgraded = None
                     if upgraded is not None:
                         new_patch, new_patch_sha256, new_candidate_sha = upgraded
                         patch = new_patch
