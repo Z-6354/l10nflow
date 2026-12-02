@@ -108,6 +108,7 @@ def project(
             RepositoryBinding.project_id == row.id, RepositoryBinding.role == "source"
         )
     )
+    order_at = func.coalesce(Release.published_at, Release.created_at)
     query = apply_release_cursor(
         select(Release).where(
             Release.project_id == row.id,
@@ -115,11 +116,34 @@ def project(
         ),
         Release,
         cursor,
+        order_column=order_at,
     )
-    rows = list(
-        db.scalars(query.order_by(Release.created_at.desc(), Release.id.desc()).limit(limit + 1))
+    rows = list(db.scalars(query.order_by(order_at.desc(), Release.id.desc()).limit(limit + 1)))
+    releases, next_cursor = release_page(
+        rows,
+        limit,
+        stamp_fn=lambda item: item.published_at
+        if item.published_at is not None
+        else item.created_at,
     )
-    releases, next_cursor = release_page(rows, limit)
+    if cursor is None:
+        present = {release.platform for release in releases}
+        for platform_name in row.platforms:
+            if platform_name in present:
+                continue
+            latest_for_platform = db.scalar(
+                select(Release)
+                .where(
+                    Release.project_id == row.id,
+                    Release.state == "PUBLISHED",
+                    Release.platform == platform_name,
+                )
+                .order_by(order_at.desc(), Release.id.desc())
+                .limit(1)
+            )
+            if latest_for_platform is not None:
+                releases.append(latest_for_platform)
+                present.add(platform_name)
     return result(
         request,
         {
@@ -143,6 +167,7 @@ def releases(
     cursor: str | None = Query(default=None, max_length=64),
 ):
     row = public_project(db, slug)
+    order_at = func.coalesce(Release.published_at, Release.created_at)
     query = apply_release_cursor(
         select(Release).where(
             Release.project_id == row.id,
@@ -150,11 +175,16 @@ def releases(
         ),
         Release,
         cursor,
+        order_column=order_at,
     )
-    rows = list(
-        db.scalars(query.order_by(Release.created_at.desc(), Release.id.desc()).limit(limit + 1))
+    rows = list(db.scalars(query.order_by(order_at.desc(), Release.id.desc()).limit(limit + 1)))
+    page, next_cursor = release_page(
+        rows,
+        limit,
+        stamp_fn=lambda item: item.published_at
+        if item.published_at is not None
+        else item.created_at,
     )
-    page, next_cursor = release_page(rows, limit)
     return result(
         request,
         [release_data(db, release, row) for release in page],

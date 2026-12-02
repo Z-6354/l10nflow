@@ -183,12 +183,13 @@ export function ReleaseOps({ project }: { project: Project }) {
 
   async function createBuild() {
     if (!current) return;
+    const targetPlatform = current.platform || platform;
     await act(async () => {
       const created = await api<Build>(`/projects/${project.id}/builds`, {
         method: "POST",
         body: {
           release_version: current.version,
-          platform,
+          platform: targetPlatform,
           arch,
           candidate_sha: source,
           toolchain_digest: toolchain,
@@ -201,9 +202,12 @@ export function ReleaseOps({ project }: { project: Project }) {
 
   async function publishChannel() {
     if (!current) return;
+    const targetPlatform = current.platform || platform;
     await act(
       () =>
-        api(`/projects/${project.id}/channels/${platform}/${arch}/${channel}`, {
+        api(
+          `/projects/${project.id}/channels/${targetPlatform}/${arch}/${channel}`,
+          {
           method: "POST",
           body: {
             release_version: current.version,
@@ -292,7 +296,12 @@ export function ReleaseOps({ project }: { project: Project }) {
                     当前版本
                     <select
                       value={releaseId}
-                      onChange={(e) => setReleaseId(e.target.value)}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setReleaseId(nextId);
+                        const match = releases.find((row) => row.id === nextId);
+                        if (match) setPlatform(match.platform);
+                      }}
                     >
                       {releases.map((row) => (
                         <option key={row.id} value={row.id}>

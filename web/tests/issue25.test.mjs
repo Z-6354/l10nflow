@@ -157,7 +157,7 @@ test("build uses the selected release's version and runs the created build", asy
     {
       id: "414ed099-83a1-4062-a5d4-d770db07a8b9",
       version: "1.0.1",
-      platform: "web",
+      platform: "linux",
     },
   ];
   const requests = [];
@@ -191,7 +191,7 @@ test("build uses the selected release's version and runs the created build", asy
       "/api/admin/v1/projects/p1/builds",
       {
         release_version: "1.0.1",
-        platform: "web",
+        platform: "linux",
         arch: "x64",
         candidate_sha: "a".repeat(40),
         toolchain_digest: "sha256:" + "0".repeat(64),

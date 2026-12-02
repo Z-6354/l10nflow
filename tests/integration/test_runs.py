@@ -2026,3 +2026,124 @@ def test_publish_android_accepts_unattached_preview_artifact(app, m2, tmp_path):
     assert channel.json()["signed"]["release"]["version"] == published["version"]
     with app.state.sessions() as db:
         assert db.get(Release, old_id).state == "ARCHIVED"
+
+
+def test_retry_failed_hosted_run_rebinds_upstream_and_reuses_reserved_release(app, m2):
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        db.add(
+            UpstreamRelease(
+                project_id=project_id,
+                github_release_id=9001,
+                repository="owner/repo",
+                tag="v0.1.13",
+                commit_sha="a" * 40,
+                discovered_at=1000,
+            )
+        )
+        failed = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="FAILED",
+            phase="WINDOWS_BUILD",
+            error_code="BUILD_INVALID",
+            spec={
+                "shared_run_id": new_id(),
+                "upstream_release_id": 9001,
+                "source_head": "a" * 40,
+                "source_digest": "sha256:" + "1" * 64,
+                "build_execution": "cloud",
+                "locale": "zh-CN",
+                "platforms": ["windows"],
+                "scheduled_platform": "windows",
+                "steps": ["WINDOWS_BUILD", "PUBLISH"],
+                "shared_candidate": {"candidate_sha": "b" * 40},
+            },
+            created_at=1000,
+            updated_at=1001,
+        )
+        db.add(failed)
+        db.flush()
+        failed_id = failed.id
+        db.add(
+            UpstreamPlatformRun(
+                project_id=project_id,
+                github_release_id=9001,
+                platform="windows",
+                run_id=failed_id,
+            )
+        )
+
+    resp = admin.post(f"/api/admin/v1/runs/{failed_id}/retry")
+    assert resp.status_code == 202, resp.text
+    retried_id = resp.json()["data"]["id"]
+    assert retried_id != failed_id
+    assert resp.json()["data"]["state"] == "QUEUED"
+    with app.state.sessions() as db:
+        link = db.get(UpstreamPlatformRun, (project_id, 9001, "windows"))
+        assert link is not None and link.run_id == retried_id
+
+
+def test_preupgrade_reserved_android_checkpoint_updates_source_sha_to_upstream(app, m2):
+    from l10n_platform.release.service import initialize_signing_key
+    from l10n_platform.storage.models import Release, RunStep
+
+    app.state.settings.public_base_url = "https://downloads.example.test"
+    initialize_signing_key(app.state.settings.signing_key_file)
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        db.get(Project, project_id).page_visibility = "public"
+        release = Release(
+            project_id=project_id,
+            platform="android",
+            version="1.0.1",
+            source_sha="b" * 40,
+            state="RESERVED",
+            created_at=100,
+        )
+        db.add(release)
+        db.flush()
+        artifact = app.state.artifact_store.put(
+            db, project_id, b"apk-bytes", "installer", candidate_sha="b" * 40, release_id=release.id
+        )
+        run = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="RUNNING",
+            phase="PUBLISH",
+            lease_token="tok-1",
+            lease_expires_at=9999999999,
+            spec={
+                "source_head": "a" * 40,
+                "shared_candidate": {"candidate_sha": "b" * 40, "source_head": "a" * 40},
+                "android_publish": {"version": "1.0.1", "artifact_id": artifact.id},
+            },
+            created_at=100,
+            updated_at=100,
+        )
+        db.add(run)
+        db.flush()
+        db.add(
+            RunStep(
+                run_id=run.id,
+                project_id=project_id,
+                name="ANDROID_BUILD",
+                position=1,
+                state="SUCCEEDED",
+                result={"artifact_id": artifact.id},
+                created_at=100,
+                updated_at=100,
+            )
+        )
+        run_id = run.id
+
+    app.state.runs.platform_releases = app.state.platform_releases
+    result = app.state.runs._publish_android(run_id, "tok-1")
+    assert result["state"] == "PUBLISHED"
+    assert result["manifest"]["signed"]["release"]["upstream_commit"] == "a" * 40
+    with app.state.sessions() as db:
+        assert (
+            db.scalar(select(Release).where(Release.project_id == project_id)).source_sha
+            == "a" * 40
+        )

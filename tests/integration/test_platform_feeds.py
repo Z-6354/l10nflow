@@ -650,3 +650,74 @@ def test_hosted_web_and_linux_manual_publish_signs_channel_and_rolls_back_on_mis
     assert channel.status_code == 200, channel.text
     assert channel.json()["signed"]["sequence"] == 1
     assert channel.json()["signed"]["release"]["version"] == version
+
+
+def test_public_project_includes_older_platform_and_orders_by_published_at(app, client, m3):
+    from l10n_platform.storage.models import Project, Release
+    from l10n_platform.storage.transactions import write_transaction
+
+    project_id = m3["project_id"]
+    with write_transaction(app.state.sessions) as db:
+        proj = db.get(Project, project_id)
+        proj.page_visibility = "public"
+        proj.enabled = True
+        proj.platforms = ["web", "linux", "windows"]
+        proj_slug = proj.slug
+        db.add(
+            Release(
+                project_id=project_id,
+                platform="windows",
+                version="1.0.1",
+                source_sha="w" * 40,
+                state="PUBLISHED",
+                created_at=100,
+                published_at=100,
+            )
+        )
+        for i in range(1, 23):
+            db.add(
+                Release(
+                    project_id=project_id,
+                    platform="web",
+                    version=f"1.0.{i}",
+                    source_sha="b" * 40,
+                    state="PUBLISHED",
+                    created_at=200 + i,
+                    published_at=200 + i,
+                )
+            )
+        # Same-second creation for linux 1.0.1 and 1.0.2, but 1.0.2 published later.
+        db.add(
+            Release(
+                id="ffffffff-ffff-ffff-ffff-ffffffffffff",
+                project_id=project_id,
+                platform="linux",
+                version="1.0.1",
+                source_sha="c" * 40,
+                state="PUBLISHED",
+                created_at=500,
+                published_at=500,
+            )
+        )
+        db.add(
+            Release(
+                id="00000000-0000-0000-0000-000000000001",
+                project_id=project_id,
+                platform="linux",
+                version="1.0.2",
+                source_sha="d" * 40,
+                state="PUBLISHED",
+                created_at=500,
+                published_at=501,
+            )
+        )
+
+    page = client.get(f"/api/public/v1/projects/{proj_slug}")
+    assert page.status_code == 200, page.text
+    releases = page.json()["data"]["current_releases"]
+    by_platform = {}
+    for item in releases:
+        by_platform.setdefault(item["platform"], item)
+    assert "windows" in by_platform
+    assert by_platform["windows"]["version"] == "1.0.1"
+    assert by_platform["linux"]["version"] == "1.0.2"
