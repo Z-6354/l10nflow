@@ -4178,8 +4178,8 @@
                   "enum": [
                     "windows",
                     "linux",
-                    "web",
                     "android",
+                    "web",
                     "legacy"
                   ],
                   "type": "string"
@@ -4780,17 +4780,16 @@
           "platform": {
             "type": "string",
             "enum": [
-              "web",
               "windows",
-              "android",
-              "linux"
+              "linux",
+              "web",
+              "android"
             ],
             "title": "Platform"
           },
           "arch": {
             "type": "string",
             "maxLength": 32,
-            "minLength": 1,
             "pattern": "^[A-Za-z0-9_-]+$",
             "title": "Arch"
           },
@@ -6896,10 +6895,17 @@
             "title": "Repository"
           },
           "locale": {
-            "type": "string",
-            "const": "zh-CN",
-            "title": "Locale",
-            "default": "zh-CN"
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locale"
           },
           "public": {
             "type": "boolean",
@@ -7026,15 +7032,14 @@
             "enum": [
               "windows",
               "linux",
-              "android",
-              "web"
+              "web",
+              "android"
             ],
             "title": "Platform"
           },
           "arch": {
             "type": "string",
             "maxLength": 32,
-            "minLength": 1,
             "pattern": "^[A-Za-z0-9_-]+$",
             "title": "Arch"
           },
@@ -8006,10 +8011,17 @@
             "title": "Pool Id"
           },
           "locale": {
-            "type": "string",
-            "const": "zh-CN",
-            "title": "Locale",
-            "default": "zh-CN"
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locale"
           }
         },
         "additionalProperties": false,

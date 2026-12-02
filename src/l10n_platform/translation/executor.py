@@ -18,7 +18,7 @@ from l10n_platform.storage.models import LeaseRecord
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.translation import health, memory, selector, usage
 from l10n_platform.translation.batcher import batches, to_items
-from l10n_platform.translation.prompts import user_prompt
+from l10n_platform.translation.prompts import TranslationPrompt, load_prompt, user_prompt
 from l10n_platform.translation.validator import validate
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,7 @@ class JobContext:
     quality_attempts: int
     concurrency: int
     job_id: str
+    prompt: TranslationPrompt | None = None
 
 
 @dataclass
@@ -202,7 +203,9 @@ class Executor:
 
     def _call_batch(self, ctx, batch, snapshot_for_provider, guard=None):
         items = to_items(batch)
-        prompt = user_prompt([item.model_dump() for item in items], ctx.glossary_entries)
+        prompt = user_prompt(
+            [item.model_dump() for item in items], ctx.glossary_entries, template=ctx.prompt.user
+        )
         last_retry = wait_deadline = None
         attempted = set()
         retry_after_slot = self.settings.model_saturated_retry_after_seconds
@@ -241,6 +244,7 @@ class Executor:
                     timeout,
                     max_output=min(ctx.max_output_tokens, candidate.model.max_output_tokens),
                     settings=self.settings,
+                    system_prompt=ctx.prompt.system,
                 )
                 owner = str(uuid4())
                 with write_transaction(self.sessions) as db:
@@ -362,6 +366,8 @@ class Executor:
         return persisted, rejected, conflicts
 
     def run(self, ctx, units, snapshot_for_provider, guard=None):
+        if ctx.prompt is None:
+            ctx.prompt = load_prompt(ctx.locale, directory=self.settings.translation_prompts_dir)
         pending = {unit.id: unit for unit in units}
         outcome = Outcome()
         for round_index in range(1, ctx.quality_attempts + 1):
@@ -382,6 +388,7 @@ class Executor:
                 model_context=min(item.model.context_tokens for item in available),
                 model_output=min(item.model.max_output_tokens for item in available),
                 settings=self.settings,
+                prompt=ctx.prompt,
             )
             expected = self._heads(ctx, pending)
             work = [

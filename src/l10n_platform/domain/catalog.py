@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import Field
 
 from l10n_platform.domain.config import Contract, digest
+from l10n_platform.policies import LOCALIZATION, Locale
 
 RULES_VERSION = "catalog-rules-1"
 FORMATS = ("plain", "icu", "gt_segments", "native_resource")
@@ -82,7 +83,7 @@ class TranslationRequest(Contract):
     job_id: str
     project_id: str
     source_digest: str
-    locale: Literal["zh-CN"] = "zh-CN"
+    locale: Locale = LOCALIZATION.default_locale
     policy_revision: str
     glossary_revision: str
     items: list[TranslationItem] = Field(min_length=1, max_length=200)

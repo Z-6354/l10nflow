@@ -58,8 +58,9 @@ object L10nFlowUpdate {
         Ed25519Verify(publicKey(context)).verify(bytes, canonical(signed).toByteArray(Charsets.UTF_8))
         if (signed.getLong("expires_at") <= System.currentTimeMillis() / 1000) throw SecurityException("expired channel")
         val project = context.resources.getIdentifier("l10nflow_project_id", "string", context.packageName)
+        val arch = context.resources.getIdentifier("l10nflow_channel_arch", "string", context.packageName)
         if (signed.getString("project_id") != context.resources.getString(project) ||
-            signed.getString("platform") != "android" || signed.getString("arch") != "@@android_arch@@" ||
+            signed.getString("platform") != "android" || signed.getString("arch") != context.resources.getString(arch) ||
             signed.getString("channel") != "stable") throw SecurityException("wrong channel")
         return signed
     }
@@ -71,8 +72,7 @@ object L10nFlowUpdate {
         thread { checkInBackground(activity) }
     }
 
-    private fun releaseNumber(version: String?): Int? =
-        version?.let { Regex("1\\.0\\.([0-9]+)").matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+    private val releaseVersion = Regex("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.([1-9][0-9]{0,8})")
 
     private fun open(value: String): HttpURLConnection {
         val url = URL(value)
@@ -104,9 +104,10 @@ object L10nFlowUpdate {
                 }
             } finally { connection.disconnect() }
             val signed = verify(context, JSONObject(manifestBytes.toString(Charsets.UTF_8)))
-            val current = releaseNumber(context.packageManager.getPackageInfo(context.packageName, 0).versionName) ?: return
-            val latest = releaseNumber(signed.getJSONObject("release").getString("version")) ?: return
-            if (latest <= current) return
+            val versionName = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: return
+            val current = releaseVersion.matchEntire(versionName)?.groupValues ?: return
+            val latest = releaseVersion.matchEntire(signed.getJSONObject("release").getString("version"))?.groupValues ?: return
+            if (current[1] != latest[1] || current[2] != latest[2] || latest[3].toInt() <= current[3].toInt()) return
             val prefs = context.getSharedPreferences("l10nflow-update", Context.MODE_PRIVATE)
             val sequence = signed.getLong("sequence")
             if (sequence < prefs.getLong("sequence", 1)) return

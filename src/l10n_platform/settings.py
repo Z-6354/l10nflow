@@ -231,6 +231,7 @@ class Settings(BaseSettings):
     model_saturated_retry_after_seconds: int = Field(default=30, ge=1)
     model_slot_wait_timeout_seconds: float = Field(default=180, gt=0, allow_inf_nan=False)
     model_slot_poll_interval_seconds: float = Field(default=0.25, gt=0, allow_inf_nan=False)
+    translation_prompts_dir: Path | None = None
     translation_context_input_ratio: float = Field(default=0.6, gt=0, le=1)
     token_estimator_chars_per_token: int = Field(default=3, ge=1)
     token_estimator_item_input_overhead: int = Field(default=16, ge=0)

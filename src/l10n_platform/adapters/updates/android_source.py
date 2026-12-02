@@ -31,6 +31,14 @@ class AndroidUpdateConfig:
     build_version: str | None = None
     toolchains: Toolchains = field(default_factory=default_toolchains)
 
+    @property
+    def channel_arch(self):
+        match = re.search(
+            r"/channels/android/([A-Za-z0-9_-]{1,32})/stable\.json$",
+            urlsplit(self.channel_url).path,
+        )
+        return match.group(1) if match else None
+
     def validate(self):
         parsed = urlsplit(self.channel_url)
         if (
@@ -48,7 +56,14 @@ class AndroidUpdateConfig:
         if self.public_key_pem is not None:
             if self.project_id is None or not re.fullmatch(r"[a-zA-Z0-9-]+", self.project_id):
                 raise DomainError("CONFIG_INVALID", 422, "Android 签名更新缺少有效的项目 ID")
-            if not re.fullmatch(r"1\.0\.[1-9][0-9]{0,8}", self.build_version or ""):
+            if self.channel_arch is None:
+                raise DomainError("CONFIG_INVALID", 422, "Android 签名更新渠道路径无效")
+            if (
+                not re.fullmatch(
+                    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.[1-9][0-9]{0,8}", self.build_version or ""
+                )
+                or len(self.build_version) > 32
+            ):
                 raise DomainError("CONFIG_INVALID", 422, "Android 构建版本无效")
             lines = self.public_key_pem.strip().splitlines()
             try:
@@ -154,6 +169,7 @@ def patch_android_source(root: Path, config: AndroidUpdateConfig):
     names = {
         "l10nflow_app_name": localized_name(config.application_name),
         "l10nflow_channel_url": config.channel_url,
+        "l10nflow_channel_arch": config.channel_arch or "",
         "l10nflow_public_key": config.public_key_pem or "",
         "l10nflow_project_id": config.project_id or "",
     }

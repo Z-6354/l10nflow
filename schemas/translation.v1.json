@@ -37,8 +37,9 @@
       "type": "integer"
     },
     "locale": {
-      "const": "zh-CN",
       "default": "zh-CN",
+      "maxLength": 63,
+      "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
       "title": "Locale",
       "type": "string"
     }

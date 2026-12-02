@@ -9,7 +9,6 @@ from l10n_platform.release import versioning
 from l10n_platform.release.service import download_suffix
 from l10n_platform.storage.models import Artifact, ChannelHead
 from l10n_platform.storage.transactions import write_transaction
-from l10n_platform.toolchains import build_arches
 
 
 class PlatformReleaseService:
@@ -157,7 +156,9 @@ class PlatformReleaseService:
         channel="stable",
     ):
         """Idempotently publish a signed channel manifest for a hosted website release."""
-        arch = build_arches(self.settings.toolchains).get(platform)
+        from l10n_platform.policies import resolve_channel_arch
+
+        arch = resolve_channel_arch(self.settings, platform)
         if arch is None:
             raise DomainError("CAPABILITY_MISSING", 409, "此平台不支持签名渠道发布")
         head = db.get(ChannelHead, (project_id, platform, arch, channel))

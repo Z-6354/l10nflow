@@ -3,9 +3,13 @@ import json
 import time
 from pathlib import Path
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 
+from l10n_platform.builtin_resources import resource_path
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import TemplateId
+from l10n_platform.policies import TemplateVersion as TemplateVersionFormat
 from l10n_platform.storage.models import TemplateVersion
 from l10n_platform.templates.renderer import missing_required, render
 
@@ -15,16 +19,42 @@ OUTPUT = "汉化.md"
 
 class TemplateRegistry:
     def __init__(self, builtin_root: Path | None = None):
-        self.builtin_root = builtin_root or Path("builtin/templates")
+        self.builtin_root = (
+            builtin_root if builtin_root is not None else resource_path("builtin/templates")
+        )
 
     def load_builtin(self, template_id: str, version: str):
-        root = (self.builtin_root / template_id / version).resolve()
-        if not root.is_relative_to(self.builtin_root.resolve()) or not root.is_dir():
+        try:
+            TypeAdapter(TemplateId).validate_python(template_id)
+            TypeAdapter(TemplateVersionFormat).validate_python(version)
+        except ValidationError:
+            raise DomainError("NOT_FOUND", 404, "模板版本不存在") from None
+        root = self.builtin_root.joinpath(template_id, version)
+        if (
+            not root.is_dir()
+            or isinstance(root, Path)
+            and not root.resolve().is_relative_to(self.builtin_root.resolve())
+        ):
             raise DomainError("NOT_FOUND", 404, "模板版本不存在")
         try:
             manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-            body = (root / manifest["entry"]).read_text(encoding="utf-8")
-        except (OSError, KeyError, ValueError):
+            entry = manifest["entry"]
+            if (
+                not isinstance(entry, str)
+                or not entry
+                or any(char in entry for char in ("/", "\\"))
+                or entry in {".", ".."}
+            ):
+                raise ValueError("Invalid template entry")
+            body_path = root.joinpath(entry)
+            if isinstance(body_path, Path) and not body_path.resolve().is_relative_to(
+                root.resolve()
+            ):
+                raise ValueError("Template entry leaves its directory")
+            body = body_path.read_text(encoding="utf-8")
+            if (manifest.get("template_id"), manifest.get("version")) != (template_id, version):
+                raise ValueError("Template manifest does not match its directory")
+        except (OSError, KeyError, TypeError, ValueError):
             raise DomainError("TEMPLATE_INVALID", 422, "模板包不完整") from None
         self._validate(manifest, body)
         return manifest, body

@@ -1,9 +1,12 @@
+import json
 import subprocess
 from pathlib import Path
 from uuid import uuid4
 
 from l10n_platform.domain.catalog import ExtractedUnit, ExtractorRequest, ExtractorResult
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import T3
+from l10n_platform.settings import Settings
 from l10n_platform.translation.catalog_builder import safe_path
 
 MAX_OUTPUT = 32 * 1024 * 1024
@@ -23,6 +26,9 @@ def node_runner(command, *, input_text, timeout, cwd):
                 "PATH": "/usr/local/bin:/usr/bin:/bin",
                 "LANG": "C.UTF-8",
                 "NODE_OPTIONS": "--no-warnings",
+                "L10NFLOW_EXTRACTOR_CATALOGS": json.dumps(
+                    T3.model_dump(include={"contexts", "platform_catalogs"})
+                ),
             },
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -39,7 +45,7 @@ def node_runner(command, *, input_text, timeout, cwd):
 class MissingExtractor:
     """Real extraction needs the pinned T3/GT bridge; block until it is configured."""
 
-    def extract(self, source_root, source_digest_value, platforms, adapter_revision="t3code-1.0.0"):
+    def extract(self, source_root, source_digest_value, platforms, adapter_revision=None):
         raise DomainError("CAPABILITY_MISSING", 409, "提取桥接尚未配置")
 
 
@@ -54,7 +60,7 @@ class ExtractorBridge:
         source_root: Path,
         source_digest_value: str,
         platforms,
-        adapter_revision="t3code-1.0.0",
+        adapter_revision=None,
     ) -> list[ExtractedUnit]:
         root = source_root.resolve()
         if not root.is_dir() or self.bridge.is_symlink():
@@ -64,7 +70,8 @@ class ExtractorBridge:
             source_root=str(root),
             source_digest=source_digest_value,
             platforms=list(platforms),
-            adapter_revision=adapter_revision,
+            adapter_revision=adapter_revision
+            or Settings.model_fields["extractor_revision"].default,
         )
         stdout = self.runner(
             ["node", str(self.bridge)],

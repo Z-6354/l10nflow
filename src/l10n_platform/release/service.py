@@ -12,6 +12,8 @@ from sqlalchemy import select
 
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.domain.release import CHANNEL_SCHEMA_VERSION, CHANNEL_SIGNATURE_ALGORITHM
+from l10n_platform.policies import RELEASE
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import Artifact, ChannelHead, ChannelManifest, Release
 
@@ -111,7 +113,11 @@ class ReleaseService:
 
     def sign(self, signed, *, key=None):
         signature = (key if key is not None else self.private_key()).sign(canonical(signed))
-        return {"key_id": self.settings.signing_key_id, "alg": "Ed25519", "sig": b64url(signature)}
+        return {
+            "key_id": self.settings.signing_key_id,
+            "alg": CHANNEL_SIGNATURE_ALGORITHM,
+            "sig": b64url(signature),
+        }
 
     @staticmethod
     def verify(envelope, public_key_pem, now=None):
@@ -125,14 +131,14 @@ class ReleaseService:
 
     @staticmethod
     def _verify_signature(envelope, key):
-        if envelope.get("schema_version") != 1:
+        if envelope.get("schema_version") != CHANNEL_SCHEMA_VERSION:
             raise DomainError("SIGNATURE_INVALID", 409, "未知渠道清单版本")
         signed = envelope.get("signed")
         signatures = envelope.get("signatures")
         if not isinstance(signed, dict) or not isinstance(signatures, list) or not signatures:
             raise DomainError("SIGNATURE_INVALID", 409, "渠道清单签名结构无效")
         for signature in signatures:
-            if signature.get("alg") != "Ed25519":
+            if signature.get("alg") != CHANNEL_SIGNATURE_ALGORITHM:
                 continue
             try:
                 key.verify(unb64url(signature["sig"]), canonical(signed))
@@ -275,7 +281,11 @@ class ReleaseService:
             "artifacts": entries,
             "compatibility": compatibility,
         }
-        envelope = {"schema_version": 1, "signed": signed, "signatures": [self.sign(signed)]}
+        envelope = {
+            "schema_version": CHANNEL_SCHEMA_VERSION,
+            "signed": signed,
+            "signatures": [self.sign(signed)],
+        }
         self._advance_channel(db, head, envelope)
         retention.enforce(
             db,
@@ -397,7 +407,7 @@ class ReleaseService:
             "expires_at": now + self.settings.channel_ttl_seconds,
         }
         envelope = {
-            "schema_version": 1,
+            "schema_version": CHANNEL_SCHEMA_VERSION,
             "signed": signed,
             "signatures": [self.sign(signed, key=key)],
         }
@@ -432,7 +442,7 @@ class ReleaseService:
         """Resolve a feed or current installer from the desktop update directory."""
         platform = {"win": "windows"}.get(platform, platform)
         suffix = ELECTRON_FEED_SUFFIXES.get(platform)
-        if suffix is None:
+        if suffix is None or platform not in RELEASE.platforms:
             raise DomainError("NOT_FOUND", 404, "更新目录不存在")
         if filename.endswith(suffix) or (platform == "linux" and filename == "linux.json"):
             return self._generic_feed(db, project_id, platform, filename, suffix)
@@ -445,7 +455,7 @@ class ReleaseService:
                 .where(
                     ChannelHead.project_id == project_id,
                     ChannelHead.platform == platform,
-                    ChannelHead.arch == "x64",
+                    ChannelHead.arch == RELEASE.platforms[platform].channel_arch,
                 )
                 .order_by((ChannelHead.channel == "stable").desc(), ChannelHead.channel)
             )
@@ -465,10 +475,11 @@ class ReleaseService:
         channel = "stable" if linux_json else filename.removesuffix(suffix)
         if not CHANNEL_NAME.fullmatch(channel):
             raise DomainError("NOT_FOUND", 404, "更新文件不存在")
-        manifest = self.get_channel(db, project_id, platform, "x64", channel)
+        arch = RELEASE.platforms[platform].channel_arch
+        manifest = self.get_channel(db, project_id, platform, arch, channel)
         if manifest is None and channel == "latest":
             # Electron defaults to latest. Existing projects publish stable by default.
-            manifest = self.get_channel(db, project_id, platform, "x64", "stable")
+            manifest = self.get_channel(db, project_id, platform, arch, "stable")
         if manifest is None:
             raise DomainError("NOT_FOUND", 404, "更新渠道不存在")
         signed = manifest.get("signed") or {}

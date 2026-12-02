@@ -1,13 +1,12 @@
-from typing import Literal
-
 from pydantic import Field
 
 from l10n_platform.domain.config import Contract
+from l10n_platform.policies import Locale
 
 
 class RunInput(Contract):
     pool_id: str = Field(min_length=1, max_length=36)
-    locale: Literal["zh-CN"] = "zh-CN"
+    locale: Locale | None = None
 
 
 class RunStepView(Contract):

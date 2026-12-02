@@ -1,12 +1,16 @@
 import hashlib
+import json
 import time
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from jsonschema import validate
 from sqlalchemy import func, select
 
 from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import RELEASE
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
     Artifact,
@@ -205,7 +209,10 @@ def test_admin_release_and_channel_endpoints(app, m3):
         },
     )
     assert published.status_code == 200, published.text
-    assert published.json()["data"]["signed"]["sequence"] == 1
+    envelope = published.json()["data"]
+    assert envelope["signed"]["sequence"] == 1
+    schema_path = Path(__file__).resolve().parents[2] / "schemas/channel-manifest.v1.json"
+    validate(envelope, json.loads(schema_path.read_text(encoding="utf-8")))
     listing = admin.get(f"{PREFIX}/projects/{m3['project_id']}/releases")
     assert [row["version"] for row in listing.json()["data"]] == [version]
     current = admin.get(f"{PREFIX}/projects/{m3['project_id']}/channels/web/x64/stable")
@@ -1267,3 +1274,13 @@ def test_scheduled_windows_publication_delivers_website_download_only(app, m3, c
     assert response.status_code == 200, response.text
     assert client.get(download).status_code == 404
     assert client.get(download, headers={"If-None-Match": etag}).status_code == 404
+
+
+def test_release_serial_uses_configured_platform_series(app, m3, monkeypatch):
+    project_id = m3["project_id"]
+    web_rules = RELEASE.platforms["web"].model_copy(update={"version_series": "2.5"})
+    monkeypatch.setitem(RELEASE.platforms, "web", web_rules)
+    with write_transaction(app.state.sessions) as db:
+        assert versioning.reserve(db, project_id, "web").version == "2.5.1"
+        assert versioning.reserve(db, project_id, "web").version == "2.5.2"
+        assert versioning.reserve(db, project_id, "android").version == "1.0.1"

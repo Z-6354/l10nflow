@@ -26,13 +26,13 @@ from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application import source_workspace
 from l10n_platform.application.candidate_commit import (
     CATALOGS,
+    CURRENT_WINDOWS_PACKAGER_POLICY,
     WINDOWS_PACKAGER,
-    WINDOWS_PACKAGER_POLICY_V2,
     write_candidate,
 )
 from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.cleanup import cleanup_run_workspace
-from l10n_platform.application.config_service import effective_config
+from l10n_platform.application.config_service import effective_config, translation_locale
 from l10n_platform.application.onboarding import pending_initial_release
 from l10n_platform.application.preview_build import PreviewBuild
 from l10n_platform.application.scheduled_windows import ScheduledWindows
@@ -46,6 +46,7 @@ from l10n_platform.application.windows_repository import (
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
+from l10n_platform.policies import LOCALIZATION, RELEASE, T3
 from l10n_platform.release import retention, versioning, windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
@@ -69,13 +70,6 @@ from l10n_platform.translation import generic_catalog, selector
 from l10n_platform.translation.extractor import MissingExtractor
 
 STEPS = ("EXTRACT", "TRANSLATE", "WRITE")
-# Match the source catalog coverage of extractor.v1.
-T3_CATALOG_APPS = {
-    "web": ("web",),
-    "windows": ("web", "desktop"),
-    "linux": ("web", "desktop"),
-    "android": ("mobile",),
-}
 ACTIVE = {"PENDING", "RUNNING", "WAITING_RESOURCE", "WAITING_NETWORK", "CONFIG_BLOCKED"}
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
 BLOCKING = {
@@ -139,7 +133,7 @@ class RunService:
         actor,
         project_id,
         pool_id,
-        locale="zh-CN",
+        locale=None,
         *,
         upstream_release=None,
         platform=None,
@@ -149,6 +143,12 @@ class RunService:
         project = db.get(Project, project_id)
         if project is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
+        if locale is None:
+            locale = translation_locale(
+                project, effective_config(db, project_id)["translation"]["content"]
+            )
+        if project.adapter_id == "t3code" and locale != T3.locale:
+            raise DomainError("CAPABILITY_MISSING", 409, "T3 适配器不支持此目标语言")
         if upstream_release is not None and upstream_release.project_id != project_id:
             raise DomainError("SOURCE_CONFLICT", 409, "发行来源不属于此项目")
         binding = None
@@ -517,12 +517,15 @@ class RunService:
             paths = ()
         elif not spec.get("shared_localization"):
             return paths
-        apps = {app for platform in spec["platforms"] for app in T3_CATALOG_APPS[platform]}
-        prefixes = tuple(f"apps/{app}/" for app in apps)
+        selected = {
+            path
+            for platform in spec["platforms"]
+            for path in T3.platform_catalogs.get(platform, ())
+        }
         shared_paths = (
             path
             for source, target in CATALOGS.items()
-            if source.startswith(prefixes)
+            if source in selected
             for path in (source, target)
             if not any(path == scope or path.startswith(scope.rstrip("/") + "/") for scope in paths)
         )
@@ -591,7 +594,9 @@ class RunService:
         available_platforms = list(platforms)
         skipped_platforms = {}
         if "generic_paths" in spec:
-            units = generic_catalog.extract(root, spec["generic_paths"])
+            units = generic_catalog.extract(
+                root, spec["generic_paths"], spec.get("locale", LOCALIZATION.default_locale)
+            )
         elif spec.get("shared_localization") and len(platforms) > 1:
             try:
                 units = self.extractor.extract(
@@ -665,7 +670,7 @@ class RunService:
         result = self.translation_service.translate(
             project_id,
             spec["pool_id"],
-            locale=spec.get("locale", "zh-CN"),
+            locale=spec.get("locale", LOCALIZATION.default_locale),
             snapshot_id=snapshot_id,
             run_id=run_id,
             capture_accepted="upstream_release_id" in spec,
@@ -719,7 +724,7 @@ class RunService:
                 files[platform] = self.translation_service.write_files(
                     project_id,
                     platform,
-                    locale=spec.get("locale", "zh-CN"),
+                    locale=spec.get("locale", LOCALIZATION.default_locale),
                     snapshot_id=snapshot_id,
                     guard=self._guard(run_id, token),
                 )
@@ -787,13 +792,20 @@ class RunService:
         ):
             generic = "generic_paths" in spec
             targets = (
-                {path: generic_catalog.target_path(path) for path in frozen}
+                {
+                    path: generic_catalog.target_path(
+                        path, spec.get("locale", LOCALIZATION.default_locale)
+                    )
+                    for path in frozen
+                }
                 if generic
                 else CATALOGS
             )
             paths = [*frozen, *(targets[path] for path in frozen if targets.get(path))]
             paths.extend(update_paths)
-            windows_policy = WINDOWS_PACKAGER_POLICY_V2 if "windows" in spec["platforms"] else None
+            windows_policy = (
+                CURRENT_WINDOWS_PACKAGER_POLICY if "windows" in spec["platforms"] else None
+            )
             if windows_policy:
                 paths.append(WINDOWS_PACKAGER)
             patch_files = {}
@@ -807,6 +819,7 @@ class RunService:
                     timestamp,
                     guard=guard,
                     generic=generic,
+                    locale=spec.get("locale", LOCALIZATION.default_locale),
                     rendered=patch_files,
                     strip_workflows=True,
                     orphan=True,
@@ -887,6 +900,7 @@ class RunService:
                     timestamp,
                     guard=guard,
                     generic="generic_paths" in spec,
+                    locale=spec.get("locale", LOCALIZATION.default_locale),
                     rendered=rendered,
                     strip_workflows="build_execution" in spec
                     or "WINDOWS_BUILD" in spec.get("steps", ()),
@@ -909,11 +923,12 @@ class RunService:
                     timestamp,
                     guard=guard,
                     generic="generic_paths" in spec,
+                    locale=spec.get("locale", LOCALIZATION.default_locale),
                     rendered=rendered,
                     strip_workflows="build_execution" in spec
                     or "WINDOWS_BUILD" in spec.get("steps", ()),
                     windows_packager_policy=(
-                        WINDOWS_PACKAGER_POLICY_V2
+                        CURRENT_WINDOWS_PACKAGER_POLICY
                         if bool(shared_build)
                         and spec["build_execution"] == "cloud"
                         and "windows" in extracted_platforms
@@ -966,7 +981,11 @@ class RunService:
                         "sha256": artifact.sha256,
                         "kind": artifact.kind,
                         "candidate_sha": artifact.candidate_sha,
-                        "name": "locales-zh-CN.zip",
+                        "name": (
+                            "locales-"
+                            + run.spec.get("locale", LOCALIZATION.default_locale)
+                            + ".zip"
+                        ),
                     },
                 }
                 saved = {"version": release.version, "artifact_id": artifact.id}
@@ -1393,7 +1412,7 @@ class RunService:
                         "sha256": artifact.sha256,
                         "kind": artifact.kind,
                         "candidate_sha": artifact.candidate_sha,
-                        "name": "app-release.apk",
+                        "name": RELEASE.platforms["android"].cloud_asset,
                     },
                     "artifact_ids": [artifact.id],
                 }
@@ -1420,9 +1439,12 @@ class RunService:
                 }
             elif release.state == "PUBLISHED":
                 artifact.visibility = "public"
+                from l10n_platform.policies import resolve_channel_arch
+
+                android_arch = resolve_channel_arch(self.settings, "android")
                 head = db.get(
                     ChannelHead,
-                    (project.id, "android", self.settings.toolchains.android_arch, "stable"),
+                    (project.id, "android", android_arch, "stable"),
                 )
                 saved_manifest = (run.spec.get("android_publish") or {}).get("manifest")
                 if saved_manifest:
@@ -1439,7 +1461,7 @@ class RunService:
                         project.id,
                         release.version,
                         "android",
-                        self.settings.toolchains.android_arch,
+                        android_arch,
                         "stable",
                         artifact.id,
                         {},

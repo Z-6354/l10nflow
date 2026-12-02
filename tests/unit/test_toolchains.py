@@ -25,7 +25,7 @@ WORKFLOW_BLOBS = {
     "windows": "02d4e19fc5084f73603e42b21a15c4a2cd0c0783",
     "linux": "14da69e0462f7002ecaf359fb83f423c32502d72",
     "web": "7ad649a3ae1d414a3130d7372b4838ab03f3388b",
-    "android": "ad20bc8a13ecbb065ad3a542a6a5fec3db17d748",
+    "android": "9c71af45699e3d837135e893f49118a52e92b0d4",
 }
 
 
@@ -108,7 +108,7 @@ def test_toolchain_precedence_and_platform_rendering(tmp_path, monkeypatch):
         '"platforms;android-38" "build-tools;38.0.0" "ndk;28.2.12345678" "cmake;3.31.0"' in workflow
     )
     assert "-PreactNativeArchitectures=x86_64 --no-daemon --max-workers=3" in workflow
-    assert 'signed.getString("arch") != "x86_64"' in workflow
+    assert 'signed.getString("arch") != context.resources.getString(arch)' in workflow
     assert "tink-android:1.19.0" in workflow
     kaggle = render_android_build(toolchains)
     assert "v24.21.0/node-v24.21.0-linux-x64.tar.xz" in kaggle

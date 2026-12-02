@@ -14,6 +14,7 @@ from l10n_platform.application.config_service import append_revision, effective_
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.projects import RepositoryInspection
 from l10n_platform.orchestration.github_discovery import branch_release
+from l10n_platform.policies import LOCALIZATION, T3
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
     GithubConnection,
@@ -89,13 +90,11 @@ def inspect_repository(client, repo):
     }
     if adapter == "t3code":
         paths = sorted(files.intersection(CATALOGS))
-        platforms = []
-        if any(path.startswith("apps/web/") for path in paths):
-            platforms.append("web")
-            if any(path.startswith("apps/desktop/") for path in paths):
-                platforms.extend(("windows", "linux"))
-        if any(path.startswith("apps/mobile/") for path in paths):
-            platforms.append("android")
+        platforms = [
+            platform
+            for platform, required in T3.platform_catalogs.items()
+            if required and set(required) <= files
+        ]
     else:
         paths = sorted(path for path in files if target_path(path))
         platforms = []
@@ -172,6 +171,15 @@ def _repository_tree(read, root_sha, catalogs, settings):
 
 
 def queue_onboarding(db, actor, inspection, body, service):
+    locale = body.locale or (
+        T3.locale if inspection.adapter_id == "t3code" else LOCALIZATION.default_locale
+    )
+    if inspection.adapter_id == "t3code" and locale != T3.locale:
+        raise DomainError("CAPABILITY_MISSING", 409, "T3 适配器不支持此目标语言")
+    if inspection.adapter_id == "generic" and any(
+        target_path(path, locale) is None for path in inspection.catalogs
+    ):
+        raise DomainError("CONFIG_INVALID", 422, "目标语言与通用源目录冲突")
     connections = db.scalars(
         select(GithubConnection)
         .where(
@@ -224,7 +232,7 @@ def queue_onboarding(db, actor, inspection, body, service):
         page_visibility="public" if body.public else "private",
         created_at=int(time.time()),
         onboarding={
-            "locale": body.locale,
+            "locale": locale,
             "public_builds": bool(build_platforms),
             **({"shared_build": True} if body.public else {}),
             "catalogs": inspection.catalogs,

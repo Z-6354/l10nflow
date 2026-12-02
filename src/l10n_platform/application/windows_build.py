@@ -40,9 +40,12 @@ def build_update_inputs(settings, platform, slug, project_id, version):
         return {"update_url": f"{root}/updates/{platform}"}
     if platform != "android":
         raise DomainError("CONFIG_INVALID", 409, "不支持的托管构建平台")
+    from l10n_platform.policies import resolve_channel_arch
+
     toolchains = getattr(settings, "toolchains", None) or default_toolchains()
+    android_arch = resolve_channel_arch(settings, "android")
     config = AndroidUpdateConfig(
-        f"{root}/channels/android/{toolchains.android_arch}/stable.json",
+        f"{root}/channels/android/{android_arch}/stable.json",
         public_key_pem=ReleaseService(None, settings, None).public_key_pem().decode(),
         project_id=project_id,
         build_version=version,

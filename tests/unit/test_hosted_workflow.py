@@ -14,6 +14,7 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     output_name,
 )
 from l10n_platform.application.windows_build import build_update_inputs
+from l10n_platform.policies import RELEASE
 from l10n_platform.release.service import initialize_signing_key
 
 
@@ -139,19 +140,24 @@ def test_android_workflow_executes_native_patch_after_prebuild(tmp_path):
     )
     key_file = tmp_path / "signer.pem"
     initialize_signing_key(key_file)
+    policy = RELEASE.platforms["android"]
+    version = f"{policy.version_series or RELEASE.version_series}.2"
     inputs = build_update_inputs(
         SimpleNamespace(public_base_url="https://l10n.example/base/", signing_key_file=key_file),
         "android",
         "my-app",
         "project-id",
-        "1.0.2",
+        version,
     )
-    url = "https://l10n.example/base/api/public/v1/projects/my-app/channels/android/arm64-v8a/stable.json"
+    url = (
+        "https://l10n.example/base/api/public/v1/projects/my-app"
+        f"/channels/android/{policy.channel_arch}/stable.json"
+    )
     assert inputs["update_url"] == url
     assert inputs["update_public_key"].startswith("-----BEGIN PUBLIC KEY-----")
     env = {
         **os.environ,
-        "BUILD_VERSION": "1.0.2",
+        "BUILD_VERSION": version,
         **{"L10NFLOW_" + name.upper(): value for name, value in inputs.items()},
     }
     for _ in range(2):
@@ -166,8 +172,11 @@ def test_android_workflow_executes_native_patch_after_prebuild(tmp_path):
         build.read_text().count('implementation("com.google.crypto.tink:tink-android:1.18.0")') == 1
     )
     assert "versionCode 2" in build.read_text()
-    assert 'versionName "1.0.2"' in build.read_text()
+    assert f'versionName "{version}"' in build.read_text()
     config = (manifest.parent / "res/values/l10nflow_update.xml").read_text()
     assert url in config
     assert "project-id" in config
+    assert f'name="l10nflow_channel_arch" translatable="false">{policy.channel_arch}<' in config
+    checker = manifest.parent / "java/com/l10nflow/update/L10nFlowUpdate.kt"
+    assert 'signed.getString("arch") != context.resources.getString(arch)' in checker.read_text()
     assert inputs["update_public_key"].strip() in config
