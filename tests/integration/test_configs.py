@@ -225,6 +225,7 @@ def test_config_defaults_honor_policies_and_project_onboarding_locale(app, admin
             repo_name="repo",
             platforms=["web"],
             onboarding={"locale": "fr-CA"},
+            created_at=1,
         )
         db.add(project)
         db.flush()

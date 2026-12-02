@@ -28,7 +28,6 @@ def schemas(request: Request, actor: Actor):
 @router.get("/configs/defaults")
 def defaults(request: Request, db: DB, actor: Actor, project_id: str | None = None):
     from l10n_platform.domain.config import (
-        NetworkConfig,
         ScheduleConfig,
         TemplateConfig,
         TranslationConfig,
@@ -55,7 +54,10 @@ def defaults(request: Request, db: DB, actor: Actor, project_id: str | None = No
             "translation": TranslationConfig(locale=locale).model_dump(),
             "schedule": ScheduleConfig().model_dump(),
             "template": TemplateConfig().model_dump(),
-            "network": NetworkConfig().model_dump(),
+            "network": {
+                key: {"mode": "proxy_required", "profile_refs": []}
+                for key in ("github", "models", "build_deps")
+            },
         },
     )
 
