@@ -4879,6 +4879,19 @@
       },
       "BuildInput": {
         "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 36,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
           "release_version": {
             "type": "string",
             "maxLength": 32,
@@ -4995,6 +5008,19 @@
       },
       "ChannelPublishInput": {
         "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 36,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
           "release_version": {
             "type": "string",
             "maxLength": 32,

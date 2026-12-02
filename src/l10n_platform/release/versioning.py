@@ -113,7 +113,16 @@ def reserve_hosted_build(db, run, platform):
     return row
 
 
-def require(db, project_id, version, platform=None):
+def require(db, project_id, version, platform=None, *, release_id=None):
+    if release_id is not None:
+        row = db.get(Release, release_id)
+        if row is None or row.project_id != project_id:
+            raise DomainError("NOT_FOUND", 404, "发行版本不存在")
+        if row.version != version or (
+            platform is not None and row.platform not in (platform, "legacy")
+        ):
+            raise DomainError("ARTIFACT_MISMATCH", 409, "发行版本与目标平台或版本号不一致")
+        return row
     query = select(Release).where(Release.project_id == project_id, Release.version == version)
     if platform is not None:
         query = query.where(Release.platform == platform)

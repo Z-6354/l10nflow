@@ -58,6 +58,8 @@ class BuildService:
         candidate_sha,
         toolchain_digest,
         kind="web_bundle",
+        *,
+        release_id=None,
     ):
         if db.get(Project, project_id) is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
@@ -67,7 +69,9 @@ class BuildService:
             raise DomainError("SOURCE_INVALID", 409, "候选提交无效")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", toolchain_digest):
             raise DomainError("CONFIG_INVALID", 422, "工具链摘要无效")
-        release = versioning.require(db, project_id, release_version, platform)
+        release = versioning.require(
+            db, project_id, release_version, platform, release_id=release_id
+        )
         now = int(time.time())
         job = BuildJob(
             project_id=project_id,

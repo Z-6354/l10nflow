@@ -190,6 +190,7 @@ test("build uses the selected release's version and runs the created build", asy
     [
       "/api/admin/v1/projects/p1/builds",
       {
+        release_id: releases[1].id,
         release_version: "1.0.1",
         platform: "linux",
         arch: "x64",
@@ -258,6 +259,7 @@ test("legacy release uses selected valid platform and channel publish uses relea
   assert.deepEqual(requests[0], [
     "/api/admin/v1/projects/p1/channels/linux/x64/stable",
     {
+      release_id: "r-linux",
       release_version: "1.0.22",
       artifact_ids: [],
       compatibility: {},
@@ -265,7 +267,15 @@ test("legacy release uses selected valid platform and channel publish uses relea
     },
   ]);
   assert.equal(requests[1][0], "/api/admin/v1/projects/p1/builds");
+  assert.equal(requests[1][1].release_id, "r-legacy");
   assert.equal(requests[1][1].platform, "linux");
+  const selects = elements(render(), (node) => node.type === "select");
+  assert.equal(selects.filter((node) => node.props.value === "linux").length, 2);
+  assert.equal(selects.filter((node) => node.props.disabled).length, 0);
+  select.props.onChange({ target: { value: releases[0].id } });
+  await setImmediate();
+  const lockedSelects = elements(render(), (node) => node.type === "select");
+  assert.equal(lockedSelects.filter((node) => node.props.value === "linux" && node.props.disabled).length, 2);
 });
 
 test("shows current releases across platforms and keeps distinct historical releases", async (t) => {

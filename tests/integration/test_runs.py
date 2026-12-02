@@ -2234,3 +2234,67 @@ def test_preupgrade_reserved_android_direct_admin_publish_updates_source_sha_to_
     channel = admin.get(f"/api/public/v1/projects/{proj_slug}/channels/android/{arch}/stable.json")
     assert channel.status_code == 200, channel.text
     assert channel.json()["signed"]["release"]["upstream_commit"] == "a" * 40
+
+
+def test_build_with_explicit_release_id_disambiguates_legacy_and_validates_platform(app, m2):
+    from l10n_platform.storage.models import Release
+
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        legacy = Release(
+            project_id=project_id,
+            platform="legacy",
+            version="1.0.1",
+            source_sha="a" * 40,
+            state="RESERVED",
+            created_at=100,
+        )
+        web_rel = Release(
+            project_id=project_id,
+            platform="web",
+            version="1.0.1",
+            source_sha="a" * 40,
+            state="RESERVED",
+            created_at=101,
+        )
+        linux_rel = Release(
+            project_id=project_id,
+            platform="linux",
+            version="1.0.1",
+            source_sha="a" * 40,
+            state="RESERVED",
+            created_at=102,
+        )
+        db.add_all([legacy, web_rel, linux_rel])
+        db.flush()
+        legacy_id, linux_id = legacy.id, linux_rel.id
+
+    ok = admin.post(
+        f"/api/admin/v1/projects/{project_id}/builds",
+        json={
+            "release_id": legacy_id,
+            "release_version": "1.0.1",
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": "a" * 40,
+            "toolchain_digest": "sha256:" + "0" * 64,
+            "kind": "web_bundle",
+        },
+    )
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["data"]["release_id"] == legacy_id
+
+    mismatch = admin.post(
+        f"/api/admin/v1/projects/{project_id}/builds",
+        json={
+            "release_id": linux_id,
+            "release_version": "1.0.1",
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": "a" * 40,
+            "toolchain_digest": "sha256:" + "0" * 64,
+            "kind": "web_bundle",
+        },
+    )
+    assert mismatch.status_code == 409, mismatch.text

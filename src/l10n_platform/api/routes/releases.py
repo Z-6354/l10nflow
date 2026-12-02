@@ -491,6 +491,7 @@ def publish_channel(
         artifacts,
         body.compatibility,
         body.expected_sequence,
+        release_id=body.release_id,
     )
     audit(
         db,

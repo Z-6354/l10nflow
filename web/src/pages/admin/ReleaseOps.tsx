@@ -198,6 +198,7 @@ export function ReleaseOps({ project }: { project: Project }) {
       const created = await api<Build>(`/projects/${project.id}/builds`, {
         method: "POST",
         body: {
+          release_id: current.id,
           release_version: current.version,
           platform: targetPlatform,
           arch,
@@ -219,6 +220,7 @@ export function ReleaseOps({ project }: { project: Project }) {
           {
           method: "POST",
           body: {
+            release_id: current.id,
             release_version: current.version,
             artifact_ids: selected.filter((id) =>
               finalArtifacts.some((row) => row.id === id),
@@ -464,7 +466,8 @@ export function ReleaseOps({ project }: { project: Project }) {
               <label>
                 平台
                 <select
-                  value={platform}
+                  value={targetPlatform}
+                  disabled={Boolean(current && current.platform !== "legacy")}
                   onChange={(e) => setPlatform(e.target.value)}
                 >
                   {project.platforms.map((value) => (
