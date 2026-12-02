@@ -16,6 +16,7 @@ from l10n_platform.domain.release import (
     ReleaseView,
 )
 from l10n_platform.domain.views import Envelope
+from l10n_platform.policies import RELEASE
 from l10n_platform.release import retention, versioning, windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
@@ -205,13 +206,16 @@ def publish_release(
             raise DomainError("ARTIFACT_MISMATCH", 409, "Android 制品与发行锁不一致")
         artifact.visibility = "public"
         release.state, release.published_at = "PUBLISHED", int(time.time())
-        head = db.get(ChannelHead, (project_id, "android", "arm64-v8a", "stable"))
+        head = db.get(
+            ChannelHead,
+            (project_id, "android", RELEASE.platforms["android"].channel_arch, "stable"),
+        )
         outcome = request.app.state.platform_releases.publish_in_transaction(
             db,
             project_id,
             release.version,
             "android",
-            "arm64-v8a",
+            RELEASE.platforms["android"].channel_arch,
             "stable",
             artifact.id,
             {},

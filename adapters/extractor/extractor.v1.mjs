@@ -28,23 +28,15 @@ if (request.protocol !== "extractor.v1") {
 const root = path.resolve(String(request.source_root || ""));
 const platforms = new Set(Array.isArray(request.platforms) ? request.platforms : []);
 
-const CATALOGS = [
-  {
-    id: "web",
-    file: "apps/web/src/i18n/translations/en.json",
-    platforms: ["web", "windows", "linux"],
-  },
-  {
-    id: "desktop",
-    file: "apps/desktop/src/i18n/translations/en.json",
-    platforms: ["windows", "linux"],
-  },
-  {
-    id: "mobile",
-    file: "apps/mobile/src/i18n/translations/en.json",
-    platforms: ["android"],
-  },
-];
+// Resolve adapter policy relative to the bridge, independently of the upstream cwd.
+const policy = JSON.parse(fs.readFileSync(new URL("../../config/t3code_catalogs.json", import.meta.url), "utf8"));
+const CATALOGS = Object.entries(policy.contexts).map(([file, context]) => ({
+  context,
+  file,
+  platforms: Object.entries(policy.platform_catalogs)
+    .filter(([, catalogs]) => catalogs.includes(file))
+    .map(([platform]) => platform),
+}));
 
 const HASHED_KEY = /^[0-9a-f]{8,64}$/;
 const units = [];
@@ -84,7 +76,7 @@ for (const catalog of CATALOGS) {
     entries += 1;
     units.push({
       source: value,
-      context: `t3code.${catalog.id}`,
+      context: catalog.context,
       format: "icu",
       occurrences: selected.map((platform) => ({
         platform,

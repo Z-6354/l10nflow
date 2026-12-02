@@ -6,6 +6,14 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import (
+    LOCALIZATION,
+    RELEASE,
+    Locale,
+    ScheduleDefaults,
+    TemplateId,
+    TemplateVersion,
+)
 
 
 class Contract(BaseModel):
@@ -18,7 +26,7 @@ class TranslationConfig(Contract):
     max_output_tokens: int = Field(default=8192, ge=128, le=2000000)
     concurrency: int = Field(default=8, ge=1, le=16)
     quality_attempts: int = Field(default=3, ge=1, le=3)
-    locale: Literal["zh-CN"] = "zh-CN"
+    locale: Locale = LOCALIZATION.default_locale
 
 
 class NetworkRoute(Contract):
@@ -40,26 +48,27 @@ class NetworkConfig(Contract):
     build_deps: NetworkRoute
 
 
-class ScheduleConfig(Contract):
+class ScheduleConfig(Contract, ScheduleDefaults):
     enabled: bool = False
     build_execution: Literal["cloud", "local"] = "cloud"
     release_publish_mode: Literal["automatic", "manual"] = "automatic"
     release_retention_count: int | None = Field(default=None, ge=0, le=1000)
     localization_pool_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
-    discover_interval_seconds: int = Field(default=900, ge=60, le=86400)
-    lease_seconds: int = Field(default=120, ge=30, le=3600)
-    heartbeat_seconds: int = Field(default=30, ge=5, le=1200)
-
-    @model_validator(mode="after")
-    def heartbeat_within_lease(self):
-        if self.heartbeat_seconds * 3 > self.lease_seconds:
-            raise ValueError("heartbeat must not exceed one third of lease")
-        return self
+    discover_interval_seconds: int = Field(
+        default=RELEASE.schedule.discover_interval_seconds, ge=60, le=86400
+    )
+    lease_seconds: int = Field(default=RELEASE.schedule.lease_seconds, ge=30, le=3600)
+    heartbeat_seconds: int = Field(
+        default=RELEASE.schedule.heartbeat_seconds,
+        ge=5,
+        le=1200,
+        description="Must not exceed one third of lease_seconds.",
+    )
 
 
 class TemplateConfig(Contract):
-    id: Literal["localization-readme"] = "localization-readme"
-    version: Literal["1.0.0"] = "1.0.0"
+    id: TemplateId = LOCALIZATION.default_template.id
+    version: TemplateVersion = LOCALIZATION.default_template.version
 
 
 CONFIG_TYPES = {

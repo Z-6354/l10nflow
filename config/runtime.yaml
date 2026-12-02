@@ -31,6 +31,7 @@ model_lease_retry_delay_seconds: 1
 # Model request controls and translation token estimates
 llm_temperature: 0
 model_max_response_bytes: 1048576
+translation_prompts_dir: null
 translation_context_input_ratio: 0.6
 token_estimator_chars_per_token: 3
 token_estimator_item_input_overhead: 16

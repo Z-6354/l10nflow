@@ -37,6 +37,13 @@ packages = ["src/l10n_platform"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "config/runtime.yaml" = "l10n_platform/_runtime.yaml"
+"config/t3code_catalogs.json" = "l10n_platform/config/t3code_catalogs.json"
+"config/localization.yaml" = "l10n_platform/config/localization.yaml"
+"config/release_rules.yaml" = "l10n_platform/config/release_rules.yaml"
+"config/update_rules.yaml" = "l10n_platform/config/update_rules.yaml"
+"builtin/prompts" = "l10n_platform/builtin/prompts"
+"builtin/glossaries" = "l10n_platform/builtin/glossaries"
+"builtin/templates" = "l10n_platform/builtin/templates"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

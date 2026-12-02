@@ -1,11 +1,11 @@
 import base64
 import time
 
-from l10n_platform.adapters.github.trusted_hosted_workflow import BUILD_ARCHES
 from l10n_platform.adapters.updates.android_apk import build_android_feed
 from l10n_platform.adapters.updates.electron_feed import build_latest_yml
 from l10n_platform.adapters.updates.linux_feed import build_linux_feed
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import RELEASE
 from l10n_platform.release import versioning
 from l10n_platform.release.service import download_suffix
 from l10n_platform.storage.models import Artifact, ChannelHead
@@ -157,9 +157,10 @@ class PlatformReleaseService:
         channel="stable",
     ):
         """Idempotently publish a signed channel manifest for a hosted website release."""
-        arch = BUILD_ARCHES.get(platform)
-        if arch is None:
+        platform_rules = RELEASE.platforms.get(platform)
+        if platform_rules is None:
             raise DomainError("CAPABILITY_MISSING", 409, "此平台不支持签名渠道发布")
+        arch = platform_rules.channel_arch
         head = db.get(ChannelHead, (project_id, platform, arch, channel))
         if head is not None and isinstance(head.manifest_json, dict):
             signed = head.manifest_json.get("signed") or {}

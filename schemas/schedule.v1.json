@@ -1,6 +1,28 @@
 {
   "additionalProperties": false,
   "properties": {
+    "discover_interval_seconds": {
+      "default": 900,
+      "maximum": 86400,
+      "minimum": 60,
+      "title": "Discover Interval Seconds",
+      "type": "integer"
+    },
+    "lease_seconds": {
+      "default": 120,
+      "maximum": 3600,
+      "minimum": 30,
+      "title": "Lease Seconds",
+      "type": "integer"
+    },
+    "heartbeat_seconds": {
+      "default": 30,
+      "description": "Must not exceed one third of lease_seconds.",
+      "maximum": 1200,
+      "minimum": 5,
+      "title": "Heartbeat Seconds",
+      "type": "integer"
+    },
     "enabled": {
       "default": false,
       "title": "Enabled",
@@ -50,27 +72,6 @@
       ],
       "default": null,
       "title": "Localization Pool Id"
-    },
-    "discover_interval_seconds": {
-      "default": 900,
-      "maximum": 86400,
-      "minimum": 60,
-      "title": "Discover Interval Seconds",
-      "type": "integer"
-    },
-    "lease_seconds": {
-      "default": 120,
-      "maximum": 3600,
-      "minimum": 30,
-      "title": "Lease Seconds",
-      "type": "integer"
-    },
-    "heartbeat_seconds": {
-      "default": 30,
-      "maximum": 1200,
-      "minimum": 5,
-      "title": "Heartbeat Seconds",
-      "type": "integer"
     }
   },
   "title": "ScheduleConfig",

@@ -52,3 +52,14 @@ def test_inspector_accepts_only_github_repository_addresses(source):
 )
 def test_translation_target_rejects_unsafe_paths(path):
     assert target_path(path) is None
+
+
+def test_po_metadata_uses_target_locale():
+    path = "locale/en/LC_MESSAGES/app.po"
+    source = 'msgid "Save"\nmsgstr ""\n'
+    _, texts = parse(path, source)
+    rendered = render(path, source, dict.fromkeys(texts, "Enregistrer"), "fr-CA")
+    entries, _ = parse(path, rendered)
+    assert target_path(path, "fr-CA") == "locale/fr-CA/LC_MESSAGES/app.po"
+    assert entries.metadata["Language"] == "fr_CA"
+    assert entries[0].msgstr == "Enregistrer"

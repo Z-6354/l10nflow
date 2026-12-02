@@ -9,16 +9,11 @@ from l10n_platform.adapters.deploy.web_atomic import project_lock
 from l10n_platform.adapters.github.project_release import ProjectRelease
 from l10n_platform.application.github_service import GithubService
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import RELEASE
 from l10n_platform.storage.models import Artifact, Project, Release, Run, RunStep
 from l10n_platform.storage.transactions import write_transaction
 
 logger = logging.getLogger(__name__)
-ASSETS = {
-    "windows": "windows-x64.exe",
-    "linux": "linux-x64.AppImage",
-    "web": "web-bundle.zip",
-    "android": "app-release.apk",
-}
 
 
 class CloudReleaseService:
@@ -82,7 +77,7 @@ class CloudReleaseService:
             raise DomainError("SOURCE_CONFLICT", 409, "共享构建仓不再公开")
         with ExitStack() as stack:
             assets = {
-                ASSETS[platform]: (
+                RELEASE.platforms[platform].cloud_asset: (
                     stack.enter_context(self.store.open_for_publish(artifact, r2=self.r2)),
                     artifact.size,
                     artifact.sha256,
@@ -100,7 +95,7 @@ class CloudReleaseService:
     def _latest_complete(db, project_id):
         project = db.get(Project, project_id)
         platforms = set(project.platforms or ()) if project is not None else set()
-        if not platforms or not platforms.issubset(ASSETS):
+        if not platforms or not platforms.issubset(RELEASE.platforms):
             return None
         parents = db.scalars(
             select(Run)
@@ -159,7 +154,7 @@ class CloudReleaseService:
                     and artifact.candidate_sha == candidate_sha
                     and artifact.stage == "final"
                     and artifact.visibility == "public"
-                    and artifact.kind == ("web_bundle" if platform == "web" else "installer")
+                    and artifact.kind == RELEASE.platforms[platform].artifact_kind
                     and artifact.id in (release.release_lock or {}).get("artifact_ids", [])
                 ):
                     artifacts[platform] = artifact

@@ -1,7 +1,9 @@
+from string import Template
+
 from l10n_platform.domain.catalog import TranslationItem
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.settings import Settings
-from l10n_platform.translation.prompts import SYSTEM_PROMPT
+from l10n_platform.translation.prompts import load_prompt
 from l10n_platform.translation.token_estimator import batch_tokens, estimate_tokens, output_tokens
 
 
@@ -27,10 +29,16 @@ def batches(
     model_context=None,
     model_output=None,
     settings=None,
+    prompt=None,
 ):
     settings = settings if settings is not None else Settings()
     items = to_items(units)
-    system_tokens = estimate_tokens(SYSTEM_PROMPT, settings=settings)
+    if prompt is None:
+        prompt = load_prompt(directory=settings.translation_prompts_dir)
+    system_tokens = estimate_tokens(prompt.system, settings=settings)
+    user_overhead = Template(prompt.user).substitute(payload="")
+    if user_overhead:
+        system_tokens += estimate_tokens(user_overhead, settings=settings)
     input_limit = max_input_tokens - system_tokens
     if model_context:
         context_limit = int(model_context * settings.translation_context_input_ratio)

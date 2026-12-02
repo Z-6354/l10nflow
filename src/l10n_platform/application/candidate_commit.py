@@ -10,29 +10,16 @@ from l10n_platform.adapters.sources.git_https import SHA, command_runner
 from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application.source_workspace import _environment
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import LOCALIZATION, T3
 from l10n_platform.settings import Settings
 from l10n_platform.translation import generic_catalog
 
-CATALOGS = {
-    f"{directory}/en.json": f"{directory}/zh.json"
-    for directory in (
-        f"apps/{platform}/src/i18n/translations" for platform in ("web", "desktop", "mobile")
-    )
-}
+CATALOGS = T3.catalogs
 KEY = re.compile(r"[0-9a-f]{8,64}")
-WINDOWS_PACKAGER = "scripts/build-desktop-artifact.ts"
-WINDOWS_PACKAGER_POLICY_V1 = "reviewed-packager-v1"
-WINDOWS_PACKAGER_POLICY_V2 = "reviewed-packager-v2"
-_WINDOWS_PACKAGER_V1_LIMITS = {"9d34e2412b327f03f20f88385ee835209ffa3b6b": (80, 100)}
-# Checkpoints pin a policy to keep candidate generation reproducible after upgrades.
-WINDOWS_PACKAGER_LIMITS = {
-    WINDOWS_PACKAGER_POLICY_V1: _WINDOWS_PACKAGER_V1_LIMITS,
-    WINDOWS_PACKAGER_POLICY_V2: {
-        **_WINDOWS_PACKAGER_V1_LIMITS,
-        # Actions run 45937268213 measured 104 files for this upstream blob.
-        "b6bb677fb41b2c5bcc6d1527e970df8a3fdfe224": (80, 104),
-    },
-}
+WINDOWS_PACKAGER = T3.windows_packager
+# Keep all reviewed policy IDs available for existing checkpoints.
+WINDOWS_PACKAGER_LIMITS = T3.windows_packager_policies
+CURRENT_WINDOWS_PACKAGER_POLICY = T3.current_windows_packager_policy
 
 
 def _apply_windows_compatibility(git, read_blob, head, directory, policy, rendered=None):
@@ -71,6 +58,7 @@ def write_candidate(
     strip_workflows=False,
     windows_packager_policy=None,
     generic=False,
+    locale=None,
     rendered=None,
     orphan=False,
     detected_update_sources=(),
@@ -79,11 +67,16 @@ def write_candidate(
     settings: Settings | None = None,
 ):
     settings = settings if settings is not None else Settings()
+    if locale is None:
+        locale = LOCALIZATION.default_locale if generic else T3.locale
     targets = (
-        {path: generic_catalog.target_path(path) for path in catalogs} if generic else CATALOGS
+        {path: generic_catalog.target_path(path, locale) for path in catalogs}
+        if generic
+        else CATALOGS
     )
     if (
         not SHA.fullmatch(head)
+        or (not generic and locale != T3.locale)
         or not catalogs
         or not catalogs.keys() <= targets.keys()
         or (generic and (None in targets.values() or len(set(targets.values())) != len(targets)))
@@ -153,7 +146,7 @@ def write_candidate(
                 if existing and not existing.startswith("100644 blob "):
                     raise DomainError("SOURCE_CONFLICT", 409, "目标语言路径不是普通文件")
                 content = generic_catalog.render(
-                    source_path, run_git("show", f"{head}:{source_path}"), translations
+                    source_path, run_git("show", f"{head}:{source_path}"), translations, locale
                 )
                 payload = Path(temp) / "catalog"
                 payload.write_text(content, encoding="utf-8")

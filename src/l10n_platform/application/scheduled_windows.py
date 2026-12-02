@@ -10,7 +10,7 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     WORKFLOWS,
     output_name,
 )
-from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_POLICY_V2
+from l10n_platform.application.candidate_commit import CURRENT_WINDOWS_PACKAGER_POLICY
 from l10n_platform.application.windows_build import (
     WindowsBuild,
     WindowsBuildRepository,
@@ -134,7 +134,7 @@ class ScheduledWindows:
                     "target": target,
                     "version": release.version,
                     "expires_at": now + self.settings.hosted_build_deadline_seconds,
-                    "candidate_policy": WINDOWS_PACKAGER_POLICY_V2
+                    "candidate_policy": CURRENT_WINDOWS_PACKAGER_POLICY
                     if self.platform == "windows"
                     else None,
                 }

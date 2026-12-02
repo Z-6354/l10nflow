@@ -1,0 +1,24 @@
+version_series: '1.0'
+platforms:
+  windows:
+    channel_arch: x64
+    cloud_asset: windows-x64.exe
+    artifact_kind: installer
+  linux:
+    channel_arch: x64
+    cloud_asset: linux-x64.AppImage
+    artifact_kind: installer
+  web:
+    channel_arch: any
+    cloud_asset: web-bundle.zip
+    artifact_kind: web_bundle
+  android:
+    # The existing signed-channel Android client compares patch versions in this series.
+    version_series: '1.0'
+    channel_arch: arm64-v8a
+    cloud_asset: app-release.apk
+    artifact_kind: installer
+schedule:
+  discover_interval_seconds: 900
+  lease_seconds: 120
+  heartbeat_seconds: 30

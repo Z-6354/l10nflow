@@ -25,6 +25,7 @@ from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.adapters.updates.android_source import AndroidUpdateConfig
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_LIMITS, write_candidate
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import RELEASE
 from l10n_platform.release.service import ReleaseService, public_base
 
 
@@ -37,7 +38,7 @@ def build_update_inputs(settings, platform, slug, project_id, version):
     if platform != "android":
         raise DomainError("CONFIG_INVALID", 409, "不支持的托管构建平台")
     config = AndroidUpdateConfig(
-        f"{root}/channels/android/arm64-v8a/stable.json",
+        f"{root}/channels/android/{RELEASE.platforms['android'].channel_arch}/stable.json",
         public_key_pem=ReleaseService(None, settings, None).public_key_pem().decode(),
         project_id=project_id,
         build_version=version,

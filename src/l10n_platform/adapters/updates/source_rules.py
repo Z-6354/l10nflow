@@ -1,6 +1,7 @@
 """Read only known update settings. Upstream configuration is data, never executed."""
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,57 +10,41 @@ from urllib.parse import urlsplit
 import yaml
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
-MAX_CONFIG_BYTES = 1024 * 1024
-DESKTOP_PACKAGER = "scripts/build-desktop-artifact.ts"
-DESKTOP_REPOSITORY_ENV = "T3CODE_DESKTOP_UPDATE_REPOSITORY"
-EXPO_ENABLED_ENV = "T3CODE_MOBILE_UPDATES_ENABLED"
-_DESKTOP_ROOTS = ("", "apps/desktop/")
-_MOBILE_ROOTS = ("", "apps/mobile/")
-_SCRIPT_EXTS = ("js", "cjs", "mjs", "ts", "cts", "mts")
-_BUILD_CONFIGS = {
-    root + name: ("build", "publish") if name == "package.json" else ("publish",)
-    for root in _DESKTOP_ROOTS
-    for name in (
-        "package.json",
-        "electron-builder.json",
-        "electron-builder.yml",
-        "electron-builder.yaml",
-    )
-}
-_ELECTRON_MAIN = {
-    f"{root}{name}.{ext}"
-    for root in _DESKTOP_ROOTS
-    for name in (
-        "main",
-        "electron/main",
-        "electron/updater",
-        "src/main",
-        "src/updater",
-        "src/main/index",
-        "src/main/updater",
-        "src/main/autoUpdater",
-    )
-    for ext in ("js", "cjs", "ts")
-}
-_EXPO_JSON = {root + "app.json" for root in _MOBILE_ROOTS}
-_EXPO_SCRIPT = {f"{root}app.config.{ext}" for root in _MOBILE_ROOTS for ext in _SCRIPT_EXTS}
-_TAURI = {root + "src-tauri/tauri.conf.json" for root in _DESKTOP_ROOTS} | {"tauri.conf.json"}
-_LATEST = {
-    root + name
-    for root in _DESKTOP_ROOTS
-    for name in ("update.json", "updater.json", "package.json")
-}
-_ANDROID = {
-    root + marker: root + "android"
-    for root in _MOBILE_ROOTS
-    for marker in (
-        "android/settings.gradle",
-        "android/settings.gradle.kts",
-        "android/app/build.gradle",
-        "android/app/build.gradle.kts",
-        "android/app/src/main/AndroidManifest.xml",
-    )
-}
+from l10n_platform.builtin_resources import load_yaml
+from l10n_platform.policies import PositiveInt, Rules, SafePath
+
+
+class UpdateRules(Rules):
+    max_config_bytes: PositiveInt
+    desktop_packager: SafePath
+    desktop_repository_env: str
+    expo_enabled_env: str
+    build_configs: dict[SafePath, tuple[str, ...]]
+    electron_main: set[SafePath]
+    expo_json: set[SafePath]
+    expo_script: set[SafePath]
+    tauri: set[SafePath]
+    latest: set[SafePath]
+    android_markers: dict[SafePath, SafePath]
+    latest_fields: list[tuple[str, ...]]
+    latest_url_suffix: str
+
+
+_override = os.getenv("L10NFLOW_UPDATE_RULES")
+_RULES = UpdateRules.model_validate(
+    load_yaml("config/update_rules.yaml", Path(_override).expanduser() if _override else None)
+)
+MAX_CONFIG_BYTES = _RULES.max_config_bytes
+DESKTOP_PACKAGER = _RULES.desktop_packager
+DESKTOP_REPOSITORY_ENV = _RULES.desktop_repository_env
+EXPO_ENABLED_ENV = _RULES.expo_enabled_env
+_BUILD_CONFIGS = _RULES.build_configs
+_ELECTRON_MAIN = _RULES.electron_main
+_EXPO_JSON = _RULES.expo_json
+_EXPO_SCRIPT = _RULES.expo_script
+_TAURI = _RULES.tauri
+_LATEST = _RULES.latest
+_ANDROID = _RULES.android_markers
 REWRITE_PATHS = frozenset(_BUILD_CONFIGS.keys() | _EXPO_JSON)
 SCAN_PATHS = tuple(
     sorted(
@@ -220,11 +205,11 @@ def _structured(path, text, electron_url):
                 if url := _literal_url(_scalar(item)):
                     yield _Match("tauri-updater", f"plugins.updater.endpoints[{index}]", url=url)
     if path in _LATEST:
-        for keys in (("updateCheckUrl",), ("updates", "checkUrl"), ("updater", "url")):
+        for keys in _RULES.latest_fields:
             if path == "package.json" or path.endswith("/package.json"):
                 keys = ("config", *keys)
             if (url := _literal_url(_scalar(_at(root, *keys)))) and urlsplit(url).path.endswith(
-                "/releases/latest"
+                _RULES.latest_url_suffix
             ):
                 yield _Match("releases-latest", ".".join(keys), url=url)
 

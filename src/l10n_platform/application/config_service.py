@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from l10n_platform.domain.config import CONFIG_TYPES, digest, validate_config
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import LOCALIZATION, T3
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import ConfigHead, ConfigRevision, Project
 
@@ -115,3 +116,12 @@ def history(db, project_id, kind, before, limit):
             .limit(limit)
         )
     ]
+
+
+def translation_locale(project, content=None):
+    if content and content.get("locale"):
+        return content["locale"]
+    onboarding_locale = (project.onboarding or {}).get("locale")
+    if onboarding_locale:
+        return onboarding_locale
+    return T3.locale if project.adapter_id == "t3code" else LOCALIZATION.default_locale

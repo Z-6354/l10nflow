@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator
 
 from l10n_platform.domain.config import Contract
+from l10n_platform.policies import Locale
 
 
 class LoginInput(Contract):
@@ -60,7 +61,7 @@ class ProjectPatch(Contract):
 
 class OnboardInput(Contract):
     repository: str = Field(min_length=3, max_length=250)
-    locale: Literal["zh-CN"] = "zh-CN"
+    locale: Locale | None = None
     public: bool = False
 
 

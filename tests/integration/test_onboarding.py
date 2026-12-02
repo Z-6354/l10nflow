@@ -16,10 +16,16 @@ PREFIX = "/api/admin/v1"
 
 
 @pytest.mark.parametrize("tagged", [False, True])
-@pytest.mark.parametrize("public", [False, True])
+@pytest.mark.parametrize("public, locale", [(False, None), (True, "fr-CA")])
 def test_onboard_runs_controller_scheduler_and_catalog_publication(
-    app, admin, m1, m2, monkeypatch, public, tagged
+    app, admin, m1, m2, monkeypatch, tmp_path, public, tagged, locale
 ):
+    if locale:
+        (tmp_path / "translation.yaml").write_text(
+            'version: test-override\nsystem: "Translate into $target_language ($locale)."\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(app.state.settings, "translation_prompts_dir", tmp_path)
     git = m1["git"]
     path = m1["source"] / "locales/en.json"
     path.parent.mkdir()
@@ -78,6 +84,9 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
     with app.state.sessions.begin() as db:
         db.get(ResourcePool, m2["pool"]["id"]).project_id = None
     body = {"repository": "example/catalog", "public": public}
+    if locale:
+        body["locale"] = locale
+    target = f"locales/{locale or 'zh-CN'}.json"
     response = admin.post(
         f"{PREFIX}/projects/onboard", json=body, headers={"Idempotency-Key": "onboarding-example"}
     )
@@ -146,12 +155,14 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
     assert runs.tick() == 1
     (run,) = admin.get(f"{PREFIX}/projects/{pid}/runs").json()["data"]
     assert run["state"] == "SUCCEEDED", run
+    system = m2["fake"].bodies[-1]["messages"][0]["content"]
+    assert system.startswith(
+        "Translate into fr-CA (fr-CA)." if locale else "You translate user-interface strings"
+    )
     receipt = next(step["result"] for step in run["steps"] if step["name"] == "COMMIT")
     assert receipt["source_head"] == head != latest_sha
     assert git("--git-dir", str(m1["target"]), "rev-parse", f"{receipt['candidate_ref']}^") == head
-    catalog = git(
-        "--git-dir", str(m1["target"]), "show", f"{receipt['candidate_ref']}:locales/zh-CN.json"
-    )
+    catalog = git("--git-dir", str(m1["target"]), "show", f"{receipt['candidate_ref']}:{target}")
     assert '"save"' in catalog and '"other"' not in catalog
     page = admin.get(f"/api/public/v1/projects/{slug}")
     if public:
@@ -160,7 +171,7 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
         download = admin.get(artifact["url"])
         assert download.status_code == 200
         with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
-            assert "中文" in archive.read("locales/zh-CN.json").decode()
+            assert "中文" in archive.read(target).decode()
     else:
         assert page.status_code == 404
         assert run["steps"][-1]["result"]["state"] == "AWAITING_APPROVAL"

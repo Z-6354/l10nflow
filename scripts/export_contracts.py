@@ -6,6 +6,7 @@ from pathlib import Path
 
 from l10n_platform.domain.config import CONFIG_TYPES, ConfigInput
 from l10n_platform.domain.projects import OnboardInput, RepositoryInspection
+from l10n_platform.domain.release import ChannelManifestEnvelope
 from l10n_platform.main import create_app
 from l10n_platform.settings import Settings
 
@@ -22,6 +23,11 @@ def main():
     outputs[ROOT / "schemas/repository-inspection.v1.json"] = (
         RepositoryInspection.model_json_schema()
     )
+    outputs[ROOT / "schemas/channel-manifest.v1.json"] = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://l10nflow.example.com/schemas/channel-manifest.v1.json",
+        **ChannelManifestEnvelope.model_json_schema(),
+    }
     config_schema = ConfigInput.model_json_schema()
     config_schema["$defs"] = config_schema.get("$defs", {}) | {
         model.__name__: model.model_json_schema() for model in CONFIG_TYPES.values()

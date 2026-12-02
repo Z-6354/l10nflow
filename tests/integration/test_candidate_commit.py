@@ -7,7 +7,7 @@ import pytest
 
 from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH, render_workflow
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
-from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_POLICY_V1, write_candidate
+from l10n_platform.application.candidate_commit import write_candidate
 from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
 from l10n_platform.domain.errors import DomainError
@@ -444,17 +444,17 @@ def test_windows_packager_adjustment_lives_in_the_build_commit(candidate_repo, m
     head = git("rev-parse", "HEAD")
     git("fetch", str(upstream), "main", cwd=mirror)
     args = (mirror, head, {EN: {"bbbbbbbb": "保存"}}, 1700000000)
-    unknown = write_candidate(*args, windows_packager_policy=WINDOWS_PACKAGER_POLICY_V1)
+    unknown = write_candidate(*args, windows_packager_policy="reviewed-packager-v1")
     assert (
         git("show", f"{unknown}:{candidate_commit.WINDOWS_PACKAGER}", cwd=mirror)
         == original.strip()
     )
     blob = git("rev-parse", f"{head}:{candidate_commit.WINDOWS_PACKAGER}", cwd=mirror)
     monkeypatch.setitem(
-        candidate_commit.WINDOWS_PACKAGER_LIMITS, WINDOWS_PACKAGER_POLICY_V1, {blob: (80, 100)}
+        candidate_commit.WINDOWS_PACKAGER_LIMITS, "reviewed-packager-v1", {blob: (80, 100)}
     )
-    adjusted = write_candidate(*args, windows_packager_policy=WINDOWS_PACKAGER_POLICY_V1)
-    assert adjusted == write_candidate(*args, windows_packager_policy=WINDOWS_PACKAGER_POLICY_V1)
+    adjusted = write_candidate(*args, windows_packager_policy="reviewed-packager-v1")
+    assert adjusted == write_candidate(*args, windows_packager_policy="reviewed-packager-v1")
     assert git(
         "show", f"{adjusted}:{candidate_commit.WINDOWS_PACKAGER}", cwd=mirror
     ) == original.strip().replace("80", "100")
@@ -502,13 +502,13 @@ def test_upgraded_worker_recovers_old_candidate_already_pushed(candidate_repo, m
     git("fetch", str(mirror.parent / "upstream"), "main", cwd=mirror)
     blob = git("rev-parse", f"{head}:{script_path}", cwd=mirror)
     monkeypatch.setitem(
-        candidate_commit.WINDOWS_PACKAGER_LIMITS, WINDOWS_PACKAGER_POLICY_V1, {blob: (80, 100)}
+        candidate_commit.WINDOWS_PACKAGER_LIMITS, "reviewed-packager-v1", {blob: (80, 100)}
     )
 
     args = (mirror, head, {EN: {"bbbbbbbb": "保存"}}, 1700000000)
     legacy = write_candidate(*args, strip_workflows=True)
     reviewed = write_candidate(
-        *args, strip_workflows=True, windows_packager_policy=WINDOWS_PACKAGER_POLICY_V1
+        *args, strip_workflows=True, windows_packager_policy="reviewed-packager-v1"
     )
     assert legacy != reviewed
     run_id = new_id()
@@ -549,7 +549,7 @@ def test_upgraded_worker_recovers_old_candidate_already_pushed(candidate_repo, m
     recovered = service.submit(*args, **submission, candidate_policy=None)
     assert (recovered["candidate_sha"], recovered["candidate_ref"]) == (legacy, ref)
     with pytest.raises(DomainError) as conflict:
-        service.submit(*args, **submission, candidate_policy=WINDOWS_PACKAGER_POLICY_V1)
+        service.submit(*args, **submission, candidate_policy="reviewed-packager-v1")
     assert conflict.value.code == "SOURCE_CONFLICT"
     assert git_calls == ["ls-remote", "ls-remote"]
     assert git("rev-parse", ref, cwd=remote) == legacy

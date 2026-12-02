@@ -1,8 +1,9 @@
 from typing import Literal
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from l10n_platform.domain.config import Contract
+from l10n_platform.policies import Architecture, Platform
 
 
 class TemplatePreviewInput(Contract):
@@ -70,8 +71,8 @@ class ChannelPublishInput(Contract):
 
 class BuildInput(Contract):
     release_version: str = Field(min_length=1, max_length=32)
-    platform: Literal["web", "windows", "android", "linux"]
-    arch: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    platform: Platform
+    arch: Architecture
     candidate_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
     toolchain_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     kind: str = Field(default="web_bundle", max_length=40)
@@ -153,9 +154,55 @@ class DownloadStatView(Contract):
 
 class PlatformReleaseInput(Contract):
     release_version: str = Field(min_length=1, max_length=32)
-    platform: Literal["windows", "linux", "android", "web"]
-    arch: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    platform: Platform
+    arch: Architecture
     channel: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$")
     artifact_id: str = Field(min_length=1, max_length=36)
     compatibility: dict = Field(default_factory=dict)
     expected_sequence: int = Field(ge=0)
+
+
+CHANNEL_SCHEMA_VERSION = 1
+CHANNEL_SIGNATURE_ALGORITHM = "Ed25519"
+
+
+class ManifestRelease(BaseModel):
+    version: str = Field(min_length=1, max_length=32)
+    upstream_commit: str | None = None
+    build_id: str | None = None
+    source_digest: str | None = None
+
+
+class ManifestArtifact(BaseModel):
+    kind: str
+    url: str = Field(json_schema_extra={"format": "uri"})
+    size: int = Field(ge=1)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    id: str | None = None
+    content_type: str | None = None
+    name: str | None = None
+
+
+class SignedChannel(BaseModel):
+    project_id: str
+    platform: Platform
+    arch: Architecture
+    channel: str
+    sequence: int = Field(ge=1)
+    issued_at: int | None = Field(default=None, ge=1)
+    expires_at: int = Field(ge=1)
+    release: ManifestRelease
+    artifacts: list[ManifestArtifact] = Field(min_length=1)
+    compatibility: dict = Field(default_factory=dict)
+
+
+class ManifestSignature(BaseModel):
+    key_id: str
+    alg: Literal[CHANNEL_SIGNATURE_ALGORITHM]
+    sig: str
+
+
+class ChannelManifestEnvelope(BaseModel):
+    schema_version: Literal[CHANNEL_SCHEMA_VERSION]
+    signed: SignedChannel
+    signatures: list[ManifestSignature] = Field(min_length=1)
