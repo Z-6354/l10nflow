@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from l10n_platform.adapters.android_build import ANDROID_SCRIPT
+from l10n_platform.adapters.android_build import render_android_build
 from l10n_platform.adapters.kaggle_transfer import apk_url, download_apk
 from l10n_platform.adapters.sources.git_https import command_runner
 from l10n_platform.domain.errors import DomainError
@@ -15,7 +15,7 @@ from l10n_platform.settings import Settings
 NOTEBOOK = re.compile(r"[a-zA-Z0-9_-]+/l10nflow-android-[0-9a-f]{32}")
 
 
-def write_notebook(directory, notebook, spec):
+def write_notebook(directory, notebook, spec, *, settings: Settings | None = None):
     if not NOTEBOOK.fullmatch(notebook):
         raise DomainError("CONFIG_INVALID", 409, "Kaggle Notebook 标识无效")
     metadata = {
@@ -34,7 +34,8 @@ def write_notebook(directory, notebook, spec):
     (directory / "kernel-metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
     # Encode as a JSON string literal so catalog contents never become executable Python.
     serialized = ascii(json.dumps(spec, ensure_ascii=True))
-    program = ANDROID_SCRIPT + f"\nbuild(json.loads({serialized}), Path('/kaggle/working'))\n"
+    build_script = render_android_build((settings or Settings()).toolchains)
+    program = build_script + f"\nbuild(json.loads({serialized}), Path('/kaggle/working'))\n"
     (directory / "build.py").write_text(program, encoding="utf-8")
 
 
@@ -108,7 +109,7 @@ class KaggleRunner:
 
     def submit(self, notebook, spec, *, guard, authorize_send):
         with TemporaryDirectory(prefix="l10nflow-kaggle-build-") as directory:
-            write_notebook(Path(directory), notebook, spec)
+            write_notebook(Path(directory), notebook, spec, settings=self.settings)
             self._run(
                 "push",
                 "-p",

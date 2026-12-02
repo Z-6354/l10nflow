@@ -1,0 +1,17 @@
+  snapshot:
+    if: ${{ inputs.patch_lock != '' }}
+    runs-on: @@snapshot_runner@@
+    timeout-minutes: @@snapshot_timeout_minutes@@
+    permissions:
+      contents: write
+    steps:
+      - name: Rebuild and publish the locked orphan snapshot
+        shell: bash
+        env:
+          SNAPSHOT_TOKEN: ${{ github.token }}
+          PATCH_LOCK: ${{ inputs.patch_lock }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          python3 - <<'PY'
+@@snapshot_script@@
+          PY

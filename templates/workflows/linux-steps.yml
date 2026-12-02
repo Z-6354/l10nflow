@@ -1,0 +1,18 @@
+      - name: Install Linux packaging prerequisites
+        run: |
+          curl -fsS --max-time @@probe_timeout_seconds@@ https://archive.ubuntu.com/ubuntu/dists/noble/Release -o /dev/null
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev pkg-config imagemagick
+      - name: Build the Linux @@linux_arch@@ AppImage
+        working-directory: source
+        env:
+          L10NFLOW_UPDATE_URL: ${{ inputs.update_url }}
+        run: |
+          python3 -I - <<'PY'
+@@desktop_update@@
+          PY
+          T3CODE_DESKTOP_VERSION="$BUILD_VERSION" T3CODE_DESKTOP_SIGNED=false \
+            T3CODE_DESKTOP_MOCK_UPDATES=false pnpm run dist:desktop:linux
+          mapfile -t files < <(find release -maxdepth 1 -type f -name '*.AppImage')
+          test "${#files[@]}" = 1
+          cp "${files[0]}" "$RUNNER_TEMP/T3-Code-$BUILD_VERSION-@@linux_arch@@.AppImage"

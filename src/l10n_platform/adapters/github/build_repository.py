@@ -4,82 +4,58 @@ import base64
 import hashlib
 from urllib.parse import quote, urlencode
 
+import yaml
+
 from l10n_platform.adapters.github.repository import repository_name
-from l10n_platform.adapters.github.trusted_hosted_workflow import WORKFLOWS
-from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW, WORKFLOW_PATH
+from l10n_platform.adapters.github.trusted_hosted_workflow import (
+    BUILD_KINDS,
+    render_hosted_workflow,
+)
+from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH
 from l10n_platform.adapters.sources.git_https import SHA
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.package_data import read_data, template_text
 from l10n_platform.settings import Settings
-
-# Reviewed templates superseded by checkout without submodule recursion.
-PREVIOUS_DISPATCH_BLOBS = {
-    "b961ee73db54237265a7013b64afd46a9ddd99fe",
-    "ffb33c3c97ff2e507a9d4ffe8fabf885442e3c41",
-    "8dd6604ceb533cd1e14c1dc4f01efbe038358d85",
-    "5b6251aa2baf6ca64760b1fb357ea6f89551d4eb",
-    "d4351c57ce1a69d539509011c6cea96cfd1f4d85",
-    "8b5bd878ac7d260061ddfbddd1900a1370b97f56",
-    "8955cb25b6d95ca369f937598bb61224ba86c4cf",
-    "a56c2635f208ae83dfcd0c6b7847a9863c115a5d",
-    "d47e6e344507fdb27defea92b1a633b84f4c0a6f",
-    "b96ae9659dd27f2d91bf53bcb978a2804cf2d4ba",
-    "334082905f3a41de8c9faef1f2144eb30ffc8150",
-    "6740640b429bbcda65f6c1a5603718be6504ad28",
-    "56a0a2933e2269d302a061209328c86379292239",
-    "e22fef619aaba1988002d0f1db076679b01ad17e",
-    "d1667c2c947180e3ff6fea12a98b0a96fc552ce8",
-    "669398f3fc8df6c75d7bbdf7d11b94a8b2633b4d",
-    "4f3ca7c1211992dac6aa755068768f9fdabe15bc",
-    "67d517e86c9e674816e3346fcdc6d0941202d2dc",
-    "b2d8950ac16ed0c54a5c89d3540f417e1474a2aa",
-    "6453b60b572b2b92de76b62b5db9a504146032d8",
-    "c9ad38013481654048d82d806bc1813d0fc17641",
-    "8d26db921c052c99a2c2e31f807085c73e68352",
-    "8a5a326d5b1eb1eeb67671b54e22793e1bf71522",
-    "f4f9079dcc89fc0d0a8d69e293e6d74f57d683e6",
-    "76dbf0ec486253e7e701209fc4eef1792833da52",
-    "8d26db921c052c99a2c2e31f807085c73e68352d",
-    "c2995a5adcf35e3675508ff9309aca367b926449",
-    "56589bed651b65ae43022635d778686094204c8a",
-}
-
+from l10n_platform.toolchains import Toolchains, default_toolchains
 
 WORKFLOW_PATHS = {
     platform: WORKFLOW_PATH
     if platform == "windows"
     else f".github/workflows/l10nflow-{platform}.yml"
-    for platform in WORKFLOWS
+    for platform in BUILD_KINDS
 }
-TRUSTED_WORKFLOWS = {WORKFLOW_PATHS[platform]: workflow for platform, workflow in WORKFLOWS.items()}
-LEGACY_PLATFORM_BLOBS = {
-    "windows": "e22fef619aaba1988002d0f1db076679b01ad17e",
-    "web": "d1667c2c947180e3ff6fea12a98b0a96fc552ce8",
-    "linux": "c9ad38013481654048d82d806bc1813d0fc17641",
-    "android": "56589bed651b65ae43022635d778686094204c8a",
-}
-# Templates shipped immediately before the build-time update source injection.
-PRE_UPDATE_BLOBS = {
-    "windows": "16a3fec0a4edd7cb6e17af3cb463f36120aa5de2",
-    "web": "cd696e3fe8947580851a6ef8624084232d3d4c63",
-    "linux": "c2d63bb2dd0acbcd64a232002d1577600192a2cb",
-    "android": "8334d2560c027919c58b89b9046cc3de67e76ce9",
-}
-# Templates shipped before the snapshot policy was read from the dispatch lock.
-PRE_SNAPSHOT_POLICY_BLOBS = {
-    "windows": "69d66790ba999f1325acac06ff597c2a42b531d9",
-    "web": "e47da02db68e2af4aedf6cf589943398333f4aa2",
-    "linux": "5e0689628ffa787388a3025798b978fc85fe869b",
-    "android": "608dae57784693dd89b2f03c34d0a3377156486f",
-}
-PREVIOUS_WORKFLOWS = {
-    WORKFLOW_PATHS[platform]: {
-        blob,
-        PRE_UPDATE_BLOBS[platform],
-        PRE_SNAPSHOT_POLICY_BLOBS[platform],
+
+
+def trusted_workflows(toolchains: Toolchains) -> dict[str, str]:
+    return {
+        path: render_hosted_workflow(platform, toolchains)
+        for platform, path in WORKFLOW_PATHS.items()
     }
-    for platform, blob in LEGACY_PLATFORM_BLOBS.items()
-}
-PREVIOUS_WORKFLOWS[WORKFLOW_PATH].update(PREVIOUS_DISPATCH_BLOBS)
+
+
+TRUSTED_WORKFLOWS = trusted_workflows(default_toolchains())
+
+
+def _load_legacy_blobs():
+    # This allowlist ships with the program and is independent of operator overrides.
+    entries = yaml.safe_load(
+        read_data("_legacy-workflow-blobs.yaml", "config/legacy-workflow-blobs.yaml")
+    )
+    if not isinstance(entries, dict) or entries.keys() != {*WORKFLOW_PATHS, "previous_dispatch"}:
+        raise ValueError("Invalid legacy workflow blob allowlist")
+    if any(
+        not isinstance(blobs, list)
+        or any(not isinstance(blob, str) or not SHA.fullmatch(blob) for blob in blobs)
+        for blobs in entries.values()
+    ):
+        raise ValueError("Invalid legacy workflow blob SHA")
+    return {key: frozenset(blobs) for key, blobs in entries.items()}
+
+
+_legacy_blobs = _load_legacy_blobs()
+PREVIOUS_DISPATCH_BLOBS = _legacy_blobs["previous_dispatch"]
+PREVIOUS_WORKFLOWS = {path: _legacy_blobs[platform] for platform, path in WORKFLOW_PATHS.items()}
+PREVIOUS_WORKFLOWS[WORKFLOW_PATH] |= PREVIOUS_DISPATCH_BLOBS
 
 
 def _blob_sha(workflow):
@@ -97,7 +73,7 @@ def check_build_repository(
     allow_dispatch=False,
     allow_public=False,
     require_public=False,
-    workflow=DISPATCH_WORKFLOW,
+    workflow=None,
     previous_blobs=None,
     workflow_path=WORKFLOW_PATH,
     trusted_workflows=None,
@@ -149,6 +125,8 @@ def check_build_repository(
         raise DomainError("CONFIG_BLOCKED", 409, "无法锁定构建仓库默认分支")
     query = urlencode({"ref": sha})
     paths = client.json("GET", f"{base}/contents/.github/workflows?{query}", token, missing_ok=True)
+    if workflow is None:
+        workflow = render_hosted_workflow("windows", settings.toolchains)
     curated = {**(trusted_workflows or {}), workflow_path: workflow}
     expected = {path: _blob_sha(template) for path, template in curated.items()}
     history = PREVIOUS_WORKFLOWS
@@ -167,6 +145,7 @@ def check_build_repository(
                 or path in pinned_paths
                 or entry.get("type") != "file"
                 or not isinstance(blob, str)
+                or not SHA.fullmatch(blob)
                 or (blob != expected[path] and blob not in history.get(path, ()))
             ):
                 raise DomainError("CONFIG_BLOCKED", 409, "构建仓默认分支含未批准的工作流")
@@ -212,11 +191,7 @@ def check_build_repository(
     return result
 
 
-REGISTER_WORKFLOW = """
-mutation RegisterWorkflow($input: CreateCommitOnBranchInput!) {
-  createCommitOnBranch(input: $input) { commit { oid } }
-}
-"""
+REGISTER_WORKFLOW = template_text("graphql/register-workflow.graphql")
 
 
 def register_dispatch_workflow(
@@ -226,8 +201,9 @@ def register_dispatch_workflow(
     preflight,
     *,
     guard,
-    workflow=DISPATCH_WORKFLOW,
+    workflow=None,
     workflow_path=WORKFLOW_PATH,
+    settings: Settings | None = None,
 ):
     """Add the workflow only if the branch still points to its audited commit."""
     if preflight["dispatch_registered"]:
@@ -235,6 +211,8 @@ def register_dispatch_workflow(
     expected = preflight["default_branch_sha"]
     if not SHA.fullmatch(expected):
         raise DomainError("CONFIG_INVALID", 409, "构建仓默认分支锁无效")
+    if workflow is None:
+        workflow = render_hosted_workflow("windows", (settings or Settings()).toolchains)
     guard()
     response = client.json(
         "POST",

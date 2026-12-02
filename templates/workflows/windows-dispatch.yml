@@ -1,0 +1,93 @@
+@@snapshot_job@@  build:
+@@snapshot_build@@    runs-on: @@windows_runner@@
+    timeout-minutes: @@windows_timeout_minutes@@
+    env:
+      T3CODE_DESKTOP_VERSION: ${{ inputs.installer_version }}
+      L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
+      - name: Validate locked dispatch inputs
+        shell: pwsh
+        run: |
+          if ($env:L10NFLOW_CANDIDATE_SHA -cnotmatch '\A[0-9a-f]{40}\z') {
+            throw 'Invalid candidate SHA.'
+          }
+          $versionPattern = '\A(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z'
+          if ($env:T3CODE_DESKTOP_VERSION -cnotmatch $versionPattern) {
+            throw 'Invalid installer version.'
+          }
+          if (($env:T3CODE_DESKTOP_VERSION.Split('.') | Where-Object { [int]$_ -gt 65535 })) {
+            throw 'Installer version exceeds the Windows limit.'
+          }
+      - name: Check out the locked candidate
+        shell: pwsh
+        env:
+          L10NFLOW_CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          $root = Join-Path ([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) 'l10n'
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          "L10NFLOW_BUILD_ROOT=$root" >> $env:GITHUB_ENV
+          Set-Location -LiteralPath $root
+          git init
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config --local core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $url = "https://github.com/$env:GITHUB_REPOSITORY.git"
+          $env:GIT_CONFIG_COUNT = '1'
+          $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+          $credential = "x-access-token:$env:L10NFLOW_CHECKOUT_TOKEN"
+          $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($credential))
+          Write-Output "::add-mask::$basic"
+          $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+          try {
+            git fetch --depth=1 --no-tags --no-recurse-submodules $url $env:L10NFLOW_CANDIDATE_SHA
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate fetch failed.' }
+          } finally {
+            Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0
+            Remove-Item Env:L10NFLOW_CHECKOUT_TOKEN
+          }
+          git checkout --detach --no-recurse-submodules FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git rev-parse HEAD) -cne $env:L10NFLOW_CANDIDATE_SHA) {
+            throw 'Checked out commit differs from the locked candidate.'
+          }
+      - uses: actions/setup-node@@@setup_node_sha@@
+        with:
+          node-version: '@@windows_node@@'
+      - name: Install pinned dependencies
+        working-directory: ${{ env.L10NFLOW_BUILD_ROOT }}
+        shell: pwsh
+        run: |
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          corepack pnpm@@@pnpm_version@@ install --frozen-lockfile
+          exit $LASTEXITCODE
+      - name: Build localized Windows @@windows_arch@@ installer
+        working-directory: ${{ env.L10NFLOW_BUILD_ROOT }}
+        env:
+          L10NFLOW_UPDATE_URL: ${{ inputs.update_url }}
+        shell: pwsh
+        run: |
+          @'
+@@desktop_update@@
+          '@ | python -I -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:T3CODE_DESKTOP_SIGNED = 'false'
+          $env:T3CODE_DESKTOP_MOCK_UPDATES = 'false'
+          corepack pnpm@@@pnpm_version@@ run dist:desktop:win:@@windows_arch@@
+          exit $LASTEXITCODE
+      - name: Verify installer metadata
+        id: installer
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:L10NFLOW_BUILD_ROOT "release/T3-Code-$env:T3CODE_DESKTOP_VERSION-@@windows_arch@@.exe"
+          $file = Get-Item -LiteralPath $path -ErrorAction Stop
+          if ($file.VersionInfo.ProductVersion -ne $env:T3CODE_DESKTOP_VERSION) {
+            throw 'Installer ProductVersion does not match the locked version.'
+          }
+          Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256
+          "path=$path" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@@@upload_artifact_sha@@
+        with:
+          name: l10nflow-windows-@@windows_arch@@
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error

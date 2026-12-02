@@ -1,0 +1,16 @@
+@@snapshot_job@@  build:
+@@snapshot_build@@    runs-on: @@hosted_runner@@
+    timeout-minutes: @@build_timeout_minutes@@
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_VERSION: ${{ inputs.installer_version }}
+      L10NFLOW_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
+@@checkout@@@@build@@@@r2_upload@@      - uses: actions/upload-artifact@@@upload_artifact_sha@@
+        if: ${{ inputs.r2_upload_ticket == '' || inputs.r2_callback_url == '' }}
+        with:
+          name: @@artifact_name@@
+          path: ${{ runner.temp }}/@@filename@@
+          if-no-files-found: error

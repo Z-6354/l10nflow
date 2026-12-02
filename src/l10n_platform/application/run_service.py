@@ -18,9 +18,8 @@ from sqlalchemy.orm import aliased
 
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.github.trusted_hosted_workflow import (
-    BUILD_ARCHES,
     BUILD_KINDS,
-    WORKFLOWS,
+    render_hosted_workflow,
 )
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.adapters.updates import source_rules
@@ -65,6 +64,7 @@ from l10n_platform.storage.models import (
     UpstreamRelease,
 )
 from l10n_platform.storage.transactions import write_transaction
+from l10n_platform.toolchains import build_arches
 from l10n_platform.translation import generic_catalog, selector
 from l10n_platform.translation.extractor import MissingExtractor
 
@@ -1248,9 +1248,9 @@ class RunService:
                 project_id,
                 checkpoint["version"],
                 platform,
-                BUILD_ARCHES[platform],
+                build_arches(self.settings.toolchains)[platform],
                 commit["candidate_sha"],
-                digest({"workflow": WORKFLOWS[platform]}),
+                digest({"workflow": render_hosted_workflow(platform, self.settings.toolchains)}),
                 BUILD_KINDS[platform],
             )
             job.state = "RUNNING"
@@ -1281,7 +1281,9 @@ class RunService:
             self.candidate_delivery.authorize_receipt(
                 db, run.project_id, tuple(run.spec.get("candidate_destination") or ())
             )
-            release, artifact = windows_download.stage(db, run, built, platform=platform)
+            release, artifact = windows_download.stage(
+                db, run, built, platform=platform, toolchains=self.settings.toolchains
+            )
             self._verify_shared_artifact(run, artifact)
             policy = effective_config(db, run.project_id)["schedule"]["content"] or {}
             if (
@@ -1418,7 +1420,10 @@ class RunService:
                 }
             elif release.state == "PUBLISHED":
                 artifact.visibility = "public"
-                head = db.get(ChannelHead, (project.id, "android", "arm64-v8a", "stable"))
+                head = db.get(
+                    ChannelHead,
+                    (project.id, "android", self.settings.toolchains.android_arch, "stable"),
+                )
                 saved_manifest = (run.spec.get("android_publish") or {}).get("manifest")
                 if saved_manifest:
                     manifest = saved_manifest
@@ -1434,7 +1439,7 @@ class RunService:
                         project.id,
                         release.version,
                         "android",
-                        "arm64-v8a",
+                        self.settings.toolchains.android_arch,
                         "stable",
                         artifact.id,
                         {},

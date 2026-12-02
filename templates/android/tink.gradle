@@ -1,0 +1,1 @@
+    implementation("com.google.crypto.tink:tink-android:@@tink_version@@")

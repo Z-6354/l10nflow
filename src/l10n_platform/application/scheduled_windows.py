@@ -5,10 +5,9 @@ from dataclasses import asdict
 
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.github.trusted_hosted_workflow import (
-    BUILD_ARCHES,
     BUILD_KINDS,
-    WORKFLOWS,
     output_name,
+    render_hosted_workflow,
 )
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_POLICY_V2
 from l10n_platform.application.windows_build import (
@@ -25,6 +24,7 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
 from l10n_platform.storage.models import Artifact, BuildJob, Project, Run
 from l10n_platform.storage.transactions import write_transaction
+from l10n_platform.toolchains import build_arches
 
 
 class ScheduledWindows:
@@ -229,9 +229,15 @@ class ScheduledWindows:
                     project_id,
                     version,
                     self.platform,
-                    BUILD_ARCHES[self.platform],
+                    build_arches(self.settings.toolchains)[self.platform],
                     submitted["candidate_sha"],
-                    digest({"workflow": WORKFLOWS[self.platform]}),
+                    digest(
+                        {
+                            "workflow": render_hosted_workflow(
+                                self.platform, self.settings.toolchains
+                            )
+                        }
+                    ),
                     BUILD_KINDS[self.platform],
                 )
                 job.state = "RUNNING"  # The generic manual build endpoint cannot take this job.
@@ -347,7 +353,11 @@ class ScheduledWindows:
             or job.release_id != release.id
             or job.candidate_sha != candidate_sha
             or (job.platform, job.arch, job.kind)
-            != (self.platform, BUILD_ARCHES[self.platform], BUILD_KINDS[self.platform])
+            != (
+                self.platform,
+                build_arches(self.settings.toolchains)[self.platform],
+                BUILD_KINDS[self.platform],
+            )
         ):
             raise DomainError("SOURCE_CONFLICT", 409, "已保存的 Windows 构建与本轮不一致")
         if job.state != "VERIFIED":

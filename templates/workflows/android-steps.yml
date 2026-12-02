@@ -1,0 +1,42 @@
+      - uses: actions/setup-java@@@setup_java_ref@@
+        with:
+          distribution: @@java_distribution@@
+          java-version: '@@java_major@@'
+      - name: Install Android SDK toolchain
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-@@android_sdk_path@@}}"
+          sdkmanager=$(find "$sdk/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)
+          test -x "$sdkmanager"
+          printf 'y\n%.0s' {1..50} | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null || true
+          "$sdkmanager" --sdk_root="$sdk" "platforms;@@android_platform@@" "build-tools;@@android_build_tools@@" "ndk;@@android_ndk@@" "cmake;@@android_cmake@@"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Build signed Android APK
+        working-directory: source
+        env:
+          APP_VARIANT: preview
+          CI: '1'
+          EXPO_NO_GIT_STATUS: '1'
+          T3CODE_MOBILE_UPDATES_ENABLED: '0'
+          T3CODE_MOBILE_VERSION: ${{ inputs.installer_version }}
+          L10NFLOW_UPDATE_URL: ${{ inputs.update_url }}
+          L10NFLOW_UPDATE_PUBLIC_KEY: ${{ inputs.update_public_key }}
+          L10NFLOW_UPDATE_PROJECT_ID: ${{ inputs.update_project_id }}
+          GIT_TERMINAL_PROMPT: '0'
+          NODE_OPTIONS: --max-old-space-size=@@android_node_heap_mb@@
+        run: |
+          cd apps/mobile
+          pnpm exec expo prebuild --platform android --no-install
+          python3 -I - <<'PY'
+@@android_update@@
+          PY
+          cd android
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=@@android_arch@@ --no-daemon --max-workers=@@gradle_workers@@ --console=plain
+          apk=app/build/outputs/apk/release/app-release.apk
+          if ! command -v apksigner >/dev/null 2>&1; then
+            apksigner_path=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)
+            test -n "$apksigner_path"
+            export PATH="$(dirname "$apksigner_path"):$PATH"
+          fi
+          apksigner verify --verbose "$apk"
+          cp "$apk" "$RUNNER_TEMP/app-release.apk"

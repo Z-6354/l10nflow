@@ -8,6 +8,8 @@ import yaml
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from l10n_platform.toolchains import Toolchains, toolchain_settings_source
+
 
 def _runtime_yaml(settings_cls):
     override = os.getenv("L10NFLOW_RUNTIME_CONFIG")
@@ -45,9 +47,14 @@ def _runtime_yaml(settings_cls):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="L10NFLOW_", env_file=".env", extra="ignore", hide_input_in_errors=True
+        env_prefix="L10NFLOW_",
+        env_file=".env",
+        env_nested_delimiter="__",
+        extra="ignore",
+        hide_input_in_errors=True,
     )
 
+    toolchains: Toolchains
     mcp_api_url: str | None = None
     mcp_login: str | None = None
     mcp_password: SecretStr | None = None
@@ -340,6 +347,7 @@ class Settings(BaseSettings):
             dotenv_settings,
             file_secret_settings,
             lambda: _runtime_yaml(settings_cls),
+            toolchain_settings_source,
         )
 
     @field_validator("master_key_file", "signing_key_file", mode="before")

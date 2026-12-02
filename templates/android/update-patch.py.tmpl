@@ -1,0 +1,73 @@
+"""Inject a signed, streaming Android channel checker into a source tree."""
+
+# ruff: noqa: E501
+
+import base64
+import os
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+if __name__ == "__main__":
+    # The immutable workflow executes this module with only the Python standard library.
+    class DomainError(ValueError):
+        def __init__(self, _code, _status, message):
+            super().__init__(message)
+else:
+    from l10n_platform.application.display_name import localized_name
+    from l10n_platform.domain.errors import DomainError
+
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+KOTLIN_PATH = Path("app/src/main/java/com/l10nflow/update/L10nFlowUpdate.kt")
+VALUES_PATH = Path("app/src/main/res/values/l10nflow_update.xml")
+PROVIDER_PATH = Path("app/src/main/res/xml/l10nflow_paths.xml")
+TINK_DEPENDENCY = '@@tink_dependency@@'
+
+
+@@AndroidUpdateConfig@@
+
+
+KOTLIN = r"""@@kotlin@@"""
+
+
+@@safe_output@@
+
+
+@@patch_android_source@@
+
+
+@@gradle_patch@@
+
+
+@@startup_hook@@
+
+
+def android_patch_script() -> str:
+    from inspect import getsource
+
+    # The template itself carries the reviewed patcher. No upstream or mutable download
+    # supplies code for the native changes, and `python3 -I` isolates the working tree.
+    return (
+        Path(__file__).read_text(encoding="utf-8").rstrip()
+        + "\n\n"
+        + getsource(localized_name)
+        + "\n_main()"
+    )
+
+
+def _main():
+    patch_android_source(
+        Path("android"),
+        AndroidUpdateConfig(
+            channel_url=os.environ["L10NFLOW_UPDATE_URL"],
+            public_key_pem=os.environ["L10NFLOW_UPDATE_PUBLIC_KEY"],
+            project_id=os.environ["L10NFLOW_UPDATE_PROJECT_ID"],
+            build_version=os.environ["BUILD_VERSION"],
+        ),
+    )
+
+@@localized_name@@
+
+_main()

@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 from l10n_platform.adapters.github.build_repository import (
+    REGISTER_WORKFLOW,
     check_build_repository,
     register_dispatch_workflow,
 )
@@ -162,6 +163,45 @@ def test_dispatch_bootstrap_accepts_only_its_exact_blob_and_never_overwrites(rep
     assert file["path"] == WORKFLOW_PATH
     assert base64.b64decode(file["contents"]) == content
     assert guard.call_count == 4
+
+
+def test_override_upgrades_a_preexisting_reviewed_workflow(repository):
+    client, info, listing = repository
+    settings = Settings(toolchains={"windows_runner": "windows-2025"}, _env_file=None)
+    sha = "02d4e19fc5084f73603e42b21a15c4a2cd0c0783"
+
+    def check_blob(blob):
+        client.json.side_effect = [
+            info,
+            {"sha": "a" * 40},
+            [{"type": "file", "sha": blob, "path": WORKFLOW_PATH}],
+            listing,
+        ]
+        return check_build_repository(
+            client,
+            "owner/builds",
+            "test-token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            settings=settings,
+        )
+
+    preflight = check_blob(sha)
+    assert preflight["dispatch_upgrade_allowed"] and not preflight["dispatch_registered"]
+    client.json.side_effect = [{"data": {"createCommitOnBranch": {"commit": {"oid": "c" * 40}}}}]
+    register_dispatch_workflow(
+        client, "owner/builds", "test-token", preflight, guard=Mock(), settings=settings
+    )
+    request = client.json.call_args.kwargs["body"]
+    assert request["query"] == REGISTER_WORKFLOW
+    (file,) = request["variables"]["input"]["fileChanges"]["additions"]
+    content = base64.b64decode(file["contents"])
+    assert b"runs-on: windows-2025" in content
+    new_sha = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+    assert check_blob(new_sha)["dispatch_registered"]
+    with pytest.raises(DomainError, match="CONFIG_BLOCKED"):
+        check_blob("d" * 40)
 
 
 @pytest.mark.parametrize("invalid", [None, "unknown-path", "wrong-blob", "duplicate-id"])

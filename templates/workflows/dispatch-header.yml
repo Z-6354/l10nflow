@@ -1,0 +1,40 @@
+name: L10nFlow @@workflow_label@@
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        required: true
+        type: string
+      installer_version:
+        required: true
+        type: string
+      dispatch_id:
+        required: true
+        type: string
+      patch_lock:
+        required: false
+        default: ''
+        type: string
+      r2_upload_ticket:
+        required: false
+        default: ''
+        type: string
+      r2_callback_url:
+        required: false
+        default: ''
+        type: string
+      update_url:
+        required: false
+        default: ''
+        type: string
+      update_public_key:
+        required: false
+        default: ''
+        type: string
+      update_project_id:
+        required: false
+        default: ''
+        type: string
+run-name: l10nflow:${{ inputs.candidate_sha }}:${{ inputs.installer_version }}:${{ inputs.dispatch_id }}
+permissions:
+  contents: read

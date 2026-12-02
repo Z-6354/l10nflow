@@ -1,0 +1,18 @@
+      - name: Build the localized Web bundle
+        working-directory: source
+        env:
+          T3CODE_WEB_SOURCEMAP: 'false'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('apps/web/src/router.ts')
+          text = path.read_text()
+          assert text.count('    routeTree,') == 1
+          route = '    routeTree,'
+          prefix = '    basepath: import.meta.env.BASE_URL,'
+          path.write_text(text.replace(route, route + chr(10) + prefix))
+          PY
+          pnpm --filter @t3tools/web build --base=/l10nflow-nightly/
+          cd apps/web/dist
+          test -s index.html
+          zip -q -r "$RUNNER_TEMP/web-bundle.zip" .

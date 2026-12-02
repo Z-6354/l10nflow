@@ -205,13 +205,14 @@ def publish_release(
             raise DomainError("ARTIFACT_MISMATCH", 409, "Android 制品与发行锁不一致")
         artifact.visibility = "public"
         release.state, release.published_at = "PUBLISHED", int(time.time())
-        head = db.get(ChannelHead, (project_id, "android", "arm64-v8a", "stable"))
+        arch = request.app.state.settings.toolchains.android_arch
+        head = db.get(ChannelHead, (project_id, "android", arch, "stable"))
         outcome = request.app.state.platform_releases.publish_in_transaction(
             db,
             project_id,
             release.version,
             "android",
-            "arm64-v8a",
+            arch,
             "stable",
             artifact.id,
             {},

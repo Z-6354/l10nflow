@@ -3,7 +3,6 @@ import re
 import time
 
 from l10n_platform.adapters.github.trusted_hosted_workflow import (
-    BUILD_ARCHES,
     BUILD_KINDS,
     output_name,
 )
@@ -11,6 +10,7 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
 from l10n_platform.storage.models import BuildJob, Project, Release
 from l10n_platform.storage.transactions import write_transaction
+from l10n_platform.toolchains import build_arches
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 PLATFORMS = {"web", "windows", "android", "linux"}
@@ -170,7 +170,11 @@ class BuildService:
                 raise DomainError("NOT_FOUND", 404, "构建任务不存在")
             if (
                 (row.platform, row.arch, row.kind)
-                != (platform, BUILD_ARCHES[platform], BUILD_KINDS[platform])
+                != (
+                    platform,
+                    build_arches(self.settings.toolchains)[platform],
+                    BUILD_KINDS[platform],
+                )
                 or row.release_id is None
                 or receipt.get("state") != "READY"
                 or receipt.get("candidate_sha") != row.candidate_sha

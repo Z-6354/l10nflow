@@ -3,6 +3,9 @@
 # Relative data and executable paths keep their existing working-directory semantics.
 # Supply secrets through environment variables or an untracked deployment configuration.
 
+# Build defaults live in config/toolchains.yaml.
+toolchains: {}
+
 # Workers, discovery, and operation leases
 runner_concurrency: 4
 runner_project_concurrency: 1

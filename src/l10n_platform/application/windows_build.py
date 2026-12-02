@@ -12,12 +12,15 @@ from l10n_platform.adapters.github.actions import GithubWindowsActions
 from l10n_platform.adapters.github.build_repository import (
     PREVIOUS_DISPATCH_BLOBS,
     PREVIOUS_WORKFLOWS,
-    TRUSTED_WORKFLOWS,
     WORKFLOW_PATHS,
     check_build_repository,
     register_dispatch_workflow,
+    trusted_workflows,
 )
-from l10n_platform.adapters.github.trusted_hosted_workflow import ARTIFACT_NAMES, WORKFLOWS
+from l10n_platform.adapters.github.trusted_hosted_workflow import (
+    ARTIFACT_NAMES,
+    render_hosted_workflow,
+)
 from l10n_platform.adapters.github.trusted_snapshot import snapshot_policy
 from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
@@ -26,6 +29,7 @@ from l10n_platform.adapters.updates.android_source import AndroidUpdateConfig
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_LIMITS, write_candidate
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release.service import ReleaseService, public_base
+from l10n_platform.toolchains import default_toolchains
 
 
 def build_update_inputs(settings, platform, slug, project_id, version):
@@ -36,11 +40,13 @@ def build_update_inputs(settings, platform, slug, project_id, version):
         return {"update_url": f"{root}/updates/{platform}"}
     if platform != "android":
         raise DomainError("CONFIG_INVALID", 409, "不支持的托管构建平台")
+    toolchains = getattr(settings, "toolchains", None) or default_toolchains()
     config = AndroidUpdateConfig(
-        f"{root}/channels/android/arm64-v8a/stable.json",
+        f"{root}/channels/android/{toolchains.android_arch}/stable.json",
         public_key_pem=ReleaseService(None, settings, None).public_key_pem().decode(),
         project_id=project_id,
         build_version=version,
+        toolchains=toolchains,
     ).validate()
     return {
         "update_url": config.channel_url,
@@ -126,14 +132,14 @@ class WindowsBuild:
             allow_dispatch=dispatch or multiple,
             allow_public=allow_public,
             require_public=target.public,
-            workflow=WORKFLOWS[self.platform],
+            workflow=render_hosted_workflow(self.platform, self.settings.toolchains),
             workflow_path=self.workflow_path,
             previous_blobs=(
                 PREVIOUS_WORKFLOWS[self.workflow_path]
                 if multiple
                 else PREVIOUS_DISPATCH_BLOBS | PREVIOUS_WORKFLOWS[WORKFLOW_PATHS[self.platform]]
             ),
-            trusted_workflows=TRUSTED_WORKFLOWS if multiple else None,
+            trusted_workflows=trusted_workflows(self.settings.toolchains) if multiple else None,
         )
         guard()
         return repo, token, preflight
@@ -147,7 +153,7 @@ class WindowsBuild:
                 token,
                 preflight,
                 guard=guard,
-                workflow=WORKFLOWS[self.platform],
+                workflow=render_hosted_workflow(self.platform, self.settings.toolchains),
                 workflow_path=self.workflow_path,
             )
             return None  # Read back the reviewed template and workflow ID on a fresh tick.

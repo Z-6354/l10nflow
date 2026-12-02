@@ -1,0 +1,14 @@
+      - name: Direct upload to configured R2
+        if: ${{ inputs.r2_upload_ticket != '' && inputs.r2_callback_url != '' }}
+        env:
+          L10NFLOW_R2_UPLOAD_TICKET: ${{ inputs.r2_upload_ticket }}
+          L10NFLOW_R2_CALLBACK_URL: ${{ inputs.r2_callback_url }}
+        run: |
+          file="${{ runner.temp }}/@@filename@@"
+          size=$(stat -c '%s' "$file")
+          sha256=$(sha256sum "$file" | cut -d' ' -f1)
+          response=$(curl -fsS "$L10NFLOW_R2_CALLBACK_URL/api/r2/uploads/$L10NFLOW_R2_UPLOAD_TICKET/presign")
+          put=$(printf '%s' "$response" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["put"])')
+          key=$(printf '%s' "$response" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["storage_key"])')
+          curl --fail --retry @@upload_retries@@ -X PUT -H 'Content-Type: application/octet-stream' --upload-file "$file" "$put"
+          curl --fail --retry @@upload_retries@@ -X POST -H 'Content-Type: application/json' --data "{\"storage_key\":\"$key\",\"size\":$size,\"sha256\":\"$sha256\"}" "$L10NFLOW_R2_CALLBACK_URL/api/r2/uploads/$L10NFLOW_R2_UPLOAD_TICKET/complete"

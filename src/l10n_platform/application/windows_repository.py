@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 
-from l10n_platform.adapters.github.build_repository import TRUSTED_WORKFLOWS, check_build_repository
+from l10n_platform.adapters.github.build_repository import check_build_repository, trusted_workflows
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.application.windows_build import WindowsBuildRepository
@@ -63,7 +63,7 @@ def verify_shared_workflows(client, settings, target, *, guard, source_ids=()):
         allow_dispatch=True,
         allow_public=True,
         require_public=True,
-        trusted_workflows=TRUSTED_WORKFLOWS,
+        trusted_workflows=trusted_workflows(settings.toolchains),
     )
     trusted_workflow_tag(
         client,
