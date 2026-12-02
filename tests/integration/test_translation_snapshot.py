@@ -9,8 +9,9 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+import yaml
 
-from l10n_platform.adapters.github.trusted_snapshot import SNAPSHOT_SCRIPT
+from l10n_platform.adapters.github.trusted_hosted_workflow import render_hosted_workflow
 from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
 from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application.candidate_commit import CATALOGS, write_candidate
@@ -164,6 +165,13 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(
             **{**kwargs, "env": {**kwargs["env"], **env, "GIT_ALLOW_PROTOCOL": "file"}},
         )
 
+    workflow = render_hosted_workflow("windows", settings.toolchains)
+    job = yaml.load(workflow, Loader=yaml.BaseLoader)["jobs"]["snapshot"]
+    command = job["steps"][0]["run"]
+    first, *script, last = command.splitlines()
+    assert (first, last) == ("python3 - <<'PY'", "PY")
+    snapshot_script = compile("\n".join(script), "trusted-snapshot", "exec")
+
     def rebuild(workspace: Path, patch_lock: dict):
         workspace.mkdir()
         with monkeypatch.context() as actions:
@@ -173,7 +181,7 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(
             actions.setenv("GITHUB_REPOSITORY", "example/build")
             actions.setenv("SNAPSHOT_TOKEN", "fixture")
             actions.setattr(subprocess, "run", fixture_run)
-            exec(compile(SNAPSHOT_SCRIPT, "trusted-snapshot", "exec"), {})
+            exec(snapshot_script, {})
 
     if not legacy_lock:
         compressed = base64.b64decode(patch)

@@ -5,11 +5,14 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import yaml
+
 from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH, render_workflow
 from l10n_platform.adapters.sources.git_https import SHA, command_runner
 from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application.source_workspace import _environment
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.package_data import read_data
 from l10n_platform.settings import Settings
 from l10n_platform.translation import generic_catalog
 
@@ -23,15 +26,12 @@ KEY = re.compile(r"[0-9a-f]{8,64}")
 WINDOWS_PACKAGER = "scripts/build-desktop-artifact.ts"
 WINDOWS_PACKAGER_POLICY_V1 = "reviewed-packager-v1"
 WINDOWS_PACKAGER_POLICY_V2 = "reviewed-packager-v2"
-_WINDOWS_PACKAGER_V1_LIMITS = {"9d34e2412b327f03f20f88385ee835209ffa3b6b": (80, 100)}
 # Checkpoints pin a policy to keep candidate generation reproducible after upgrades.
 WINDOWS_PACKAGER_LIMITS = {
-    WINDOWS_PACKAGER_POLICY_V1: _WINDOWS_PACKAGER_V1_LIMITS,
-    WINDOWS_PACKAGER_POLICY_V2: {
-        **_WINDOWS_PACKAGER_V1_LIMITS,
-        # Actions run 45937268213 measured 104 files for this upstream blob.
-        "b6bb677fb41b2c5bcc6d1527e970df8a3fdfe224": (80, 104),
-    },
+    policy: {blob: tuple(limits) for blob, limits in entries.items()}
+    for policy, entries in yaml.safe_load(
+        read_data("_windows-packager-blobs.yaml", "config/windows-packager-blobs.yaml")
+    ).items()
 }
 
 
@@ -247,7 +247,9 @@ def write_candidate(
             )
         if windows_version is not None:
             payload = Path(temp) / "workflow.yml"
-            payload.write_text(render_workflow(windows_version), encoding="utf-8")
+            payload.write_text(
+                render_workflow(windows_version, toolchains=settings.toolchains), encoding="utf-8"
+            )
             blob = git("hash-object", "-w", "--no-filters", str(payload))
             git("update-index", "--add", "--cacheinfo", f"100644,{blob},{WORKFLOW_PATH}")
         tree = git("write-tree", *(["--missing-ok"] if orphan else []))

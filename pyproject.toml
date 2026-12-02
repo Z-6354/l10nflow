@@ -39,6 +39,7 @@ packages = ["src/l10n_platform"]
 "config/runtime.yaml" = "l10n_platform/_runtime.yaml"
 "config/toolchains.yaml" = "l10n_platform/_toolchains.yaml"
 "config/legacy-workflow-blobs.yaml" = "l10n_platform/_legacy-workflow-blobs.yaml"
+"config/windows-packager-blobs.yaml" = "l10n_platform/_windows-packager-blobs.yaml"
 "templates" = "l10n_platform/_templates"
 
 [tool.pytest.ini_options]
