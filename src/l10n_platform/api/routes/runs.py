@@ -1,10 +1,11 @@
 from typing import Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor
+from l10n_platform.api.pagination import CompactPageLimit
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.runs import RunInput, RunView
@@ -58,7 +59,7 @@ def list_runs(
     request: Request,
     db: DB,
     actor: Actor,
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: CompactPageLimit,
 ):
     if db.get(Project, project_id) is None:
         raise DomainError("NOT_FOUND", 404, "项目不存在")
@@ -124,7 +125,7 @@ def download_preview(
 
     def content():
         with handle:
-            while chunk := handle.read(1024 * 1024):
+            while chunk := handle.read(request.app.state.settings.artifact_chunk_bytes):
                 yield chunk
 
     filename = "app-release.apk" if platform == "android" else "installer.exe"

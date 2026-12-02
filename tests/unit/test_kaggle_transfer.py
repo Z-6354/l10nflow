@@ -7,6 +7,7 @@ import pytest
 
 from l10n_platform.adapters import kaggle_transfer as transfer
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 
 def client_factory(handler):
@@ -24,9 +25,10 @@ class Body(httpx.SyncByteStream):
         yield self.data
 
 
-def test_parallel_ranges_retry_only_failed_part(monkeypatch, tmp_path):
-    monkeypatch.setattr(transfer, "CHUNK_SIZE", 4)
-    monkeypatch.setattr(transfer, "CONCURRENCY", 2)
+def test_parallel_ranges_retry_only_failed_part(tmp_path):
+    settings = Settings(
+        kaggle_download_chunk_bytes=4, kaggle_download_concurrency=2, kaggle_chunk_max_retries=2
+    )
     payload = b"abcdefghij"
     requests = Counter()
     lock = Lock()
@@ -54,6 +56,7 @@ def test_parallel_ranges_retry_only_failed_part(monkeypatch, tmp_path):
         target,
         len(payload),
         lambda: None,
+        settings=settings,
         client_factory=client_factory(serve),
     )
     assert target.read_bytes() == payload
@@ -80,23 +83,33 @@ def test_rejects_invalid_or_oversize_ranges(tmp_path, status, range_header, body
     assert target.stat().st_size == 0
 
 
-@pytest.mark.parametrize(
-    "host", ["www.kaggleusercontent.com", "www.kaggleusercontent.com.example.org"]
-)
+@pytest.mark.parametrize("host", ["cdn.example.test", "cdn.example.test.invalid"])
 def test_listing_pins_version_and_limits_destination(host):
+    settings = Settings(
+        kaggle_output_api_url="https://api.example.test/list",
+        kaggle_allowed_download_host="cdn.example.test",
+        kaggle_output_page_size=7,
+    )
+
     def serve(request):
-        assert str(request.url) == transfer.OUTPUT_API
+        assert str(request.url) == settings.kaggle_output_api_url
         assert request.headers["Authorization"] == "Bearer fixture"
         assert json.loads(request.content)["versionLabel"] == "v1"
+        assert json.loads(request.content)["pageSize"] == 7
         result = {"files": [{"fileName": "app-release.apk", "url": f"https://{host}/fixture"}]}
         return httpx.Response(200, stream=Body(json.dumps(result).encode()))
 
     def locate():
         return transfer.apk_url(
-            "owner", "slug", "fixture", lambda: None, client_factory=client_factory(serve)
+            "owner",
+            "slug",
+            "fixture",
+            lambda: None,
+            settings=settings,
+            client_factory=client_factory(serve),
         )
 
-    if host == "www.kaggleusercontent.com":
+    if host == settings.kaggle_allowed_download_host:
         assert locate().host == host
     else:
         with pytest.raises(DomainError, match="KAGGLE_UNAVAILABLE"):

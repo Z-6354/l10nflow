@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor
-from l10n_platform.api.pagination import apply_release_cursor, release_page
+from l10n_platform.api.pagination import ApiPageLimit, apply_release_cursor, release_page
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.release import (
@@ -77,7 +77,7 @@ def list_releases(
     request: Request,
     db: DB,
     actor: Actor,
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: ApiPageLimit,
     cursor: str | None = Query(default=None, max_length=64),
 ):
     if db.get(Project, project_id) is None:
@@ -136,6 +136,7 @@ def publish_release(
             body.artifact_ids,
             actor=actor.id,
             retention_count=request.app.state.settings.release_retention_count,
+            download_lease_seconds=request.app.state.settings.download_lease_seconds,
         )
         if intent in {"web_website", "linux_website"} and not was_published:
             platform = "web" if intent == "web_website" else "linux"
@@ -282,6 +283,7 @@ def publish_release(
                 db, project_id, request.app.state.settings.release_retention_count
             ),
             protect={release.id},
+            download_lease_seconds=request.app.state.settings.download_lease_seconds,
         )
         return result(request, release_data(release))
     if release.state != "RESERVED":
@@ -324,6 +326,7 @@ def publish_release(
             db, project_id, request.app.state.settings.release_retention_count
         ),
         protect={release.id},
+        download_lease_seconds=request.app.state.settings.download_lease_seconds,
     )
     if archived:
         audit(
@@ -343,8 +346,8 @@ def list_artifacts(
     request: Request,
     db: DB,
     actor: Actor,
+    limit: ApiPageLimit,
     release_version: str | None = Query(default=None, max_length=32),
-    limit: int = Query(default=100, ge=1, le=500),
 ):
     if db.get(Project, project_id) is None:
         raise DomainError("NOT_FOUND", 404, "项目不存在")

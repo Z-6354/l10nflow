@@ -13,6 +13,7 @@ import time
 from sqlalchemy import delete, func, select
 
 from l10n_platform.application.config_service import get_head
+from l10n_platform.settings import Settings
 from l10n_platform.storage.models import (
     Artifact,
     BuildJob,
@@ -25,7 +26,6 @@ from l10n_platform.storage.models import (
 )
 
 ACTIVE_BUILD_STATES = ("PENDING", "RUNNING")
-DOWNLOAD_LEASE_SECONDS = 3600
 
 
 def _manifest_artifact_ids(manifest) -> set[str]:
@@ -107,20 +107,27 @@ def _live_deployments(db, project_id) -> set[str]:
     return live
 
 
-def _active_downloads(db, artifact_ids, now) -> set[str]:
+def _active_downloads(db, artifact_ids, now, lease_seconds) -> set[str]:
     if not artifact_ids:
         return set()
     rows = db.scalars(
         select(DownloadEvent.artifact_id).where(
             DownloadEvent.artifact_id.in_(artifact_ids),
             DownloadEvent.outcome == "started",
-            DownloadEvent.created_at >= now - DOWNLOAD_LEASE_SECONDS,
+            DownloadEvent.created_at >= now - lease_seconds,
         )
     )
     return set(rows)
 
 
-def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> list[str]:
+def enforce(
+    db,
+    project_id: str,
+    keep: int,
+    protect: set[str] | None = None,
+    *,
+    download_lease_seconds: int | None = None,
+) -> list[str]:
     """Archive published releases beyond the newest ``keep`` and drop artifacts.
 
     ``keep`` of 0 disables retention.  ``protect`` holds release IDs that must
@@ -132,6 +139,8 @@ def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> 
     """
     if keep <= 0:
         return []
+    if download_lease_seconds is None:
+        download_lease_seconds = Settings().download_lease_seconds
     protect = protect or set()
     now = int(time.time())
     releases = list(
@@ -165,7 +174,9 @@ def enforce(db, project_id: str, keep: int, protect: set[str] | None = None) -> 
             continue
         if _active_builds(db, release.id) or release.id in live_deployments:
             continue
-        if _active_downloads(db, {artifact.id for artifact in artifacts}, now):
+        if _active_downloads(
+            db, {artifact.id for artifact in artifacts}, now, download_lease_seconds
+        ):
             continue
         db.execute(delete(Deployment).where(Deployment.release_id == release.id))
         for artifact in artifacts:

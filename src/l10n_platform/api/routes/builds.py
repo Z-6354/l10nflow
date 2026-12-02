@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor
+from l10n_platform.api.pagination import ApiPageLimit, apply_release_cursor, release_page
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.release import BuildInput, BuildView
@@ -49,14 +50,22 @@ def create_build(project_id: str, body: BuildInput, request: Request, db: DB, ac
 
 
 @router.get("/projects/{project_id}/builds", response_model=Envelope[list[BuildView]])
-def list_builds(project_id: str, request: Request, db: DB, actor: Actor):
-    rows = db.scalars(
-        select(BuildJob)
-        .where(BuildJob.project_id == project_id)
-        .order_by(BuildJob.created_at.desc())
-        .limit(100)
+def list_builds(
+    project_id: str,
+    request: Request,
+    db: DB,
+    actor: Actor,
+    limit: ApiPageLimit,
+    cursor: str | None = Query(default=None, max_length=64),
+):
+    query = apply_release_cursor(
+        select(BuildJob).where(BuildJob.project_id == project_id), BuildJob, cursor
     )
-    return result(request, [build_data(row) for row in rows])
+    rows = list(
+        db.scalars(query.order_by(BuildJob.created_at.desc(), BuildJob.id.desc()).limit(limit + 1))
+    )
+    page, next_cursor = release_page(rows, limit)
+    return result(request, [build_data(row) for row in page], next_cursor=next_cursor)
 
 
 @router.get("/builds/{build_id}", response_model=Envelope[BuildView])

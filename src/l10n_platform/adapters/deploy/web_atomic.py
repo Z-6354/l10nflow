@@ -8,9 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from l10n_platform.domain.errors import DomainError
-
-MAX_FILES = 10000
-MAX_UNCOMPRESSED = 1024 * 1024 * 1024
+from l10n_platform.settings import Settings
 
 
 def _safe_name(name: str) -> bool:
@@ -23,11 +21,11 @@ def _safe_name(name: str) -> bool:
     )
 
 
-def extract_archive(source, destination: Path):
+def extract_archive(source, destination: Path, *, settings: Settings):
     try:
         with zipfile.ZipFile(source) as archive:
             infos = archive.infolist()
-            if len(infos) > MAX_FILES:
+            if len(infos) > settings.deploy_max_files:
                 raise DomainError("DEPLOY_INVALID", 409, "构建包文件数量超限")
             total = 0
             for info in infos:
@@ -36,7 +34,7 @@ def extract_archive(source, destination: Path):
                 if (info.external_attr >> 16) & 0o170000 == 0o120000:
                     raise DomainError("DEPLOY_INVALID", 409, "构建包包含符号链接")
                 total += info.file_size
-                if total > MAX_UNCOMPRESSED:
+                if total > settings.deploy_max_uncompressed_bytes:
                     raise DomainError("DEPLOY_INVALID", 409, "构建包解压大小超限")
                 target = (destination / info.filename).resolve()
                 if not target.is_relative_to(destination.resolve()):
@@ -67,7 +65,8 @@ def project_lock(target: Path):
 class WebAtomicDeployer:
     """Atomic current-pointer switch under a configured local target; no remote commands."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, settings: Settings | None = None):
+        self.settings = settings or Settings()
         self.root = root
         self.health_hook = None
 
@@ -91,7 +90,7 @@ class WebAtomicDeployer:
             temporary = versions / f".{artifact.sha256[:16]}.{uuid.uuid4().hex}.tmp"
             temporary.mkdir()
             try:
-                extract_archive(source, temporary)
+                extract_archive(source, temporary, settings=self.settings)
                 page = temporary / entry
                 if not page.is_file() or page.stat().st_size == 0:
                     raise DomainError("DEPLOY_INVALID", 409, "构建包缺少部署入口")

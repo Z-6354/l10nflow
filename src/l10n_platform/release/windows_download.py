@@ -114,7 +114,7 @@ def _artifact(db, release, record):
     return artifact
 
 
-def publish(db, release, artifact_ids, *, actor, retention_count):
+def publish(db, release, artifact_ids, *, actor, retention_count, download_lease_seconds):
     lock = release.release_lock or {}
     record = download_record(release)
     if not record or set(artifact_ids) != {record["artifact_id"]}:
@@ -144,4 +144,5 @@ def publish(db, release, artifact_ids, *, actor, retention_count):
         project.id,
         retention.effective_count(db, project.id, retention_count),
         protect={release.id},
+        download_lease_seconds=download_lease_seconds,
     )

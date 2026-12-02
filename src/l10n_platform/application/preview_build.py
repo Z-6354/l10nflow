@@ -11,7 +11,6 @@ from tempfile import TemporaryDirectory
 
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.github.windows_pe import verify_windows_installer
-from l10n_platform.adapters.kaggle import APK_LIMIT, RECEIPT_LIMIT
 from l10n_platform.adapters.sources.git_https import command_runner
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
@@ -20,12 +19,10 @@ from l10n_platform.storage.transactions import write_transaction
 
 MOBILE_CATALOG = "apps/mobile/src/i18n/translations/en.json"
 
-APK_DIRECTORY_LIMIT = 8 * 1024 * 1024
-APK_ENTRY_LIMIT = 20_000
 ZIP_END = struct.Struct("<4s4H2IH")
 
 
-def validate_apk(path, size):
+def validate_apk(path, size, *, settings):
     # Cap the directory before constructing ZipFile. Preview APKs use single-disk ZIP.
     if size < ZIP_END.size:
         raise ValueError
@@ -44,8 +41,8 @@ def validate_apk(path, size):
             disk
             or start_disk
             or disk_rows != rows
-            or not 0 < rows <= APK_ENTRY_LIMIT
-            or not 0 < length <= APK_DIRECTORY_LIMIT
+            or not 0 < rows <= settings.apk_entry_limit
+            or not 0 < length <= settings.apk_directory_limit_bytes
             or start + length != absolute_offset
             or offset + ZIP_END.size + comment != len(tail)
         ):
@@ -199,7 +196,7 @@ class PreviewBuild:
             if (
                 not manifest.is_file()
                 or manifest.is_symlink()
-                or manifest.stat().st_size > RECEIPT_LIMIT
+                or manifest.stat().st_size > self.settings.kaggle_receipt_max_bytes
             ):
                 raise ValueError
             receipt = json.loads(manifest.read_text(encoding="utf-8"))
@@ -210,7 +207,7 @@ class PreviewBuild:
             size, sha = receipt["size"], receipt["sha256"]
             if (
                 type(size) is not int
-                or not 0 < size <= APK_LIMIT
+                or not 0 < size <= self.settings.kaggle_apk_max_bytes
                 or not isinstance(sha, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", sha)
             ):
@@ -218,7 +215,7 @@ class PreviewBuild:
             if not artifact.is_file() or artifact.is_symlink() or artifact.stat().st_size != size:
                 raise ValueError
             if platform == "android":
-                validate_apk(artifact, size)
+                validate_apk(artifact, size, settings=self.settings)
             else:
                 verify_windows_installer(artifact, receipt["version"], guard=lambda: None)
         except (ValueError, TypeError, KeyError, OSError, zipfile.BadZipFile):

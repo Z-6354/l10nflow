@@ -112,7 +112,7 @@ class GithubService:
         )
         state_hash = hash_token(state)
         secret_id = self.vault.put(db, "oauth-verifier", state_hash, {"verifier": verifier})
-        expires = int(time.time()) + 600
+        expires = int(time.time()) + self.settings.github_oauth_state_ttl_seconds
         db.add(
             OAuthState(
                 state_hash=state_hash,

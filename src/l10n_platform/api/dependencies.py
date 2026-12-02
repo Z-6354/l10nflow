@@ -5,7 +5,7 @@ from fastapi import Depends, Header, Request
 from sqlalchemy.orm import Session
 
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.security.auth import COOKIE_NAME, Identity, identify
+from l10n_platform.security.auth import Identity, identify
 
 
 def database(request: Request) -> Iterator[Session]:
@@ -29,7 +29,7 @@ DB = Annotated[Session, Depends(database, scope="function")]
 def administrator(request: Request, db: DB) -> Identity:
     return identify(
         db,
-        request.cookies.get(COOKIE_NAME),
+        request.cookies.get(request.app.state.settings.session_cookie_name),
         request.headers.get("X-CSRF-Token"),
         request.method not in ("GET", "HEAD", "OPTIONS"),
     )

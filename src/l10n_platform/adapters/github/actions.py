@@ -7,9 +7,9 @@ from urllib.parse import urlencode
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.sources.git_https import SHA
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 ARTIFACT_NAME = "l10nflow-windows-x64"
-ARTIFACT_LIMIT = 512 * 1024 * 1024
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 BRANCH = re.compile(r"l10nflow/candidate/[0-9a-f-]{36}")
 
@@ -25,8 +25,10 @@ class GithubWindowsActions:
         token,
         *,
         dispatch=None,
+        settings: Settings | None = None,
         artifact_name=ARTIFACT_NAME,
     ):
+        self.settings = settings or Settings()
         self.client, self.token = client, token
         self.artifact_name = artifact_name
         self.repo_id, self.workflow_id, self.dispatch = repo_id, workflow_id, dispatch
@@ -139,7 +141,7 @@ class GithubWindowsActions:
             or type(artifact_id) is not int
             or artifact_id <= 0
             or type(size) is not int
-            or not 0 < size <= ARTIFACT_LIMIT
+            or not 0 < size <= self.settings.github_artifact_max_bytes
             or not isinstance(digest, str)
             or not DIGEST.fullmatch(digest)
         ):
@@ -168,7 +170,7 @@ class GithubWindowsActions:
             "GET",
             f"https://api.github.com{self.base}/artifacts/{artifact_id}/zip",
             token=self.token,
-            maximum_bytes=65536,
+            maximum_bytes=self.settings.github_redirect_max_bytes,
         )
         if response.status_code != 302:
             self.client.check(response)
@@ -180,7 +182,7 @@ class GithubWindowsActions:
             locations[0],
             destination,
             size=receipt["archive_size"],
-            maximum_bytes=ARTIFACT_LIMIT,
+            maximum_bytes=self.settings.github_artifact_max_bytes,
             guard=guard,
         )
 

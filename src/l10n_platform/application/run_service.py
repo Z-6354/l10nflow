@@ -543,6 +543,7 @@ class RunService:
                 mirror,
                 head,
                 self.settings.workspace_root / project.id / "sources",
+                settings=self.settings,
                 timeout=self.settings.git_timeout_seconds,
                 paths=paths,
                 scoped=scoped,
@@ -978,6 +979,7 @@ class RunService:
                 [saved["artifact_id"]],
                 actor="runner",
                 retention_count=self.settings.release_retention_count,
+                download_lease_seconds=self.settings.download_lease_seconds,
             )
             return {**saved, "state": "PUBLISHED"}
 
@@ -1284,6 +1286,7 @@ class RunService:
                 [artifact.id],
                 actor="runner",
                 retention_count=self.settings.release_retention_count,
+                download_lease_seconds=self.settings.download_lease_seconds,
             )
             result = {"state": "PUBLISHED", "version": release.version, "artifact_id": artifact.id}
             if platform in {"web", "linux"}:
@@ -1441,6 +1444,7 @@ class RunService:
                         db, project.id, self.settings.release_retention_count
                     ),
                     protect={release.id},
+                    download_lease_seconds=self.settings.download_lease_seconds,
                 )
                 return_result = {
                     "state": "PUBLISHED",

@@ -97,6 +97,97 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")
     log_json: bool = False
 
+    # Artifact, archive and transfer limits (bytes unless otherwise specified).
+    artifact_max_bytes: int = Field(default=2 * 1024**3, gt=0)
+    artifact_chunk_bytes: int = Field(default=1024**2, gt=0)
+    download_lease_seconds: int = Field(default=3600, gt=0)
+    max_feed_bytes: int = Field(default=64 * 1024, gt=0)
+    download_stream_chunk_bytes: int = Field(default=64 * 1024, gt=0)
+    download_cache_max_age_seconds: int = Field(default=3600, ge=0)
+    deploy_max_files: int = Field(default=10_000, gt=0)
+    deploy_max_uncompressed_bytes: int = Field(default=1024**3, gt=0)
+    max_patch_bytes: int = Field(default=1024**2, gt=0)
+    max_patch_expanded_bytes: int = Field(default=32 * 1024**2, gt=0)
+    source_max_files: int = Field(default=200_000, gt=0)
+    source_max_bytes: int = Field(default=2 * 1024**3, gt=0)
+    source_archive_overhead_bytes: int = Field(default=64 * 1024**2, ge=0)
+    apk_directory_limit_bytes: int = Field(default=8 * 1024**2, gt=0)
+    apk_entry_limit: int = Field(default=20_000, gt=0)
+    kaggle_apk_max_bytes: int = Field(default=512 * 1024**2, gt=0)
+    kaggle_receipt_max_bytes: int = Field(default=4096, gt=0)
+    kaggle_cli_timeout_seconds: int = Field(default=60, gt=0)
+    kaggle_transfer_timeout_seconds: int = Field(default=120, gt=0)
+    kaggle_download_chunk_bytes: int = Field(default=5 * 1024**2, gt=0)
+    kaggle_download_concurrency: int = Field(default=8, gt=0)
+    kaggle_http_timeout_seconds: int = Field(default=20, gt=0)
+    kaggle_output_page_size: int = Field(default=20, gt=0)
+    kaggle_listing_max_bytes: int = Field(default=2 * 1024**2, gt=0)
+    kaggle_chunk_max_retries: int = Field(default=3, gt=0)
+    kaggle_output_api_url: str = (
+        "https://api.kaggle.com/v1/kernels.KernelsApiService/ListKernelSessionOutput"
+    )
+    kaggle_allowed_download_host: str = Field(
+        default="www.kaggleusercontent.com", pattern=r"^[a-z0-9.-]+$"
+    )
+    github_artifact_max_bytes: int = Field(default=512 * 1024**2, gt=0)
+    github_redirect_max_bytes: int = Field(default=64 * 1024, gt=0)
+    pe_max_resource_bytes: int = Field(default=2 * 1024**2, gt=0)
+    pe_max_version_bytes: int = Field(default=64 * 1024, gt=0)
+    zip_max_central_bytes: int = Field(default=4096, gt=0)
+    archive_chunk_bytes: int = Field(default=1024**2, gt=0)
+
+    argon2_time_cost: int = Field(default=3, gt=0)
+    argon2_memory_cost: int = Field(default=65_536, ge=8)
+    argon2_parallelism: int = Field(default=2, gt=0)
+    session_cookie_name: str = Field(
+        default="l10nflow_session", pattern=r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"
+    )
+    login_client_max_attempts: int = Field(default=10, gt=0)
+    login_global_max_attempts: int = Field(default=100, gt=0)
+    login_throttle_window_seconds: int = Field(default=300, gt=0)
+    rate_limit_window_seconds: int = Field(default=60, gt=0)
+    network_probe_cooldown_seconds: int = Field(default=10, ge=0)
+    network_probe_download_url: str = (
+        "https://raw.githubusercontent.com/github/gitignore/main/README.md"
+    )
+    network_probe_max_bytes: int = Field(default=1024**2, gt=0)
+    github_oauth_state_ttl_seconds: int = Field(default=600, gt=0)
+    github_oauth_success_redirect: str = Field(default="/admin?github=connected", min_length=1)
+
+    # Keep the existing endpoint defaults while publishing and enforcing limits from one place.
+    api_default_page_limit: int = Field(default=100, gt=0)
+    api_max_page_limit: int = Field(default=500, gt=0)
+    api_standard_page_default_limit: int = Field(default=50, gt=0)
+    api_standard_page_max_limit: int = Field(default=200, gt=0)
+    api_compact_page_default_limit: int = Field(default=20, gt=0)
+    api_compact_page_max_limit: int = Field(default=100, gt=0)
+    public_page_default_limit: int = Field(default=20, gt=0)
+    public_page_max_limit: int = Field(default=100, gt=0)
+    public_history_page_default_limit: int = Field(default=50, gt=0)
+    public_history_page_max_limit: int = Field(default=200, gt=0)
+
+    @field_validator("kaggle_output_api_url", "network_probe_download_url")
+    @classmethod
+    def validate_download_endpoint(cls, value):
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.fragment
+            or "\\" in value
+            or any(ord(c) < 32 or c.isspace() for c in value)
+        ):
+            raise ValueError("download endpoint must be absolute HTTPS without credentials")
+        return value
+
+    @model_validator(mode="after")
+    def validate_argon2_costs(self):
+        if self.argon2_memory_cost < 8 * self.argon2_parallelism:
+            raise ValueError("Argon2 memory cost must be at least eight times parallelism")
+        return self
+
     def extractor_source_path_list(self) -> tuple[str, ...]:
         values = []
         for part in self.extractor_source_paths.split(","):
