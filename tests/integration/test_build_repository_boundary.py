@@ -1,15 +1,20 @@
 import base64
 import hashlib
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from l10n_platform.adapters.github.build_repository import (
+    TRUSTED_WORKFLOWS,
+    WORKFLOW_PATHS,
     check_build_repository,
     register_dispatch_workflow,
 )
 from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORKFLOW, WORKFLOW_PATH
+from l10n_platform.application import windows_build
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.release.service import initialize_signing_key
 
 
 @pytest.fixture
@@ -159,6 +164,117 @@ def test_dispatch_bootstrap_accepts_only_its_exact_blob_and_never_overwrites(rep
     assert file["path"] == WORKFLOW_PATH
     assert base64.b64decode(file["contents"]) == content
     assert guard.call_count == 4
+
+
+@pytest.mark.parametrize("invalid", [None, "unknown-path", "wrong-blob", "duplicate-id"])
+def test_dispatch_preflight_checks_every_allowlisted_workflow(repository, invalid):
+    client, info, listing = repository
+    linux_path = ".github/workflows/l10nflow-linux.yml"
+    workflows = {WORKFLOW_PATH: DISPATCH_WORKFLOW, linux_path: "linux template"}
+    entries = []
+    rows = []
+    for identifier, (path, text) in enumerate(workflows.items(), start=8):
+        content = text.encode()
+        sha = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+        entries.append({"path": path, "sha": sha, "type": "file"})
+        rows.append({"path": path, "id": identifier, "state": "active"})
+    if invalid == "unknown-path":
+        entries[-1]["path"] = ".github/workflows/unknown.yml"
+    elif invalid == "wrong-blob":
+        entries[-1]["sha"] = entries[0]["sha"]
+    elif invalid == "duplicate-id":
+        rows[-1]["id"] = rows[0]["id"]
+    listing.update(total_count=len(rows), workflows=rows)
+    client.json.side_effect = [info, {"sha": "a" * 40}, entries, listing]
+
+    def preflight():
+        return check_build_repository(
+            client,
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            workflow=workflows[linux_path],
+            workflow_path=linux_path,
+            trusted_workflows=workflows,
+        )
+
+    if invalid:
+        with pytest.raises(DomainError, match="CONFIG_BLOCKED"):
+            preflight()
+    else:
+        result = preflight()
+        assert result["workflow_id"] == 9
+        assert result["dispatch_registered"] is True
+
+
+@pytest.mark.parametrize("wrong_path", [False, True])
+def test_previous_android_workflow_upgrades_only_at_its_own_path(repository, wrong_path):
+    client, info, listing = repository
+    path = WORKFLOW_PATHS["linux" if wrong_path else "android"]
+    listing["workflows"][0]["path"] = path
+    client.json.side_effect = [
+        info,
+        {"sha": "a" * 40},
+        [{"path": path, "sha": "8334d2560c027919c58b89b9046cc3de67e76ce9", "type": "file"}],
+        listing,
+    ]
+
+    def preflight():
+        return check_build_repository(
+            client,
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            workflow=TRUSTED_WORKFLOWS[path],
+            workflow_path=path,
+            trusted_workflows=TRUSTED_WORKFLOWS,
+        )
+
+    if wrong_path:
+        with pytest.raises(DomainError, match="CONFIG_BLOCKED"):
+            preflight()
+    else:
+        result = preflight()
+        assert result["dispatch_upgrade_allowed"]
+        assert not result["dispatch_registered"]
+
+
+def test_android_dispatch_sends_only_public_update_config(tmp_path, monkeypatch):
+    key_file = tmp_path / "release-signing.pem"
+    initialize_signing_key(key_file)
+    settings = SimpleNamespace(
+        signing_key_file=key_file, public_base_url="https://downloads.example.test"
+    )
+    builder = windows_build.WindowsBuild(Mock(), settings, None, None, platform="android")
+    monkeypatch.setattr(
+        builder,
+        "_authorize",
+        lambda *args, **kwargs: (
+            "owner/builds",
+            "token",
+            {"dispatch_registered": True, "workflow_id": 23},
+        ),
+    )
+    monkeypatch.setattr(windows_build, "trusted_workflow_tag", lambda *a, **kw: "locked")
+    version = "1.0.2"
+    update = windows_build.build_update_inputs(settings, "android", "localized", "project", version)
+    submitted = {"candidate_sha": "a" * 40, "installer_version": version}
+    plan = {
+        "dispatch_id": "b" * 32,
+        "ref": "locked",
+        "workflow_id": 23,
+        "workflow_sha": "c" * 40,
+        "update_inputs": update,
+    }
+    builder.dispatch(submitted, plan, {4}, Mock(), authorize_send=Mock(), rejected=Mock())
+    payload = builder.client.network.request.call_args.kwargs["json"]
+    assert payload == {"ref": "locked", "inputs": {**submitted, **update, "dispatch_id": "b" * 32}}
+    assert payload["inputs"]["update_public_key"].startswith("-----BEGIN PUBLIC KEY-----")
+    assert "PRIVATE KEY" not in repr(payload)
 
 
 def test_public_acceptance_requires_explicit_override_and_cannot_be_a_source_repo(repository):

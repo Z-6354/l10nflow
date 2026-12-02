@@ -58,8 +58,6 @@ class PlatformReleaseService:
         expected_sequence,
     ):
         release = versioning.require(db, project_id, release_version, platform)
-        if (release.release_lock or {}).get("delivery_intent") == "windows_website":
-            raise DomainError("PRECONDITION_FAILED", 409, "此发行仅供网页下载")
         if release.state != "PUBLISHED":
             raise DomainError("PRECONDITION_FAILED", 409, "发行版本尚未发布")
         artifact = db.get(Artifact, artifact_id)
@@ -76,22 +74,12 @@ class PlatformReleaseService:
         size, sha256, sha512 = self.store.digests(artifact)
         now = int(time.time())
         version_code = None
-        if platform == "web":
-            feed, feed_name = None, None
-        elif platform == "windows":
-            url = self.releases.artifact_url(artifact, download_suffix(platform, artifact.kind))
-            feed = build_latest_yml(
-                version=release.version,
-                url=url,
-                sha512=base64.b64encode(sha512).decode(),
-                size=size,
-                filename=f"installer-{artifact.sha256[:12]}.exe",
-                release_date=now,
-            )
-            feed_name = "latest.yml"
-        elif platform == "linux":
-            url = self.releases.artifact_url(artifact, download_suffix(platform, artifact.kind))
-            feed = build_linux_feed(
+        feeds = {}
+        if platform != "web":
+            suffix = download_suffix(platform, artifact.kind)
+            url = self.releases.artifact_url(artifact, suffix)
+        if platform == "linux":
+            feeds["linux.json"] = build_linux_feed(
                 version=release.version,
                 url=url,
                 sha256=sha256,
@@ -99,11 +87,19 @@ class PlatformReleaseService:
                 channel=channel,
                 release_date=now,
             )
-            feed_name = "linux.json"
+        if platform in {"windows", "linux"}:
+            name = "latest.yml" if platform == "windows" else "latest-linux.yml"
+            feeds[name] = build_latest_yml(
+                version=release.version,
+                url=url,
+                sha512=base64.b64encode(sha512).decode(),
+                size=size,
+                filename=self.releases.artifact_filename(artifact, suffix),
+                release_date=now,
+            )
         elif platform == "android":
             version_code = versioning.next_counter(db, project_id, "android.version_code")
-            url = self.releases.artifact_url(artifact, download_suffix(platform, artifact.kind))
-            feed = build_android_feed(
+            feeds["android.json"] = build_android_feed(
                 version_name=release.version,
                 version_code=version_code,
                 url=url,
@@ -112,12 +108,10 @@ class PlatformReleaseService:
                 channel=channel,
                 release_date=now,
             )
-            feed_name = "android.json"
-        else:
+        elif platform != "web":
             raise DomainError("CAPABILITY_MISSING", 409, "此平台不使用原生更新 feed")
-        feed_artifact = None
-        if feed is not None:
-            feed_artifact = self.store.put(
+        feed_artifacts = {
+            name: self.store.put(
                 db,
                 project_id,
                 feed.encode(),
@@ -125,6 +119,8 @@ class PlatformReleaseService:
                 visibility="public",
                 release_id=release.id,
             )
+            for name, feed in feeds.items()
+        }
         manifest = self.releases.publish_channel(
             db,
             project_id,
@@ -132,14 +128,19 @@ class PlatformReleaseService:
             arch,
             channel,
             release.version,
-            [artifact] if feed_artifact is None else [artifact, feed_artifact],
+            [artifact, *feed_artifacts.values()],
             compatibility,
             expected_sequence,
+            feed_names={item.id: name for name, item in feed_artifacts.items()}
+            if platform in {"windows", "linux"}
+            else None,
         )
+        feed_name = next(iter(feeds), None)
+        feed_artifact = feed_artifacts.get(feed_name)
         return {
             "platform": platform,
             "feed_name": feed_name,
-            "feed": feed,
+            "feed": feeds.get(feed_name),
             "feed_artifact_id": feed_artifact.id if feed_artifact else None,
             "version_code": version_code,
             "manifest": manifest,
@@ -157,7 +158,7 @@ class PlatformReleaseService:
     ):
         """Idempotently publish a signed channel manifest for a hosted website release."""
         arch = BUILD_ARCHES.get(platform)
-        if arch is None or platform == "windows":
+        if arch is None:
             raise DomainError("CAPABILITY_MISSING", 409, "此平台不支持签名渠道发布")
         head = db.get(ChannelHead, (project_id, platform, arch, channel))
         if head is not None and isinstance(head.manifest_json, dict):

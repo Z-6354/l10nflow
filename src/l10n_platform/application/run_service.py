@@ -23,9 +23,11 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     WORKFLOWS,
 )
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
+from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application import source_workspace
 from l10n_platform.application.candidate_commit import (
     CATALOGS,
+    WINDOWS_PACKAGER,
     WINDOWS_PACKAGER_POLICY_V2,
     write_candidate,
 )
@@ -36,11 +38,16 @@ from l10n_platform.application.onboarding import pending_initial_release
 from l10n_platform.application.preview_build import PreviewBuild
 from l10n_platform.application.scheduled_windows import ScheduledWindows
 from l10n_platform.application.translation_service import TranslationService
+from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
+from l10n_platform.application.windows_repository import (
+    authorize_shared_target,
+    shared_build_target,
+)
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
-from l10n_platform.release import versioning, windows_download
+from l10n_platform.release import retention, versioning, windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
     Artifact,
@@ -142,27 +149,41 @@ class RunService:
         project = db.get(Project, project_id)
         if project is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
-        binding = db.scalar(
-            select(RepositoryBinding).where(
-                RepositoryBinding.project_id == project_id,
-                RepositoryBinding.role == "source",
-            )
-        )
-        if binding is None or not binding.verified_refs:
-            raise DomainError("CAPABILITY_MISSING", 409, "尚未完成建仓，无法开始本地化")
         if upstream_release is not None and upstream_release.project_id != project_id:
             raise DomainError("SOURCE_CONFLICT", 409, "发行来源不属于此项目")
+        binding = None
+        shared = (project.build_repository or {}).get("branch")
+        if shared and upstream_release is not None:
+            target = shared_build_target(self.settings, project.slug)
+            authorize_shared_target(project, self.settings, target)
+            if not project.enabled or project.build_repository != {
+                **asdict(target),
+                "installation_verified": True,
+            }:
+                raise DomainError("CAPABILITY_MISSING", 409, "尚未完成共享建仓，无法开始本地化")
+            if upstream_release.repository != repository_name(project.upstream_url):
+                raise DomainError("SOURCE_CONFLICT", 409, "发行来源与项目上游不匹配")
+        else:
+            binding = db.scalar(
+                select(RepositoryBinding).where(
+                    RepositoryBinding.project_id == project_id,
+                    RepositoryBinding.role == "source",
+                )
+            )
+            if binding is None or not binding.verified_refs:
+                raise DomainError("CAPABILITY_MISSING", 409, "尚未完成建仓，无法开始本地化")
         initial = pending_initial_release(db, project)
         if initial is not None and (
             upstream_release is None
             or upstream_release.github_release_id != initial.github_release_id
         ):
             raise DomainError("OPERATION_RUNNING", 409, "首轮本地化正在等待探测提交派发")
-        head = (
-            upstream_release.commit_sha
-            if upstream_release is not None
-            else self._locked_head(db, project_id, binding)
-        )
+        if upstream_release is not None:
+            head = upstream_release.commit_sha
+            source_digest = digest({"head": head, "repository": upstream_release.repository})
+        else:
+            head = self._locked_head(db, project_id, binding)
+            source_digest = binding.source_digest or digest({"head": head})
         if head is None:
             raise DomainError("CAPABILITY_MISSING", 409, "来源锁缺少已核验的默认分支提交")
         pool, _ = selector.pool_revision(db, pool_id)
@@ -205,6 +226,8 @@ class RunService:
             and (not onboarding.get("public_builds") or upstream_release.github_release_id < 0)
         ):
             steps = (*steps, "PUBLISH_CATALOG")
+        elif shared and upstream_release is not None and execution != "cloud":
+            raise DomainError("CONFIG_BLOCKED", 409, "共享构建仓需要云端构建执行策略")
         elif upstream_release is not None and not shared_localization:
             if "windows" in platforms:
                 steps = (
@@ -241,11 +264,7 @@ class RunService:
                 **({"scheduled_platform": platform} if platform is not None else {}),
                 "steps": list(steps),
                 "source_head": head,
-                "source_digest": (
-                    digest({"head": head, "repository": upstream_release.repository})
-                    if upstream_release is not None
-                    else binding.source_digest or digest({"head": head})
-                ),
+                "source_digest": source_digest,
                 **(
                     {"upstream_release_id": upstream_release.github_release_id}
                     if upstream_release is not None
@@ -490,10 +509,12 @@ class RunService:
 
     def _source_paths(self, spec):
         paths = spec.get("generic_paths") or self.settings.extractor_source_path_list()
-        if "generic_paths" in spec or not spec.get("shared_localization"):
+        if "generic_paths" in spec:
             return paths
-        if not paths:
-            return paths  # Full mirror by default; incremental mode still requires configuration.
+        if "upstream_release_id" in spec and not paths:
+            paths = ()
+        elif not spec.get("shared_localization"):
+            return paths
         apps = {app for platform in spec["platforms"] for app in T3_CATALOG_APPS[platform]}
         prefixes = tuple(f"apps/{app}/" for app in apps)
         shared_paths = (
@@ -514,14 +535,17 @@ class RunService:
             platforms = list(spec.get("platforms") or project.platforms)
             source_digest = spec.get("source_digest") or digest({"head": head})
         paths = self._source_paths(spec)
+        if paths:
+            paths = tuple(dict.fromkeys((*paths, *source_rules.SCAN_PATHS)))
 
-        def materialize(mirror):
+        def materialize(mirror, *, scoped=False):
             return source_workspace.materialize(
                 mirror,
                 head,
                 self.settings.workspace_root / project.id / "sources",
                 timeout=self.settings.git_timeout_seconds,
                 paths=paths,
+                scoped=scoped,
             )
 
         if "upstream_release_id" in spec:
@@ -546,10 +570,15 @@ class RunService:
                 root = None
 
             if root is None:
+                options = (
+                    {"paths": paths}
+                    if isinstance(self.release_source, UpstreamReleaseSource)
+                    else {}
+                )
                 with self.release_source.open(
-                    project.id, spec["upstream_release_id"], head, guard
+                    project.id, spec["upstream_release_id"], head, guard, **options
                 ) as mirror:
-                    root = materialize(mirror)
+                    root = materialize(mirror, scoped=bool(options))
         else:
             root = materialize(
                 source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
@@ -603,7 +632,18 @@ class RunService:
             source_lock_id=head,
             guard=self._guard(run_id, token),
         )
+        detected = source_rules.scan(root)
+        desktop = sorted({"windows", "linux"}.intersection(available_platforms))
+        update_policy = {"disable_expo_ota": "android" in available_platforms}
+        base = (self.settings.public_base_url or "").rstrip("/")
+        if detected and desktop and base and project.page_visibility == "public":
+            suffix = desktop[0] if len(desktop) == 1 else "${os}"
+            update_policy["electron_update_url"] = (
+                f"{base}/api/public/v1/projects/{project.slug}/updates/{suffix}"
+            )
         return {
+            "detected_update_sources": detected,
+            "update_source_policy": update_policy,
             "snapshot_id": prepared["snapshot_id"],
             "digest": prepared["digest"],
             "units": len(prepared["unit_ids"]),
@@ -697,6 +737,7 @@ class RunService:
         with self.sessions() as db:
             run = self._fence(db, run_id, token)
             spec, project_id, timestamp = run.spec, run.project_id, run.created_at
+            shared_binding = (db.get(Project, project_id).build_repository or {}).get("branch")
         frozen = spec.get("frozen_catalogs")
         if not frozen or digest(frozen) != self._step_result(run_id, "WRITE")["digest"]:
             raise DomainError("SOURCE_CONFLICT", 409, "发行译文快照摘要不一致")
@@ -707,6 +748,80 @@ class RunService:
 
         head = spec["source_head"]
         rendered = {} if "PUBLISH_CATALOG" in spec["steps"] else None
+        detected = spec.get("detected_update_sources", ()) if rendered is None else ()
+        policy = spec.get("update_source_policy", {})
+        update_options = (
+            {
+                "detected_update_sources": detected,
+                "electron_update_url": policy.get("electron_update_url"),
+                "disable_expo_ota": policy.get("disable_expo_ota", False),
+            }
+            if detected
+            else {}
+        )
+        update_paths = source_rules.rewrite_paths(detected)
+        if (
+            isinstance(self.release_source, UpstreamReleaseSource)
+            and isinstance(self.candidate_delivery, GithubCandidateDelivery)
+            and (
+                shared_binding
+                or (
+                    spec.get("build_execution") == "cloud"
+                    and rendered is None
+                    and any(
+                        isinstance(
+                            self.scheduled_windows
+                            if platform == "windows"
+                            else self.hosted_builds.get(platform),
+                            ScheduledWindows,
+                        )
+                        for platform in spec["platforms"]
+                    )
+                )
+            )
+        ):
+            generic = "generic_paths" in spec
+            targets = (
+                {path: generic_catalog.target_path(path) for path in frozen}
+                if generic
+                else CATALOGS
+            )
+            paths = [*frozen, *(targets[path] for path in frozen if targets.get(path))]
+            paths.extend(update_paths)
+            windows_policy = WINDOWS_PACKAGER_POLICY_V2 if "windows" in spec["platforms"] else None
+            if windows_policy:
+                paths.append(WINDOWS_PACKAGER)
+            patch_files = {}
+            with self.release_source.open(
+                project_id, spec["upstream_release_id"], head, guard, paths=paths
+            ) as repo:
+                candidate = write_candidate(
+                    repo,
+                    head,
+                    frozen,
+                    timestamp,
+                    guard=guard,
+                    generic=generic,
+                    rendered=patch_files,
+                    strip_workflows=True,
+                    orphan=True,
+                    windows_packager_policy=windows_policy,
+                    **update_options,
+                )
+            if rendered is not None:
+                with self.sessions() as db:
+                    destination = self.candidate_delivery._patch_destination(db, project_id)
+                return {
+                    "candidate_sha": candidate,
+                    "source_head": head,
+                    "github_repo_id": destination[3],
+                    "_delivery_destination": destination,
+                    "_rendered_catalogs": patch_files,
+                }
+            return self.candidate_delivery.freeze_patch(
+                project_id, head, candidate, timestamp, patch_files, guard
+            )
+
         # Incremental roots contain catalogs only. A build candidate needs the full tree.
         shared_build = spec.get("shared_localization") and rendered is None
         extracted_platforms = (
@@ -736,7 +851,7 @@ class RunService:
                     project_id,
                     spec["upstream_release_id"],
                     head,
-                    self._source_paths(spec),
+                    (*self._source_paths(spec), *update_paths),
                     guard,
                 )
                 repo = Path(temporary)
@@ -769,6 +884,7 @@ class RunService:
                     rendered=rendered,
                     strip_workflows="build_execution" in spec
                     or "WINDOWS_BUILD" in spec.get("steps", ()),
+                    **update_options,
                 )
                 delivery = (
                     self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
@@ -796,6 +912,7 @@ class RunService:
                         and "windows" in extracted_platforms
                         else None
                     ),
+                    **update_options,
                 )
                 delivery = (
                     delivery_service.push(project_id, run_id, repo, candidate, guard)
@@ -984,7 +1101,7 @@ class RunService:
         commit, frozen_digest = self._build_inputs(run_id)
         with self.sessions() as db:
             shared = self._fence(db, run_id, token).spec.get("shared_run_id")
-        if shared and isinstance(service, ScheduledWindows):
+        if shared and "patch_lock" not in commit and isinstance(service, ScheduledWindows):
             self._stage_shared_actions(service, run_id, token, platform, commit)
         result = service.tick(
             run_id,
@@ -1055,20 +1172,26 @@ class RunService:
 
         def check_target(db):
             current = authorize(db)
-            if current.spec.get(key) != checkpoint or checkpoint["target"] != asdict(selected):
+            # Older checkpoints did not serialize the newer optional target fields.
+            locked_target = {
+                "public": False,
+                "branch": None,
+                "multi_platform": False,
+                **checkpoint["target"],
+            }
+            if current.spec.get(key) != checkpoint or locked_target != asdict(selected):
                 raise DomainError("SOURCE_CONFLICT", 409, "本轮构建任务锁已变化")
             if service.override is None:
                 project = db.get(Project, project_id)
-                saved = getattr(project, f"{platform}_repository") or {}
+                legacy = not selected.branch and not selected.multi_platform
+                saved = project.build_binding(platform, legacy=legacy) or {}
+                saved_target = {"public": False, "branch": None, "multi_platform": False, **saved}
                 if (
                     not saved.get("installation_verified")
                     or saved.get("owner") != destination[1]
                     or saved.get("installation_id") != destination[6]
                     or any(
-                        saved.get(name) != value
-                        if name != "public"
-                        else (saved.get(name) is True) != value
-                        for name, value in checkpoint["target"].items()
+                        saved_target.get(name) != value for name, value in asdict(selected).items()
                     )
                 ):
                     raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓配置已变更")
@@ -1282,7 +1405,13 @@ class RunService:
                 head = db.get(ChannelHead, (project.id, "android", "arm64-v8a", "stable"))
                 saved_manifest = (run.spec.get("android_publish") or {}).get("manifest")
                 if saved_manifest:
-                    outcome = {"manifest": saved_manifest}
+                    manifest = saved_manifest
+                    # A historical retry must never replace a newer release on the channel.
+                    if head is not None and any(
+                        entry.get("id") == artifact.id
+                        for entry in head.manifest_json["signed"]["artifacts"]
+                    ):
+                        manifest = self.platform_releases.releases.refresh_android_channel(db, head)
                 else:
                     outcome = self.platform_releases.publish_in_transaction(
                         db,
@@ -1295,19 +1424,29 @@ class RunService:
                         {},
                         head.sequence if head else 0,
                     )
+                    manifest = outcome["manifest"]
+                if manifest != saved_manifest:
                     run.spec = {
                         **run.spec,
                         "android_publish": {
                             **(run.spec.get("android_publish") or {}),
-                            "manifest": outcome["manifest"],
+                            "manifest": manifest,
                             "state": "PUBLISHED",
                         },
                     }
+                retention.enforce(
+                    db,
+                    project.id,
+                    retention.effective_count(
+                        db, project.id, self.settings.release_retention_count
+                    ),
+                    protect={release.id},
+                )
                 return_result = {
                     "state": "PUBLISHED",
                     "version": release.version,
                     "artifact_id": artifact.id,
-                    "manifest": outcome["manifest"],
+                    "manifest": manifest,
                 }
             else:
                 raise DomainError("PRECONDITION_FAILED", 409, "Android 发行状态无效")
@@ -1432,6 +1571,12 @@ class RunService:
             step = db.get(RunStep, step_id)
             if step is None:
                 raise LeaseLost
+            if step.name == "EXTRACT":
+                run.spec = {
+                    **run.spec,
+                    "detected_update_sources": result["detected_update_sources"],
+                    "update_source_policy": result["update_source_policy"],
+                }
             if step.name == "TRANSLATE" and "upstream_release_id" in run.spec:
                 result = dict(result)
                 accepted = result.pop("accepted_inputs", None)
@@ -1442,6 +1587,9 @@ class RunService:
                 result = dict(result)
                 destination = result.pop("_delivery_destination", None)
                 self.candidate_delivery.authorize_receipt(db, run.project_id, destination)
+                patch = result.pop("_translation_patch", None)
+                if patch is not None:
+                    run.spec = {**run.spec, "translation_patch": patch}
                 rendered = result.pop("_rendered_catalogs", None)
                 if rendered is not None:
                     run.spec = {**run.spec, "rendered_catalogs": rendered}

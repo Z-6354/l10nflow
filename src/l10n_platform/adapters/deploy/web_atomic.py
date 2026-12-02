@@ -1,5 +1,6 @@
 import fcntl
 import os
+import re
 import shutil
 import uuid
 import zipfile
@@ -105,6 +106,29 @@ class WebAtomicDeployer:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise
         return os.path.relpath(version, target)
+
+    def prune_versions(self, project_id: str, keep: int, pending: set[str]):
+        """Trim extracted versions after a healthy switch, under the project lock."""
+        if keep <= 0:
+            return
+        versions = self.root / project_id / "versions"
+        current = self.current_ref(project_id)
+        directories = [
+            path
+            for path in versions.iterdir()
+            if re.fullmatch(r"[0-9a-f]{64}", path.name) and not path.is_symlink() and path.is_dir()
+        ]
+        directories.sort(
+            key=lambda path: (
+                f"versions/{path.name}" == current,
+                path.stat().st_mtime_ns,
+                path.name,
+            ),
+            reverse=True,
+        )
+        for path in directories[keep:]:
+            if path.name not in pending:
+                shutil.rmtree(path)
 
     def switch_ref(self, project_id: str, ref: str | None):
         """Replace the live pointer while the caller holds the project lock."""

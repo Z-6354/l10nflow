@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import func, select
 
+from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
@@ -1002,13 +1003,14 @@ def test_publish_backfills_legacy_head_before_overwrite(app, m3):
         assert legacy is not None
         assert legacy.manifest_digest == "sha256:" + "0" * 64
     with write_transaction(app.state.sessions) as db:
-        assert retention.enforce(db, project_id, 1) == []
+        assert retention.enforce(db, project_id, 1) == [created[0][0]]
     with app.state.sessions() as db:
-        assert db.get(Release, created[0][1]).state == "PUBLISHED"
-        assert db.get(Artifact, created[0][2]) is not None
+        assert db.get(Release, created[0][1]).state == "ARCHIVED"
+        assert db.get(Artifact, created[0][2]) is None
+        assert db.scalar(select(ChannelManifest).where(ChannelManifest.sequence == 1)) is None
 
 
-def test_retention_keeps_channel_referenced_release(app, m3):
+def test_retention_keeps_channel_referenced_release_until_expiry(app, m3, client, monkeypatch):
     project_id = m3["project_id"]
     base = int(time.time()) - 300
     created = []
@@ -1061,20 +1063,37 @@ def test_retention_keeps_channel_referenced_release(app, m3):
             {"pack_schema": 1},
             1,
         )
-        # The previous manifest is still unexpired, so clients holding it can
-        # keep downloading release A.
-        assert retention.enforce(db, project_id, 1) == []
-    with app.state.sessions() as db:
+    store = app.state.artifact_store
+    sessions = app.state.sessions
+    with sessions() as db:
+        historical = db.scalar(select(ChannelManifest).where(ChannelManifest.sequence == 1))
+        expires_at = historical.manifest_json["signed"]["expires_at"]
+        blob = store.path_for(db.get(Artifact, created[0][2]))
+    monkeypatch.setattr(retention, "time", Mock(time=lambda: expires_at - 1))
+    dry = prune(store, sessions, retention_count=1, older_than_seconds=0)
+    assert dry["orphan_files"] == 0
+    applied = prune(store, sessions, retention_count=1, older_than_seconds=0, apply=True)
+    assert applied["deleted_files"] == 0
+    with sessions() as db:
         assert db.get(Release, created[0][0]).state == "PUBLISHED"
         assert db.get(Artifact, created[0][2]) is not None
+        assert db.get(ChannelManifest, historical.id) is not None
+    download = client.get(f"/downloads/{created[0][2]}/bundle")
+    assert download.status_code == 200 and download.content == b"channel-0"
+    assert blob.is_file()
 
-    with write_transaction(app.state.sessions) as db:
-        for manifest in db.scalars(select(ChannelManifest)):
-            manifest.expires_at = 0
-        assert retention.enforce(db, project_id, 1) == [created[0][1]]
-    with app.state.sessions() as db:
+    monkeypatch.setattr(retention, "time", Mock(time=lambda: expires_at))
+    dry = prune(store, sessions, retention_count=1, older_than_seconds=0)
+    assert dry["orphan_files"] == 1
+    with sessions() as db:
+        assert db.get(Release, created[0][0]).state == "PUBLISHED"
+    applied = prune(store, sessions, retention_count=1, older_than_seconds=0, apply=True)
+    assert applied["deleted_files"] == 1
+    assert not blob.exists()
+    with sessions() as db:
         assert db.get(Release, created[0][0]).state == "ARCHIVED"
         assert db.get(Artifact, created[0][2]) is None
+        assert db.get(ChannelManifest, historical.id) is None
 
 
 @pytest.mark.parametrize("mode", ["automatic", "manual"])
@@ -1224,9 +1243,10 @@ def test_scheduled_windows_publication_delivers_website_download_only(app, m3, c
         response.headers["content-disposition"]
         == f'attachment; filename="T3-Code-{version}-x64.exe"'
     )
-    with pytest.raises(DomainError) as denied:
-        publish(app, project_id, version, [artifact_id])
-    assert denied.value.code == "PRECONDITION_FAILED"
+    assert (
+        client.get(f"{PUBLIC}/projects/t3code/channels/windows/x64/stable.json").status_code == 404
+    )
+    assert client.get(f"{PUBLIC}/projects/t3code/updates/windows/latest.yml").status_code == 404
     response = admin.patch(
         endpoint, headers={"If-Match": '"2"'}, json={"page_visibility": "private"}
     )

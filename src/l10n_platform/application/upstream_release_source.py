@@ -16,7 +16,7 @@ class UpstreamReleaseSource:
         self.source_factory = source_factory
 
     @contextmanager
-    def open(self, project_id, release_id, sha, guard):
+    def open(self, project_id, release_id, sha, guard, *, paths=None):
         with self.sessions() as db:
             release = db.get(UpstreamRelease, (project_id, release_id))
             project = db.get(Project, project_id)
@@ -52,7 +52,12 @@ class UpstreamReleaseSource:
         with TemporaryDirectory(prefix="upstream-release-", dir=workspace) as temporary:
             directory = Path(temporary)
             source.fetch_release(
-                directory, upstream, tag, sha, **({"branch": True} if branch else {})
+                directory,
+                upstream,
+                tag,
+                sha,
+                **({"branch": True} if branch else {}),
+                **({"paths": paths} if paths is not None else {}),
             )
             guard()
             yield directory

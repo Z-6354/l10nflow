@@ -29,6 +29,8 @@ const stages: Record<string, string> = {
   HISTORY_IMPORTING: "导入完整 Git 历史",
   REFS_VERIFYING: "读回引用和 HEAD",
   HISTORY_VERIFIED: "历史与引用已核验",
+  BUILD_WORKFLOWS_VERIFYING: "核验共享仓库与构建工作流",
+  BUILD_BRANCH_BOUND: "已登记共享构建分支",
 };
 const codes: Record<string, string> = {
   CAPABILITY_MISSING:
@@ -141,6 +143,12 @@ export function ProjectDetail({
   }
   const operation = project.operation;
   const ready = operation?.state === "SUCCEEDED";
+  const canBindShared =
+    ready &&
+    operation.phase === "HISTORY_VERIFIED" &&
+    project.page_visibility === "public";
+  const bindingShared =
+    canBindShared || operation?.phase === "BUILD_WORKFLOWS_VERIFYING";
   const running = operation?.state === "RUNNING";
   const failed = operation?.state === "FAILED";
   return (
@@ -237,18 +245,20 @@ export function ProjectDetail({
             )}
           </>
         )}
-        {ready ? (
+        {ready && !canBindShared ? (
           <Message good>
-            私有仓库、安装授权和远端 Git
-            引用已核验。后续提取、翻译与构建发行尚未接入。
+            {operation.phase === "BUILD_BRANCH_BOUND"
+              ? `已绑定共享构建仓库，项目分支为 projects/${project.slug}。`
+              : "私有仓库、安装授权和远端 Git 引用已核验。后续提取、翻译与构建发行尚未接入。"}
           </Message>
         ) : (
           <>
             <div className="notice">
               <GitBranch size={19} />
               <p>
-                选择与项目 owner 一致的 GitHub
-                连接，创建默认私有仓库并导入官方完整历史。独立控制器执行任务，页面自动跟踪进度。
+                {bindingShared
+                  ? "站点配置共享构建仓库后，选择与项目 owner 一致的 GitHub 连接即可登记共享构建分支。"
+                  : "选择与项目 owner 一致的 GitHub 连接，创建默认私有仓库并导入官方完整历史。独立控制器执行任务，页面自动跟踪进度。"}
               </p>
             </div>
             <label>
@@ -278,9 +288,11 @@ export function ProjectDetail({
                 ? "正在登记任务…"
                 : running
                   ? "控制器正在执行"
-                  : operation?.attempts
-                    ? "使用当前配置继续"
-                    : "创建并核验私有仓库"}
+                  : bindingShared
+                    ? "绑定共享构建仓库"
+                    : operation?.attempts
+                      ? "使用当前配置继续"
+                      : "创建并核验私有仓库"}
             </button>
             <p className="muted spaced-note">
               任务排队后，请确保服务端已运行 l10nflow

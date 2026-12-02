@@ -132,11 +132,19 @@ curl -sS --proxy socks5h://198.51.100.10:18080 https://api.ipify.org
 
 ## 8. 发行保留
 
-`L10NFLOW_RELEASE_RETENTION_COUNT=5` 表示每个项目保留最新 5 个已发布版本。发布新版本时，超出的旧版本会转为 `ARCHIVED`，其制品行与下载事件被删除；仍被当前或未过期渠道清单引用、存在在途构建、部署回执（含部署中）或已开始下载的版本不会被回收。`0` 表示不限制。内容寻址 blob 由 `l10nflow artifacts --prune --apply` 另行回收。
+`L10NFLOW_RELEASE_RETENTION_COUNT` 默认是 `3`，对每个项目的每个平台分别生效。也可在全局或项目 `schedule` 配置修订中设置 `release_retention_count`。项目配置优先，其次是全局 `schedule`，然后是环境变量。`0` 表示不限保留数。Web 健康检查通过后会按相同上限清理解压目录。
+
+超限且不受保护的发行会转为 `ARCHIVED`，相应制品及历史渠道清单随之回收。客户端可以在签名清单到期前继续下载清单引用的制品。当前渠道、未过期的历史签名清单及其引用的制品、当前或进行中的部署、在途构建和有效下载租约均受保护。Runner 定期执行归档和本地 Blob 清理，也可以运行 `l10nflow artifacts --prune --apply`。R2 对象保留由对象存储策略管理。
+
+配置并验证共享公开构建仓后，Runner 会等待同一次共享本地化运行中项目所选平台的制品全部正式发布，再创建 GitHub Release。Release Tag 位于 `<slug>/v-l10nflow-…`，指向这些制品对应的孤儿快照提交。Runner 在公开前核验草稿的 Tag 和所有附件，并在公开后再次回读核验，随后删除同项目更早的托管 Release 和 Tag。
 
 ## 9. Windows 自动发行
 
-项目完成 GitHub 授权和建仓后，在「运行调度」启用自动发现并选择翻译资源池。Windows 项目会为新稳定发行锁定上游提交，增量翻译，再用 GitHub Actions 的 Windows runner 打包。平台默认自动创建专用公开构建仓，Windows 构建候选源码及 Actions 记录可公开访问。既有构建仓保留创建时的可见性。GitHub App 安装需要覆盖该仓，并提供内容、工作流、Actions 和仓库管理权限。专用构建仓还需要支持 GitHub Rulesets，才能锁定可执行的工作流引用。
+公开项目的默认云端构建目标是站点级的单个公开 GitHub 仓库。设置 `L10NFLOW_SHARED_BUILD_REPOSITORY`、`L10NFLOW_SHARED_BUILD_REPOSITORY_ID` 和 `L10NFLOW_SHARED_BUILD_INSTALLATION_ID` 后，每个项目使用 `projects/<slug>` 分支存放无上游历史的构建快照。GitHub App 安装需要覆盖共享仓，并提供内容、工作流、Actions 和仓库管理权限。共享仓须支持 GitHub Rulesets，以锁定可执行的工作流引用。
+
+已完成历史导入的旧公开项目可在管理台的项目详情选择 GitHub 连接，点击「绑定共享构建仓库」。绑定保留原源码仓库。未登记共享构建分支的既有项目沿用原构建仓及其可见性。
+
+项目完成 GitHub 授权和建仓后，在「运行调度」启用自动发现并选择翻译资源池。Windows 项目会为新稳定发行锁定上游提交，增量翻译，再用 GitHub Actions 的 Windows runner 打包。共享仓中的构建快照及 Actions 记录可公开访问。
 
 客户项目页需先由管理员启用。站内发布默认为自动，手动模式在管理员确认后开放客户页下载。公开构建仓中的 Actions 安装包制品在构建完成后即可由已登录 GitHub 的用户下载。客户页的未签名 Windows 安装包供手动安装。
 
@@ -146,7 +154,7 @@ Windows 构建检查点固定候选生成策略。策略修复会在新一轮本
 
 ### Web 与 Linux 自动发行
 
-迁移 `0020_cloud_build_repositories` 保存每个项目独立的 Web 与 Linux 构建仓身份。新调度的云端运行会在 Git 写回后进入对应的 Actions 构建、回收和客户页发布。之前已结束的本地化运行保留原有步骤。Linux 使用 Ubuntu 24.04 的 `libsecret-1-dev`、`pkg-config` 和 ImageMagick，产出 x64 AppImage。Web 与 Linux 构建仓默认公开，候选和 Actions 制品采用与 Windows 相同的公开范围。
+已登记共享构建分支的公开 Web 与 Linux 项目也使用同一公开仓及各自的 `projects/<slug>` 分支。新调度的云端运行会在 Git 写回后进入对应的 Actions 构建、回收和客户页发布。之前已结束的本地化运行保留原有步骤。Linux 使用 Ubuntu 24.04 的 `libsecret-1-dev`、`pkg-config` 和 ImageMagick，产出 x64 AppImage。
 
 为经过审核的 Web 项目配置 `L10NFLOW_WEB_AUTODEPLOY_PROJECT_ID`，并预建 `$L10NFLOW_DEPLOY_ROOT/<项目 UUID>` 和其 `versions` 目录。runner 用户须能写入部署目录，nginx 用户须能遍历部署父目录并读取新版本文件。
 

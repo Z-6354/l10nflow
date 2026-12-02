@@ -69,10 +69,14 @@ class Project(Base):
     artifact_visibility: Mapped[str] = mapped_column(default="private")
     page_visibility: Mapped[str] = mapped_column(default="private")
     onboarding: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    windows_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    linux_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    web_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    android_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    build_repository: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Pre-upgrade bindings are retained for existing projects and in-flight runs.
+    legacy_build_repositories: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    def build_binding(self, platform, *, legacy=False):
+        historical = (self.legacy_build_repositories or {}).get(platform)
+        return historical if legacy else self.build_repository or historical
+
     row_version: Mapped[int] = mapped_column(default=1)
     created_at: Mapped[int] = mapped_column(Integer)
 

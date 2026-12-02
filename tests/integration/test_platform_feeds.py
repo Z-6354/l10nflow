@@ -1,12 +1,16 @@
 import base64
 import hashlib
 import json
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
+import yaml
 from sqlalchemy import select
 
-from l10n_platform.release import versioning
-from l10n_platform.storage.models import Artifact, Project
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.release import service, versioning
+from l10n_platform.storage.models import Artifact, ChannelHead, ChannelManifest, Project
 from l10n_platform.storage.transactions import write_transaction
 
 PREFIX = "/api/admin/v1"
@@ -22,14 +26,14 @@ def installer_release(app, m3, data=b"installer-bytes", kind="installer", state=
         return release.version, artifact.id, data
 
 
-def publish(admin, m3, version, platform, artifact_id, expected=0):
+def publish(admin, m3, version, platform, artifact_id, expected=0, *, channel="stable"):
     return admin.post(
         f"{PREFIX}/projects/{m3['project_id']}/platform-releases",
         json={
             "release_version": version,
             "platform": platform,
-            "arch": "x64",
-            "channel": "stable",
+            "arch": "arm64-v8a" if platform == "android" else "x64",
+            "channel": channel,
             "artifact_id": artifact_id,
             "compatibility": {},
             "expected_sequence": expected,
@@ -62,8 +66,11 @@ def test_windows_feed_binds_exact_installer_bytes(app, m3):
         assert app.state.artifact_store.read(feed_artifact).decode() == feed
 
 
-def test_android_version_code_is_monotonic(app, m3):
+def test_android_version_code_is_monotonic(app, m3, client):
     admin = m3["admin"]
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled, project.page_visibility = True, "public"
     first_version, first_id, _ = installer_release(app, m3, b"apk-one")
     first = publish(admin, m3, first_version, "android", first_id)
     assert first.status_code == 200, first.text
@@ -84,7 +91,53 @@ def test_android_version_code_is_monotonic(app, m3):
     second = publish(admin, m3, second_version, "android", second_id, expected=1)
     assert second.status_code == 200, second.text
     assert second.json()["data"]["version_code"] == 2
-    assert second.json()["data"]["manifest"]["signed"]["sequence"] == 2
+    channel = client.get("/api/public/v1/projects/t3code/channels/android/arm64-v8a/stable.json")
+    assert channel.status_code == 200, channel.text
+    assert channel.json() == second.json()["data"]["manifest"]
+    signed = app.state.releases.verify(channel.json(), app.state.releases.public_key_pem())
+    assert signed["sequence"] == 2
+    assert signed["release"]["version"] == second_version
+
+
+def test_public_android_channel_renews_expired_manifest(app, m3, client, monkeypatch, tmp_path):
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled, project.page_visibility = True, "public"
+    version, artifact_id, _ = installer_release(app, m3, b"apk-to-renew")
+    published = publish(m3["admin"], m3, version, "android", artifact_id)
+    assert published.status_code == 200, published.text
+    original = published.json()["data"]["manifest"]
+    previous = original["signed"]
+    public_key = app.state.releases.public_key_pem()
+    path = "/api/public/v1/projects/t3code/channels/android/arm64-v8a/stable.json"
+    now = previous["expires_at"] + 1
+    monkeypatch.setattr(service, "time", SimpleNamespace(time=lambda: now))
+    with pytest.raises(DomainError) as expired:
+        app.state.releases.verify(original, public_key, now=now)
+    assert expired.value.code == "SIGNATURE_INVALID"
+
+    with monkeypatch.context() as missing_key:
+        missing_key.setattr(app.state.settings, "signing_key_file", tmp_path / "missing.pem")
+        failed = client.get(path)
+        assert failed.status_code == 503, failed.text
+        assert failed.json()["code"] == "SIGNING_UNAVAILABLE"
+
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    renewed = response.json()
+    assert app.state.releases.verify(renewed, public_key, now=now) == {
+        **previous,
+        "sequence": previous["sequence"] + 1,
+        "issued_at": now,
+        "expires_at": now + app.state.settings.channel_ttl_seconds,
+    }
+    assert client.get(path).json() == renewed
+    with app.state.sessions() as db:
+        head = db.get(ChannelHead, (m3["project_id"], "android", "arm64-v8a", "stable"))
+        assert head.manifest_json == renewed
+        history = db.scalars(select(ChannelManifest).order_by(ChannelManifest.sequence))
+        assert [item.manifest_json for item in history] == [original, renewed]
 
 
 def test_linux_feed_contains_digest_and_url(app, m3):
@@ -103,6 +156,111 @@ def test_linux_feed_contains_digest_and_url(app, m3):
         if item["kind"] == "installer"
     )
     assert payload["url"] == installer_url
+
+
+@pytest.mark.parametrize(
+    ("platform", "feed_name", "suffix"),
+    [("windows", "latest.yml", ".exe"), ("linux", "latest-linux.yml", ".AppImage")],
+)
+def test_electron_generic_directory(app, m3, client, platform, feed_name, suffix):
+    version, artifact_id, data = installer_release(app, m3)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled, project.page_visibility = True, "public"
+        if platform == "windows":
+            release = versioning.require(db, project.id, version)
+            release.release_lock = {
+                "delivery_intent": "windows_website",
+                "artifact_ids": [artifact_id],
+            }
+    base = f"/api/public/v1/projects/t3code/updates/{platform}/"
+    assert client.get(base + feed_name).status_code == 404
+    response = publish(m3["admin"], m3, version, platform, artifact_id)
+    assert response.status_code == 200, response.text
+    release_docs = client.get(base + feed_name)
+    assert release_docs.status_code == 200, release_docs.text
+    assert release_docs.headers["content-type"] == "application/yaml"
+    assert release_docs.headers["cache-control"] == "no-store"
+    feed = yaml.safe_load(release_docs.content)
+    assert feed["version"] == version
+    (file,) = feed["files"]
+    assert file["sha512"] == base64.b64encode(hashlib.sha512(data).digest()).decode()
+    assert file["size"] == len(data)
+    assert feed["path"].endswith(suffix)
+    assert client.get(urlsplit(file["url"]).path).content == data
+    assert client.get(base + feed["path"], headers={"Range": "bytes=0-2"}).content == data[:3]
+    assert client.head(base + feed["path"]).headers["content-length"] == str(len(data))
+    assert client.get(base + "other" + suffix).status_code == 404
+    if platform == "linux":
+        assert client.get(base + "linux.json").json()["sha256"] == hashlib.sha256(data).hexdigest()
+    else:
+        refreshed = publish(m3["admin"], m3, version, platform, artifact_id, expected=1)
+        assert refreshed.status_code == 200, refreshed.text
+        manifest = client.get("/api/public/v1/projects/t3code/channels/windows/x64/stable.json")
+        signed = app.state.releases.verify(manifest.json(), app.state.releases.public_key_pem())
+        assert signed["sequence"] == 2
+    with write_transaction(app.state.sessions) as db:
+        db.get(Project, m3["project_id"]).enabled = False
+    assert client.get(base + feed_name).status_code == 404
+    assert client.get(base + feed["path"]).status_code == 404
+
+
+@pytest.mark.parametrize(("platform", "suffix"), [("win", ".yml"), ("linux", "-linux.yml")])
+def test_electron_named_channels_use_their_own_installers(app, m3, client, platform, suffix):
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled, project.page_visibility = True, "public"
+    base = f"/api/public/v1/projects/t3code/updates/{platform}/"
+    release_platform = "windows" if platform == "win" else platform
+    versions = {}
+    for channel in ("stable", "nightly", "latest"):
+        if channel == "latest":
+            fallback = client.get(base + "latest" + suffix)
+            assert fallback.status_code == 200, fallback.text
+            assert yaml.safe_load(fallback.content)["version"] == versions["stable"]
+        else:
+            assert client.get(base + channel + suffix).status_code == 404
+        data = channel.encode()
+        version, artifact_id, _ = installer_release(app, m3, data)
+        published = publish(
+            m3["admin"], m3, version, release_platform, artifact_id, channel=channel
+        )
+        assert published.status_code == 200, published.text
+        response = client.get(base + channel + suffix)
+        assert response.status_code == 200, response.text
+        feed = yaml.safe_load(response.content)
+        assert feed["version"] == version
+        assert client.get(urlsplit(feed["files"][0]["url"]).path).content == data
+        assert client.get(base + feed["path"]).content == data
+        versions[channel] = version
+    stable_feed = client.get(base + "stable" + suffix)
+    assert yaml.safe_load(stable_feed.content)["version"] == versions["stable"]
+    assert client.get(base + "missing" + suffix).status_code == 404
+
+
+def test_latest_release_compatibility_returns_platform_published_version(app, m3, client):
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, m3["project_id"])
+        project.enabled, project.page_visibility = True, "public"
+        windows = versioning.reserve(db, project.id, "windows")
+        windows.state, windows.published_at = "PUBLISHED", 10
+        versioning.reserve(db, project.id, "windows")
+        linux = versioning.reserve(db, project.id, "linux")
+        linux.state, linux.published_at = "PUBLISHED", 20
+        linux = versioning.reserve(db, project.id, "linux")
+        linux.state, linux.published_at = "PUBLISHED", 30
+        linux_version = linux.version
+    path = "/api/public/v1/projects/t3code/releases/latest"
+    assert client.get(path).json()["tag_name"] == f"v{linux_version}"
+    response = client.get(path, params={"platform": "windows"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "tag_name": "v1.0.1",
+        "name": "1.0.1",
+        "draft": False,
+        "prerelease": False,
+    }
+    assert client.get(path, params={"platform": "android"}).status_code == 404
 
 
 def test_platform_publish_requires_published_release_and_installer(app, m3):
@@ -213,7 +371,6 @@ def test_channel_rejects_cross_runtime_compatibility_values(app, m3, compatibili
 
 def _seed_hosted_publish_run(app, admin, project_id, platform, payload, *, mode="automatic"):
     import time
-    from types import SimpleNamespace
 
     from l10n_platform.adapters.github.trusted_hosted_workflow import (
         BUILD_ARCHES,
@@ -315,7 +472,7 @@ def _seed_hosted_publish_run(app, admin, project_id, platform, payload, *, mode=
                 name=f"{platform.upper()}_BUILD",
                 position=1,
                 state="SUCCEEDED",
-                result={"job_id": job.id, "state": "VERIFIED"},
+                result={"job_id": job.id, "state": "VERIFIED", "artifact_id": artifact.id},
                 created_at=now,
                 updated_at=now,
             )
@@ -326,6 +483,42 @@ def _seed_hosted_publish_run(app, admin, project_id, platform, payload, *, mode=
         authorize_receipt=lambda *args, **kwargs: None
     )
     return run_id, version, artifact_id
+
+
+def test_android_publish_retry_renews_only_its_active_release(app, m3, monkeypatch):
+    run_id, _, _ = _seed_hosted_publish_run(
+        app, m3["admin"], m3["project_id"], "android", b"hosted-apk"
+    )
+    first = app.state.runs._publish_android(run_id, 1)["manifest"]
+    now = first["signed"]["expires_at"] + 1
+    monkeypatch.setattr(service, "time", SimpleNamespace(time=lambda: now))
+    renewed = app.state.runs._publish_android(run_id, 1)["manifest"]
+    assert renewed["signed"]["sequence"] == 2
+    assert renewed["signed"]["artifacts"] == first["signed"]["artifacts"]
+    assert app.state.runs._publish_android(run_id, 1)["manifest"] == renewed
+
+    with write_transaction(app.state.sessions) as db:
+        release = versioning.reserve(db, m3["project_id"], "android")
+        release.state = "PUBLISHED"
+        artifact = app.state.artifact_store.put(
+            db,
+            release.project_id,
+            b"new-apk",
+            "installer",
+            visibility="public",
+            release_id=release.id,
+        )
+        version, artifact_id = release.version, artifact.id
+    published = publish(m3["admin"], m3, version, "android", artifact_id, expected=2)
+    assert published.status_code == 200, published.text
+    latest = published.json()["data"]["manifest"]
+    assert published.json()["data"]["version_code"] == 2
+    assert app.state.runs._publish_android(run_id, 1)["manifest"] == renewed
+    with app.state.sessions() as db:
+        assert (
+            app.state.releases.get_channel(db, m3["project_id"], "android", "arm64-v8a", "stable")
+            == latest
+        )
 
 
 @pytest.mark.parametrize(

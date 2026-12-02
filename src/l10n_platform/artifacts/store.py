@@ -7,7 +7,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import Artifact
@@ -159,24 +159,53 @@ class ArtifactStore:
 
     @staticmethod
     def _copy_verified(source, handle, expected, maximum):
+        def chunks():
+            remaining = maximum
+            # Read at most one byte past the declared limit to detect overrun.
+            while chunk := source.read(min(CHUNK, remaining + 1)):
+                yield chunk
+                remaining -= len(chunk)
+
+        result = ArtifactStore._write_verified(chunks(), handle, expected, maximum)
+        handle.flush()
+        os.fsync(handle.fileno())
+        return result
+
+    @staticmethod
+    def _write_verified(chunks, handle, expected, maximum):
         digest = hashlib.sha256()
         size = 0
-        # Read at most one byte past the declared limit to detect overrun.
-        while chunk := source.read(min(CHUNK, maximum - size + 1)):
+        for chunk in chunks:
             size += len(chunk)
             if size > maximum:
                 code = "ARTIFACT_MISMATCH" if expected else "ARTIFACT_INVALID"
                 raise DomainError(code, 409 if expected else 422, "制品超过允许大小")
             digest.update(chunk)
             handle.write(chunk)
-        if not size:
-            raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
         hexdigest = digest.hexdigest()
         if expected is not None and (size, hexdigest) != expected:
-            raise DomainError("ARTIFACT_MISMATCH", 409, "制品入库时摘要或大小不一致")
-        handle.flush()
-        os.fsync(handle.fileno())
+            raise DomainError("ARTIFACT_MISMATCH", 409, "制品摘要或大小不一致")
+        if not size:
+            raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
         return size, hexdigest
+
+    @contextmanager
+    def open_for_publish(self, artifact, *, r2=None):
+        """Yield verified, rewindable asset bytes from the recorded storage backend."""
+        if artifact.storage_backend not in {"r2", "r2_public"}:
+            with self.open_verified(artifact) as handle:
+                yield handle
+            return
+        if r2 is None or not r2.enabled or not artifact.storage_key:
+            raise DomainError("STORAGE_UNAVAILABLE", 503, "R2 制品存储不可用", retryable=True)
+        expected = (artifact.size, artifact.sha256)
+        maximum = self._stream_limit(expected)
+        self._check_space()
+        with TemporaryFile(dir=self.root) as handle:
+            with r2.object_chunks(artifact.storage_key, CHUNK) as chunks:
+                self._write_verified(chunks, handle, expected, maximum)
+            handle.seek(0)
+            yield handle
 
     @contextmanager
     def prepare_stream(self, source, expected):

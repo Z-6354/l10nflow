@@ -11,12 +11,19 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     output_name,
 )
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_POLICY_V2
-from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
-from l10n_platform.application.windows_repository import WindowsRepositoryProvisioner
+from l10n_platform.application.windows_build import (
+    WindowsBuild,
+    WindowsBuildRepository,
+    build_update_inputs,
+)
+from l10n_platform.application.windows_repository import (
+    WindowsRepositoryProvisioner,
+    authorize_shared_target,
+)
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
-from l10n_platform.storage.models import Artifact, BuildJob, Project
+from l10n_platform.storage.models import Artifact, BuildJob, Project, Run
 from l10n_platform.storage.transactions import write_transaction
 
 
@@ -61,49 +68,61 @@ class ScheduledWindows:
                 raise DomainError("CONFIG_BLOCKED", 409, "项目未授权公开构建")
             return current
 
+        def authorize_target(project, selected, destination):
+            if selected.branch:
+                authorize_shared_target(project, self.settings, selected)
+                if destination[0] != f"cloud:{project.id}":
+                    raise DomainError("SOURCE_CONFLICT", 409, "共享构建仓必须使用已锁定的补丁交付")
+            elif selected == self.override and not selected.multi_platform:
+                return
+            legacy = not selected.branch and not selected.multi_platform
+            saved = project.build_binding(self.platform, legacy=legacy) or {}
+            saved_target = {"public": False, "branch": None, "multi_platform": False, **saved}
+            if not saved.get("installation_verified") or any(
+                saved_target.get(key) != value for key, value in asdict(selected).items()
+            ):
+                raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓配置已变更")
+            if (
+                not selected.branch
+                and not destination[0].startswith("cloud:")
+                and (
+                    saved.get("installation_id") != destination[6]
+                    or saved.get("owner") != destination[1]
+                )
+            ):
+                raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓安装已变更")
+
         now = int(time.time())
-        selected = self.override
         with write_transaction(self.sessions) as db:
             run = authorize_run(db)
             spec, project_id, timestamp = run.spec, run.project_id, run.created_at
             destination = spec.get("candidate_destination")
-            if destination is None or destination[3] != commit.get("github_repo_id"):
+            if (
+                not destination
+                or len(destination) < 4
+                or destination[3] != commit.get("github_repo_id")
+            ):
                 raise DomainError("SOURCE_CONFLICT", 409, "缺少本轮 Git 交付授权回执")
-            self.delivery.authorize_receipt(db, project_id, tuple(destination))
+            destination = tuple(destination)
+            self.delivery.authorize_receipt(db, project_id, destination)
+            shared = destination[0] == f"cloud:{project_id}"
+            selected = None if shared else self.override
             checkpoint = spec.get(self.checkpoint_key)
             if checkpoint is not None:
-                if self.override is not None:
-                    if WindowsBuildRepository(**checkpoint["target"]) != self.override:
-                        raise DomainError("SOURCE_CONFLICT", 409, "本轮 Windows 构建仓配置已变更")
-                else:
-                    # Never provision or reauthorize another repository for an in-flight build.
-                    project = db.get(Project, project_id)
-                    saved = getattr(project, f"{self.platform}_repository") or {}
-                    locked = WindowsBuildRepository(**checkpoint["target"])
-                    if (
-                        not saved.get("installation_verified")
-                        or any(
-                            saved.get(key) != value
-                            for key, value in asdict(locked).items()
-                            if key != "public"
-                        )
-                        or (saved.get("public") is True) != locked.public
-                    ):
-                        raise DomainError("SOURCE_CONFLICT", 409, "本轮 Windows 构建仓配置已变更")
-                    if (
-                        saved.get("installation_id") != destination[6]
-                        or saved.get("owner") != destination[1]
-                    ):
-                        raise DomainError("SOURCE_CONFLICT", 409, "本轮 Windows 构建仓安装已变更")
-                    selected = locked
+                locked = WindowsBuildRepository(**checkpoint["target"])
+                if selected is not None and locked != selected:
+                    raise DomainError("SOURCE_CONFLICT", 409, "本轮 Windows 构建仓配置已变更")
+                authorize_target(db.get(Project, project_id), locked, destination)
+                selected = locked
         if selected is None:
-            selected = self.provisioner.resolve(project_id, tuple(destination), fence=authorize_run)
+            selected = self.provisioner.resolve(project_id, destination, fence=authorize_run)
         target = asdict(selected)
         with write_transaction(self.sessions) as db:
             run = authorize_run(db)
-            self.delivery.authorize_receipt(db, project_id, tuple(destination))
+            self.delivery.authorize_receipt(db, project_id, destination)
             spec = run.spec
             project = db.get(Project, project_id)
+            authorize_target(project, selected, destination)
             upstream = repository_name(project.upstream_url)
             if upstream is None or f"{selected.owner}/{selected.name}".casefold() == upstream:
                 raise DomainError("CONFIG_INVALID", 409, "Windows 构建仓不可使用上游仓库")
@@ -128,18 +147,21 @@ class ScheduledWindows:
                     return recovered
             self._check_deadline(checkpoint)
             snapshot = self.github.network_snapshot(db, project_id)
+            project_slug = project.slug
 
         def guard():
             with self.sessions() as db:
                 current = authorize_run(db)
-                self.delivery.authorize_receipt(db, project_id, tuple(destination))
+                self.delivery.authorize_receipt(db, project_id, destination)
+                authorize_target(db.get(Project, project_id), selected, destination)
                 if current.spec.get(self.checkpoint_key) != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                 self._check_deadline(checkpoint)
 
         def authorize(db, job):
             current = authorize_run(db)
-            self.delivery.authorize_receipt(db, project_id, tuple(destination))
+            self.delivery.authorize_receipt(db, project_id, destination)
+            authorize_target(db.get(Project, project_id), selected, destination)
             if (
                 current.spec.get(self.checkpoint_key) != checkpoint
                 or job.id != checkpoint.get("job_id")
@@ -157,30 +179,48 @@ class ScheduledWindows:
         )
         if getattr(self.settings, "windows_public_acceptance_repo_id", None) is not None:
             service.public_scope = (project_id, run_id)
-        source_ids = {commit["github_repo_id"]}
+        is_cloud_target = shared or destination[0].startswith("cloud:")
+        source_ids = set() if is_cloud_target else {commit["github_repo_id"]}
         if "submitted" not in checkpoint:
             frozen = spec.get("frozen_catalogs")
-            if not frozen or digest(frozen) != frozen_digest:
+            if "patch_lock" not in commit and (not frozen or digest(frozen) != frozen_digest):
                 raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建译文摘要不一致")
             head, version = spec["source_head"], checkpoint["version"]
-            with self.release_source.open(
-                project_id, spec["upstream_release_id"], head, guard
-            ) as repo:
-                submitted = service.submit(
-                    repo,
-                    head,
-                    frozen,
-                    timestamp,
+            if "patch_lock" in commit:
+                patch = spec.get("translation_patch")
+                if parent_id := spec.get("shared_run_id"):
+                    with self.sessions() as db:
+                        parent = db.get(Run, parent_id)
+                        if parent is None or parent.project_id != project_id:
+                            raise DomainError("SOURCE_CONFLICT", 409, "共享候选工作不存在")
+                        patch = parent.spec.get("translation_patch")
+                submitted = service.stage_patch(
+                    commit,
+                    patch,
                     version=version,
                     run_id=run_id,
                     source_ids=source_ids,
                     guard=guard,
-                    explicit_dispatch=True,
-                    candidate_policy=checkpoint.get("candidate_policy"),
                 )
+            else:
+                with self.release_source.open(
+                    project_id, spec["upstream_release_id"], head, guard
+                ) as repo:
+                    submitted = service.submit(
+                        repo,
+                        head,
+                        frozen,
+                        timestamp,
+                        version=version,
+                        run_id=run_id,
+                        source_ids=source_ids,
+                        guard=guard,
+                        explicit_dispatch=True,
+                        candidate_policy=checkpoint.get("candidate_policy"),
+                    )
             with write_transaction(self.sessions) as db:
                 current = authorize_run(db)
-                self.delivery.authorize_receipt(db, project_id, tuple(destination))
+                self.delivery.authorize_receipt(db, project_id, destination)
                 self._check_deadline(checkpoint)
                 if current.spec[self.checkpoint_key] != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
@@ -210,13 +250,16 @@ class ScheduledWindows:
             plan = service.prepare_dispatch(source_ids, guard)
             if plan is None:
                 return {"state": "WAITING"}
+            plan["update_inputs"] = build_update_inputs(
+                self.settings, self.platform, project_slug, project_id, checkpoint["version"]
+            )
             original = checkpoint
 
             def authorize_send():
                 nonlocal checkpoint, submitted
                 with write_transaction(self.sessions) as db:
                     current = authorize_run(db)
-                    self.delivery.authorize_receipt(db, project_id, tuple(destination))
+                    self.delivery.authorize_receipt(db, project_id, destination)
                     self._check_deadline(checkpoint)
                     if current.spec[self.checkpoint_key] != original:
                         raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
@@ -228,7 +271,7 @@ class ScheduledWindows:
             def rejected():
                 with write_transaction(self.sessions) as db:
                     current = authorize_run(db)
-                    self.delivery.authorize_receipt(db, project_id, tuple(destination))
+                    self.delivery.authorize_receipt(db, project_id, destination)
                     if current.spec[self.checkpoint_key] != checkpoint:
                         raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                     current.spec = {**current.spec, self.checkpoint_key: original}
@@ -254,7 +297,7 @@ class ScheduledWindows:
             # even when the commit, workflow and version all remain the same.
             with write_transaction(self.sessions) as db:
                 current = authorize_run(db)
-                self.delivery.authorize_receipt(db, project_id, tuple(destination))
+                self.delivery.authorize_receipt(db, project_id, destination)
                 self._check_deadline(checkpoint)
                 if current.spec[self.checkpoint_key] != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
@@ -272,7 +315,7 @@ class ScheduledWindows:
         if result["state"] == "WAITING" and result.get("workflow_id") is not None:
             with write_transaction(self.sessions) as db:
                 current = authorize_run(db)
-                self.delivery.authorize_receipt(db, project_id, tuple(destination))
+                self.delivery.authorize_receipt(db, project_id, destination)
                 self._check_deadline(checkpoint)
                 if (
                     current.spec[self.checkpoint_key] != checkpoint

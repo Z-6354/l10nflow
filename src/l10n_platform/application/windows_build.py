@@ -1,19 +1,54 @@
 """Windows build handoff against an explicitly configured dedicated repository."""
 
+import base64
+import binascii
+import hashlib
+import json
 from dataclasses import dataclass
+from urllib.parse import quote
 from uuid import uuid4
 
 from l10n_platform.adapters.github.actions import GithubWindowsActions
 from l10n_platform.adapters.github.build_repository import (
+    LEGACY_PLATFORM_BLOBS,
+    PRE_UPDATE_BLOBS,
     PREVIOUS_DISPATCH_BLOBS,
+    PREVIOUS_WORKFLOWS,
+    TRUSTED_WORKFLOWS,
+    WORKFLOW_PATHS,
     check_build_repository,
     register_dispatch_workflow,
 )
 from l10n_platform.adapters.github.trusted_hosted_workflow import ARTIFACT_NAMES, WORKFLOWS
+from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH
 from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
+from l10n_platform.adapters.updates.android_source import AndroidUpdateConfig
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_LIMITS, write_candidate
+from l10n_platform.application.candidate_delivery import MAX_PATCH_BYTES
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.release.service import ReleaseService, public_base
+
+
+def build_update_inputs(settings, platform, slug, project_id, version):
+    if platform == "web":
+        return {}
+    root = f"{public_base(settings)}/api/public/v1/projects/{quote(slug, safe='')}"
+    if platform in {"windows", "linux"}:
+        return {"update_url": f"{root}/updates/{platform}"}
+    if platform != "android":
+        raise DomainError("CONFIG_INVALID", 409, "不支持的托管构建平台")
+    config = AndroidUpdateConfig(
+        f"{root}/channels/android/arm64-v8a/stable.json",
+        public_key_pem=ReleaseService(None, settings, None).public_key_pem().decode(),
+        project_id=project_id,
+        build_version=version,
+    ).validate()
+    return {
+        "update_url": config.channel_url,
+        "update_public_key": config.public_key_pem,
+        "update_project_id": config.project_id,
+    }
 
 
 @dataclass(frozen=True)
@@ -23,6 +58,8 @@ class WindowsBuildRepository:
     repository_id: int
     installation_id: int
     public: bool = False
+    branch: str | None = None
+    multi_platform: bool = False
 
 
 class WindowsBuild:
@@ -40,6 +77,15 @@ class WindowsBuild:
         self.collection, self.source_factory = collection, source_factory
         self.public_scope = None
         self.platform = platform
+
+    @property
+    def workflow_path(self):
+        # Old per-platform targets used the Windows filename for all templates.
+        return (
+            WORKFLOW_PATHS[self.platform]
+            if self.target.branch or self.target.multi_platform
+            else WORKFLOW_PATH
+        )
 
     def _authorize(self, source_repository_ids, guard, *, submitting, dispatch=False):
         guard()
@@ -71,19 +117,28 @@ class WindowsBuild:
             **({"allow_public": True} if allow_public else {}),
         )
         repo = f"{target.owner}/{target.name}"
+        multiple = bool(target.branch or target.multi_platform)
         preflight = check_build_repository(
             self.client,
             repo,
             token,
             repository_id=target.repository_id,
             source_repository_ids=source_repository_ids,
-            allow_dispatch=dispatch,
+            allow_dispatch=dispatch or multiple,
             allow_public=allow_public,
             require_public=target.public,
             workflow=WORKFLOWS[self.platform],
-            previous_blobs=PREVIOUS_DISPATCH_BLOBS
-            if self.platform in {"windows", "web", "linux", "android"}
-            else (),
+            workflow_path=self.workflow_path,
+            previous_blobs=(
+                PREVIOUS_WORKFLOWS[self.workflow_path]
+                if multiple
+                else {
+                    *PREVIOUS_DISPATCH_BLOBS,
+                    LEGACY_PLATFORM_BLOBS[self.platform],
+                    PRE_UPDATE_BLOBS[self.platform],
+                }
+            ),
+            trusted_workflows=TRUSTED_WORKFLOWS if multiple else None,
         )
         guard()
         return repo, token, preflight
@@ -92,7 +147,13 @@ class WindowsBuild:
         repo, token, preflight = self._authorize(source_ids, guard, submitting=True, dispatch=True)
         if not preflight["dispatch_registered"]:
             register_dispatch_workflow(
-                self.client, repo, token, preflight, guard=guard, workflow=WORKFLOWS[self.platform]
+                self.client,
+                repo,
+                token,
+                preflight,
+                guard=guard,
+                workflow=WORKFLOWS[self.platform],
+                workflow_path=self.workflow_path,
             )
             return None  # Read back the reviewed template and workflow ID on a fresh tick.
         if not preflight.get("workflow_id"):
@@ -130,6 +191,12 @@ class WindowsBuild:
                     "candidate_sha": submitted["candidate_sha"],
                     "installer_version": submitted["installer_version"],
                     "dispatch_id": plan["dispatch_id"],
+                    **plan["update_inputs"],
+                    **(
+                        {"patch_lock": json.dumps(submitted["patch_lock"], separators=(",", ":"))}
+                        if "patch_lock" in submitted
+                        else {}
+                    ),
                 },
             },
         )
@@ -140,6 +207,41 @@ class WindowsBuild:
                 rejected()
             raise
         guard()
+
+    def stage_patch(self, commit, encoded_patch, *, version, run_id, source_ids, guard):
+        lock = commit["patch_lock"]
+        try:
+            patch = base64.b64decode(encoded_patch or "", validate=True)
+        except (ValueError, binascii.Error):
+            raise DomainError("SOURCE_CONFLICT", 409, "补丁编码与冻结回执不一致") from None
+        if (
+            not 0 < len(patch) <= MAX_PATCH_BYTES
+            or hashlib.sha256(patch).hexdigest() != lock["patch_sha256"]
+            or lock["source_sha"] != commit["source_head"]
+        ):
+            raise DomainError("SOURCE_CONFLICT", 409, "补丁与冻结回执不一致")
+        if self.public_scope is not None and self.public_scope[1] != run_id:
+            raise DomainError("DESTINATION_DENIED", 409, "公开验收候选运行身份不符")
+        repo, token, preflight = self._authorize(source_ids, guard, submitting=True, dispatch=True)
+        transport = self.source_factory(
+            self.settings.workspace_root,
+            self.client.network,
+            timeout=self.settings.git_timeout_seconds,
+            guard=guard,
+        )
+        patch_commit, ref = transport.push_patch(
+            f"https://github.com/{repo}.git", token, run_id, patch, lock["timestamp"]
+        )
+        guard()
+        return {
+            "repository_id": self.target.repository_id,
+            "candidate_sha": commit["candidate_sha"],
+            "candidate_ref": ref,
+            "installer_version": version,
+            "workflow_id": preflight.get("workflow_id"),
+            "trigger": "dispatch",
+            "patch_lock": {**lock, "patch_commit": patch_commit, "patch_ref": ref},
+        }
 
     def submit(
         self,
@@ -155,6 +257,8 @@ class WindowsBuild:
         explicit_dispatch=False,
         candidate_policy=None,
     ):
+        if self.target.branch:
+            raise DomainError("DESTINATION_DENIED", 409, "共享构建仓只接受译文补丁交付")
         if candidate_policy not in (None, *WINDOWS_PACKAGER_LIMITS):
             raise DomainError("CONFIG_INVALID", 409, "Windows 候选生成规则不可用")
         repo, token, preflight = self._authorize(

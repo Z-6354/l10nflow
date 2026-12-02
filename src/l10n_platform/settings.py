@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     kaggle_download_proxy: SecretStr | None = None
     windows_local_build_command: Path | None = None
     android_local_build_command: Path | None = None
+    shared_build_repository: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$"
+    )
+    shared_build_repository_id: int | None = Field(default=None, gt=0)
+    shared_build_installation_id: int | None = Field(default=None, gt=0)
     windows_build_repository: str | None = Field(
         default=None, pattern=r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$"
     )
@@ -77,7 +82,7 @@ class Settings(BaseSettings):
     r2_upload_ticket_secret: SecretStr | None = None
     r2_upload_ticket_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     channel_ttl_seconds: int = Field(default=86400, ge=300, le=2592000)
-    release_retention_count: int = Field(default=5, ge=0, le=1000)
+    release_retention_count: int = Field(default=3, ge=0, le=1000)
     extractor_bridge: Path | None = None
     extractor_revision: str = Field(default="t3code-1.0.0", min_length=1, max_length=64)
     extractor_timeout_seconds: int = Field(default=120, ge=10, le=600)
@@ -137,6 +142,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_windows_build_target(self):
+        shared = (
+            self.shared_build_repository,
+            self.shared_build_repository_id,
+            self.shared_build_installation_id,
+        )
+        if any(value is not None for value in shared) and None in shared:
+            raise ValueError(
+                "Shared build target needs repository, repository ID and installation ID"
+            )
         values = (
             self.windows_build_repository,
             self.windows_build_repository_id,

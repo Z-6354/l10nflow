@@ -4,8 +4,10 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from l10n_platform.adapters.kaggle import KaggleRunner
+from l10n_platform.adapters.storage.r2 import R2Client
 from l10n_platform.application.build_service import BuildService
 from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
+from l10n_platform.application.cloud_release_service import CloudReleaseService
 from l10n_platform.application.deploy_service import DeployService
 from l10n_platform.application.github_service import GithubService
 from l10n_platform.application.hosted_collection import HostedCollection
@@ -97,26 +99,30 @@ def runner(settings, *, once=False, stop=None):
             ),
             translation_service=TranslationService(sessions, vault, settings),
         )
-        if once:
+        cloud_releases = CloudReleaseService(
+            sessions, settings, store, github, r2=R2Client(settings)
+        )
+
+        def maintenance():
+            cloud_releases.tick()
             prune(
                 store,
                 sessions,
                 older_than_seconds=settings.artifact_cleanup_hours * 3600,
+                retention_count=settings.release_retention_count,
                 apply=True,
             )
+
+        if once:
             processed = service.tick()
+            maintenance()
             print(f"Processed {processed} localization runs")
             return processed
         run_workers(
             service,
             settings.runner_concurrency,
             stop,
-            maintenance=lambda: prune(
-                store,
-                sessions,
-                older_than_seconds=settings.artifact_cleanup_hours * 3600,
-                apply=True,
-            ),
+            maintenance=maintenance,
         )
     finally:
         engine.dispose()

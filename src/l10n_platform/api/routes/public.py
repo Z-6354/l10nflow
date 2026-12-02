@@ -1,13 +1,17 @@
+from typing import Literal
+
 from fastapi import APIRouter, Query, Request
-from sqlalchemy import or_, select
+from fastapi.responses import RedirectResponse, Response
+from pydantic import BaseModel
+from sqlalchemy import func, or_, select
 
 from l10n_platform.api.dependencies import DB
 from l10n_platform.api.pagination import apply_release_cursor, release_page
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.release.service import ReleaseService
 from l10n_platform.release.windows_download import download_record
-from l10n_platform.storage.models import Artifact, Project, Release, RepositoryBinding
+from l10n_platform.storage.models import Artifact, ChannelHead, Project, Release, RepositoryBinding
+from l10n_platform.storage.transactions import write_transaction
 
 router = APIRouter(prefix="/api/public/v1", tags=["public"])
 
@@ -123,6 +127,35 @@ def releases(
     )
 
 
+class LatestRelease(BaseModel):
+    tag_name: str
+    name: str
+    draft: Literal[False] = False
+    prerelease: Literal[False] = False
+
+
+@router.get("/projects/{slug}/releases/latest", response_model=LatestRelease)
+def latest_release(
+    slug: str,
+    db: DB,
+    platform: Literal["windows", "linux", "android", "web", "legacy"] | None = None,
+):
+    row = public_project(db, slug)
+    query = select(Release.version).where(
+        Release.project_id == row.id, Release.state == "PUBLISHED"
+    )
+    if platform is not None:
+        query = query.where(Release.platform == platform)
+    version = db.scalar(
+        query.order_by(
+            func.coalesce(Release.published_at, Release.created_at).desc(), Release.id.desc()
+        ).limit(1)
+    )
+    if version is None:
+        raise DomainError("NOT_FOUND", 404, "版本不存在")
+    return LatestRelease(tag_name=f"v{version}", name=version)
+
+
 @router.get("/projects/{slug}/releases/{version}")
 def release(slug: str, version: str, request: Request, db: DB, platform: str | None = None):
     row = public_project(db, slug)
@@ -142,12 +175,43 @@ def release(slug: str, version: str, request: Request, db: DB, platform: str | N
     return {"data": release_data(db, value, row), "meta": {"request_id": request.state.request_id}}
 
 
+@router.get(
+    "/projects/{slug}/updates/{platform}/{filename}",
+    response_class=Response,
+    responses={
+        200: {"content": {"application/yaml": {}, "application/json": {}}},
+        307: {"description": "Redirect to the published installer"},
+        404: {"description": "Update file unavailable"},
+    },
+)
+@router.head("/projects/{slug}/updates/{platform}/{filename}", include_in_schema=False)
+def update_file(slug: str, platform: str, filename: str, request: Request, db: DB):
+    project = public_project(db, slug)
+    artifact = request.app.state.releases.generic_update(db, project.id, platform, filename)
+    headers = {"Cache-Control": "no-store"}
+    if artifact.kind == "installer":
+        return RedirectResponse(f"/downloads/{artifact.id}/{filename}", headers=headers)
+    media_type = "application/json" if filename.endswith(".json") else "application/yaml"
+    with request.app.state.artifact_store.open_verified(artifact) as blob:
+        return Response(blob.read(), media_type=media_type, headers=headers)
+
+
 @router.get("/projects/{slug}/channels/{platform}/{arch}/{channel}.json")
-def channel(slug: str, platform: str, arch: str, channel: str, request: Request, db: DB):
+def channel(
+    slug: str, platform: str, arch: str, channel: str, request: Request, response: Response, db: DB
+):
     row = public_project(db, slug)
-    manifest = ReleaseService(None, request.app.state.settings, None).get_channel(
-        db, row.id, platform, arch, channel
-    )
+    releases = request.app.state.releases
+    manifest = releases.get_channel(db, row.id, platform, arch, channel)
+    if platform == "android" and manifest is not None:
+        response.headers["Cache-Control"] = "no-store"
+        if releases.channel_expired(manifest):
+            # End the read snapshot before taking the write lock. Recheck the project and head.
+            db.commit()
+            with write_transaction(request.app.state.sessions) as writer:
+                project = public_project(writer, slug)
+                head = writer.get(ChannelHead, (project.id, platform, arch, channel))
+                manifest = releases.refresh_android_channel(writer, head)
     if manifest is None:
         raise DomainError("NOT_FOUND", 404, "渠道不存在")
     return manifest

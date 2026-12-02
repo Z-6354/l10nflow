@@ -14,7 +14,7 @@ BRANCH_RULES = {"creation", "update", "deletion"}
 
 def _blocked():
     return DomainError(
-        "CONFIG_BLOCKED", 409, "专用构建仓必须支持无绕过权限的不可变工作流标签及保留分支名称"
+        "CONFIG_BLOCKED", 409, "构建仓必须支持无绕过权限的不可变工作流标签及保留分支名称"
     )
 
 
@@ -36,21 +36,28 @@ def _ruleset(client, repo, token, target, *, create, guard):
     matches = [row for row in rows if row.get("name") == name]
     if not matches and create:
         guard()
-        matches = [
-            client.json(
-                "POST",
-                base,
-                token,
-                body={
-                    "name": name,
-                    "target": target,
-                    "enforcement": "active",
-                    "bypass_actors": [],
-                    "conditions": {"ref_name": scope},
-                    "rules": [{"type": value} for value in sorted(rules)],
-                },
-            )
-        ]
+        try:
+            matches = [
+                client.json(
+                    "POST",
+                    base,
+                    token,
+                    body={
+                        "name": name,
+                        "target": target,
+                        "enforcement": "active",
+                        "bypass_actors": [],
+                        "conditions": {"ref_name": scope},
+                        "rules": [{"type": value} for value in sorted(rules)],
+                    },
+                )
+            ]
+        except DomainError as error:
+            if error.code != "REPOSITORY_CONFLICT":
+                raise
+            # Another project may have installed the shared repository ruleset first.
+            rows = client.pages(base + f"?includes_parents=false&targets={target}", token)
+            matches = [row for row in rows if row.get("name") == name]
     if len(matches) != 1 or type(matches[0].get("id")) is not int:
         raise _blocked()
     rule = client.json("GET", f"{base}/{matches[0]['id']}", token)
@@ -92,6 +99,6 @@ def trusted_workflow_tag(client, repo, token, head, *, create, guard):
         or (ref.get("object") or {}).get("type") != "commit"
         or ref["object"].get("sha") != head
     ):
-        raise DomainError("SOURCE_CONFLICT", 409, "不可变 Windows 工作流标签已变化或不存在")
+        raise DomainError("SOURCE_CONFLICT", 409, "不可变构建工作流标签已变化或不存在")
     guard()
     return name
