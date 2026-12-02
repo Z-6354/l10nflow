@@ -7,7 +7,7 @@ from sqlalchemy import select
 from l10n_platform.release import versioning
 from l10n_platform.storage.models import Admin, BuildJob, Deployment, LoginThrottle
 from l10n_platform.storage.transactions import write_transaction
-from tests.conftest import BOOTSTRAP, PASSWORD
+from conftest import BOOTSTRAP, PASSWORD
 
 PREFIX = "/api/admin/v1"
 
