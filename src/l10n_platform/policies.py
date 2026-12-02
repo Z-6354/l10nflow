@@ -1,12 +1,11 @@
 """Validated, deployment-owned localization and release rules."""
 
-import os
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from l10n_platform.builtin_resources import load_yaml, resource_path
+from l10n_platform.builtin_resources import config_override, load_json, load_yaml
 
 LOCALE_PATTERN = r"^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
 ARCH_PATTERN = r"^[A-Za-z0-9_-]+$"
@@ -120,11 +119,15 @@ class ReleaseRules(Rules):
         return self
 
 
-LOCALIZATION = LocalizationRules.model_validate(load_yaml("config/localization.yaml"))
-T3 = T3Rules.model_validate(
-    json.loads(resource_path("config/t3code_catalogs.json").read_text(encoding="utf-8"))
+LOCALIZATION = LocalizationRules.model_validate(
+    load_yaml("config/localization.yaml", config_override("LOCALIZATION_CONFIG"))
 )
-RELEASE = ReleaseRules.model_validate(load_yaml("config/release_rules.yaml"))
+T3 = T3Rules.model_validate(
+    load_json("config/t3code_catalogs.json", config_override("T3CODE_CATALOGS"))
+)
+RELEASE = ReleaseRules.model_validate(
+    load_yaml("config/release_rules.yaml", config_override("RELEASE_RULES"))
+)
 
 
 def locale_name(locale: str, *, native: bool = False) -> str:

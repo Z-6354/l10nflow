@@ -28,8 +28,11 @@ if (request.protocol !== "extractor.v1") {
 const root = path.resolve(String(request.source_root || ""));
 const platforms = new Set(Array.isArray(request.platforms) ? request.platforms : []);
 
-// Resolve adapter policy relative to the bridge, independently of the upstream cwd.
-const policy = JSON.parse(fs.readFileSync(new URL("../../config/t3code_catalogs.json", import.meta.url), "utf8"));
+// The service supplies its validated policy. Direct CLI calls use the bundled policy.
+const policy = JSON.parse(
+  process.env.L10NFLOW_EXTRACTOR_CATALOGS ??
+  fs.readFileSync(new URL("../../config/t3code_catalogs.json", import.meta.url), "utf8"),
+);
 const CATALOGS = Object.entries(policy.contexts).map(([file, context]) => ({
   context,
   file,

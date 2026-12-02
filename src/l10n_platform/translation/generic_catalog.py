@@ -17,7 +17,7 @@ MAX_CATALOG_BYTES = RULES.max_bytes
 MAX_CATALOGS = RULES.max_catalogs
 PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
 EXTENSIONS = {".json", ".yaml", ".yml", ".po"}
-LOCALE_DIRS = frozenset(RULES.directories)
+LOCALE_DIRS = tuple(tuple(directory.split("/")) for directory in RULES.directories)
 SOURCE_LOCALES = frozenset(RULES.source_locales)
 
 
@@ -33,7 +33,12 @@ def target_path(path, locale=LOCALIZATION.default_locale):
     if any(part.startswith(".") for part in parts):
         return None
     source = PurePosixPath(path)
-    if source.suffix not in EXTENSIONS or not LOCALE_DIRS.intersection(parts[:-1]):
+    parents = tuple(parts[:-1])
+    if source.suffix not in EXTENSIONS or not any(
+        parents[start : start + len(directory)] == directory
+        for directory in LOCALE_DIRS
+        for start in range(len(parents) - len(directory) + 1)
+    ):
         return None
     if source.stem in SOURCE_LOCALES:
         return str(source.with_name(locale + source.suffix))

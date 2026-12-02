@@ -35,6 +35,14 @@ class AndroidUpdateConfig:
     project_id: str | None = None
     build_version: str | None = None
 
+    @property
+    def channel_arch(self):
+        match = re.search(
+            r"/channels/android/([A-Za-z0-9_-]{1,32})/stable\.json$",
+            urlsplit(self.channel_url).path,
+        )
+        return match.group(1) if match else None
+
     def validate(self):
         parsed = urlsplit(self.channel_url)
         if (
@@ -52,7 +60,14 @@ class AndroidUpdateConfig:
         if self.public_key_pem is not None:
             if self.project_id is None or not re.fullmatch(r"[a-zA-Z0-9-]+", self.project_id):
                 raise DomainError("CONFIG_INVALID", 422, "Android 签名更新缺少有效的项目 ID")
-            if not re.fullmatch(r"1\.0\.[1-9][0-9]{0,8}", self.build_version or ""):
+            if self.channel_arch is None:
+                raise DomainError("CONFIG_INVALID", 422, "Android 签名更新渠道路径无效")
+            if (
+                not re.fullmatch(
+                    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.[1-9][0-9]{0,8}", self.build_version or ""
+                )
+                or len(self.build_version) > 32
+            ):
                 raise DomainError("CONFIG_INVALID", 422, "Android 构建版本无效")
             lines = self.public_key_pem.strip().splitlines()
             try:
@@ -131,8 +146,9 @@ object L10nFlowUpdate {
         Ed25519Verify(publicKey(context)).verify(bytes, canonical(signed).toByteArray(Charsets.UTF_8))
         if (signed.getLong("expires_at") <= System.currentTimeMillis() / 1000) throw SecurityException("expired channel")
         val project = context.resources.getIdentifier("l10nflow_project_id", "string", context.packageName)
+        val arch = context.resources.getIdentifier("l10nflow_channel_arch", "string", context.packageName)
         if (signed.getString("project_id") != context.resources.getString(project) ||
-            signed.getString("platform") != "android" || signed.getString("arch") != "arm64-v8a" ||
+            signed.getString("platform") != "android" || signed.getString("arch") != context.resources.getString(arch) ||
             signed.getString("channel") != "stable") throw SecurityException("wrong channel")
         return signed
     }
@@ -144,8 +160,7 @@ object L10nFlowUpdate {
         thread { checkInBackground(activity) }
     }
 
-    private fun releaseNumber(version: String?): Int? =
-        version?.let { Regex("1\\.0\\.([0-9]+)").matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+    private val releaseVersion = Regex("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.([1-9][0-9]{0,8})")
 
     private fun open(value: String): HttpURLConnection {
         val url = URL(value)
@@ -177,9 +192,10 @@ object L10nFlowUpdate {
                 }
             } finally { connection.disconnect() }
             val signed = verify(context, JSONObject(manifestBytes.toString(Charsets.UTF_8)))
-            val current = releaseNumber(context.packageManager.getPackageInfo(context.packageName, 0).versionName) ?: return
-            val latest = releaseNumber(signed.getJSONObject("release").getString("version")) ?: return
-            if (latest <= current) return
+            val versionName = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: return
+            val current = releaseVersion.matchEntire(versionName)?.groupValues ?: return
+            val latest = releaseVersion.matchEntire(signed.getJSONObject("release").getString("version"))?.groupValues ?: return
+            if (current[1] != latest[1] || current[2] != latest[2] || latest[3].toInt() <= current[3].toInt()) return
             val prefs = context.getSharedPreferences("l10nflow-update", Context.MODE_PRIVATE)
             val sequence = signed.getLong("sequence")
             if (sequence < prefs.getLong("sequence", 1)) return
@@ -319,6 +335,7 @@ def patch_android_source(root: Path, config: AndroidUpdateConfig):
     names = {
         "l10nflow_app_name": localized_name(config.application_name),
         "l10nflow_channel_url": config.channel_url,
+        "l10nflow_channel_arch": config.channel_arch or "",
         "l10nflow_public_key": config.public_key_pem or "",
         "l10nflow_project_id": config.project_id or "",
     }

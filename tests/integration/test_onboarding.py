@@ -10,6 +10,7 @@ from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
 from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
 from l10n_platform.orchestration.scheduler import Scheduler
+from l10n_platform.policies import LOCALIZATION, RELEASE
 from l10n_platform.storage.models import Operation, Project, ResourcePool
 
 PREFIX = "/api/admin/v1"
@@ -27,8 +28,17 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
         )
         monkeypatch.setattr(app.state.settings, "translation_prompts_dir", tmp_path)
     git = m1["git"]
-    path = m1["source"] / "locales/en.json"
-    path.parent.mkdir()
+    catalog_dir = LOCALIZATION.generic_catalog.directories[0]
+    source_path = f"{catalog_dir}/en.json"
+    path = m1["source"] / source_path
+    path.parent.mkdir(parents=True)
+    update_path = "custom/builder.yaml"
+    update_file = m1["source"] / update_path
+    update_file.parent.mkdir(exist_ok=True)
+    update_file.write_text(
+        "release:\n  publish: {provider: generic, url: https://old.example/feed}\n",
+        encoding="utf-8",
+    )
     path.write_text('{"actions": {"save": "Save"}}')
     git("add", ".")
     git("commit", "-m", "Add locale")
@@ -70,7 +80,7 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
                     "truncated": False,
                     "tree": [
                         {
-                            "path": "locales/en.json",
+                            "path": source_path,
                             "type": "blob",
                             "mode": "100644",
                             "size": path.stat().st_size,
@@ -86,7 +96,7 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
     body = {"repository": "example/catalog", "public": public}
     if locale:
         body["locale"] = locale
-    target = f"locales/{locale or 'zh-CN'}.json"
+    target = f"{catalog_dir}/{locale or LOCALIZATION.default_locale}.json"
     response = admin.post(
         f"{PREFIX}/projects/onboard", json=body, headers={"Idempotency-Key": "onboarding-example"}
     )
@@ -159,6 +169,11 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
     assert system.startswith(
         "Translate into fr-CA (fr-CA)." if locale else "You translate user-interface strings"
     )
+    detected = next(step["result"] for step in run["steps"] if step["name"] == "EXTRACT")[
+        "detected_update_sources"
+    ]
+    if catalog_dir == "custom/messages":
+        assert [item["path"] for item in detected] == [update_path]
     receipt = next(step["result"] for step in run["steps"] if step["name"] == "COMMIT")
     assert receipt["source_head"] == head != latest_sha
     assert git("--git-dir", str(m1["target"]), "rev-parse", f"{receipt['candidate_ref']}^") == head
@@ -167,6 +182,7 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
     page = admin.get(f"/api/public/v1/projects/{slug}")
     if public:
         (release,) = page.json()["data"]["current_releases"]
+        assert release["version"] == f"{RELEASE.version_series}.1"
         (artifact,) = release["files"]
         download = admin.get(artifact["url"])
         assert download.status_code == 200

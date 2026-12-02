@@ -80,6 +80,8 @@ PREVIOUS_WORKFLOWS = {
     for platform, blob in LEGACY_PLATFORM_BLOBS.items()
 }
 PREVIOUS_WORKFLOWS[WORKFLOW_PATH].update(PREVIOUS_DISPATCH_BLOBS)
+# Signed Android updates previously used a fixed release series and architecture.
+PREVIOUS_WORKFLOWS[WORKFLOW_PATHS["android"]].add("ad20bc8a13ecbb065ad3a542a6a5fec3db17d748")
 
 
 def _blob_sha(workflow):

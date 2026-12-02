@@ -1,7 +1,6 @@
 """Read only known update settings. Upstream configuration is data, never executed."""
 
 import json
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +9,7 @@ from urllib.parse import urlsplit
 import yaml
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
-from l10n_platform.builtin_resources import load_yaml
+from l10n_platform.builtin_resources import config_override, load_yaml
 from l10n_platform.policies import PositiveInt, Rules, SafePath
 
 
@@ -30,9 +29,8 @@ class UpdateRules(Rules):
     latest_url_suffix: str
 
 
-_override = os.getenv("L10NFLOW_UPDATE_RULES")
 _RULES = UpdateRules.model_validate(
-    load_yaml("config/update_rules.yaml", Path(_override).expanduser() if _override else None)
+    load_yaml("config/update_rules.yaml", config_override("UPDATE_RULES"))
 )
 MAX_CONFIG_BYTES = _RULES.max_config_bytes
 DESKTOP_PACKAGER = _RULES.desktop_packager

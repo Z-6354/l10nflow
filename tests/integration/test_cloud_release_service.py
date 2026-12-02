@@ -127,7 +127,7 @@ def single_platform_candidate(app, m3):
 def test_single_platform_cloud_publish_reads_r2_only_artifact(
     app, single_platform_candidate, payload, configured_name, monkeypatch
 ):
-    asset_name = "windows-x64.exe"
+    asset_name = RELEASE.platforms["windows"].cloud_asset
     if configured_name:
         asset_name = "desktop-installer.exe"
         policy = RELEASE.platforms["windows"].model_copy(update={"cloud_asset": asset_name})
