@@ -3,13 +3,14 @@ import time
 import pytest
 from argon2 import extract_parameters
 from conftest import BOOTSTRAP, PASSWORD
-from sqlalchemy import select
+from sqlalchemy import MetaData, UniqueConstraint, select
 
 from l10n_platform.release import versioning
 from l10n_platform.storage.models import (
     Account,
     Admin,
     BuildJob,
+    Credential,
     Deployment,
     LoginThrottle,
     Provider,
@@ -241,3 +242,63 @@ def test_custom_auth_policy_reaches_setup_login_and_logout(app, client):
         client.post(f"{PREFIX}/sessions", json={"login": "admin", "password": PASSWORD}).status_code
         == 201
     )
+
+
+def test_credentials_paginate_across_equal_priority_in_one_account(app, admin):
+    app.state.vault.initialize(app.state.settings.master_key_file)
+    with write_transaction(app.state.sessions) as db:
+        provider = Provider(
+            name="tie-test",
+            protocol="openai_chat",
+            endpoint="https://example.invalid",
+            created_at=1,
+        )
+        db.add(provider)
+        db.flush()
+        account = Account(provider_id=provider.id, label="tie-test", quota_group="q", created_at=1)
+        db.add(account)
+        db.flush()
+        account_id = account.id
+
+    # Exercise ties in SQLite without changing the production priority constraint.
+    metadata = MetaData()
+    for table in (Account.__table__, Credential.__table__):
+        table.to_metadata(metadata)
+    from l10n_platform.storage.models import VaultSecret
+
+    VaultSecret.__table__.to_metadata(metadata)
+    credentials = metadata.tables["credentials"]
+    credentials.constraints.difference_update(
+        constraint
+        for constraint in list(credentials.constraints)
+        if isinstance(constraint, UniqueConstraint)
+    )
+    with app.state.engine.begin() as connection:
+        Credential.__table__.drop(connection)
+        credentials.create(connection)
+
+    url = f"{PREFIX}/credentials"
+    created = []
+    for index in range(4):
+        response = admin.post(
+            url,
+            json={
+                "account_id": account_id,
+                "priority": 5,
+                "secret": f"fixture-key-{index}",
+            },
+        )
+        assert response.status_code == 201, response.text
+        created.append(response.json()["data"]["id"])
+
+    cursor = None
+    for expected in sorted(created):
+        params = {"limit": 1, **({"cursor": cursor} if cursor else {})}
+        response = admin.get(url, params=params)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert [item["id"] for item in data["data"]] == [expected]
+        cursor = data["meta"].get("next_cursor")
+        assert bool(cursor) == (expected != max(created))
+    old_cursor = f'r1:["{account_id}",5]'
+    assert admin.get(url, params={"cursor": old_cursor}).status_code == 422

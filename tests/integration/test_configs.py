@@ -234,3 +234,67 @@ def test_config_defaults_honor_policies_and_project_onboarding_locale(app, admin
     proj_resp = admin.get(f"{PREFIX}/configs/defaults?project_id={project_id}")
     assert proj_resp.status_code == 200
     assert proj_resp.json()["data"]["translation"]["locale"] == "fr-CA"
+
+
+@pytest.mark.parametrize(
+    ("adapter", "onboarding_locale", "global_locale"),
+    [("generic", "fr-CA", "zh-CN"), ("t3code", "zh-CN", "fr-CA")],
+)
+def test_project_locale_with_global_translation_revision(
+    app, m2, adapter, onboarding_locale, global_locale
+):
+    from test_runs import bind
+
+    from l10n_platform.storage.models import Project, Run
+    from l10n_platform.storage.transactions import write_transaction
+
+    admin, project_id = m2["admin"], m2["project_id"]
+    bind(app, project_id, "a" * 40)
+    with write_transaction(app.state.sessions) as db:
+        project = db.get(Project, project_id)
+        project.adapter_id = adapter
+        project.onboarding = {"locale": onboarding_locale, "catalogs": []}
+    revision = admin.post(
+        f"{PREFIX}/configs/translation/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"locale": global_locale, "max_items": 13}},
+    )
+    assert revision.status_code == 201, revision.text
+
+    effective_url = f"{PREFIX}/projects/{project_id}/configs/effective"
+    inherited = admin.get(effective_url).json()["data"]["translation"]
+    assert inherited["source"] == "global"
+    assert inherited["content"]["max_items"] == 13
+    assert inherited["content"]["locale"] == onboarding_locale
+    assert (
+        admin.get(f"{PREFIX}/configs/effective").json()["data"]["translation"]["content"]["locale"]
+        == global_locale
+    )
+    defaults = admin.get(f"{PREFIX}/configs/defaults", params={"project_id": project_id})
+    assert defaults.json()["data"]["translation"]["locale"] == onboarding_locale
+    assert app.state.translation_service._config(project_id)["locale"] == onboarding_locale
+
+    response = admin.post(
+        f"{PREFIX}/projects/{project_id}/runs", json={"pool_id": m2["pool"]["id"]}
+    )
+    assert response.status_code == 202, response.text
+    run_id = response.json()["data"]["id"]
+    with app.state.sessions() as db:
+        assert db.get(Run, run_id).spec["locale"] == onboarding_locale
+    assert admin.post(f"{PREFIX}/runs/{run_id}/cancel").status_code == 200
+
+    overridden = create_revision(admin, project_id, {"locale": global_locale})
+    assert overridden.status_code == 201, overridden.text
+    effective = admin.get(effective_url).json()["data"]["translation"]
+    assert effective["source"] == "project"
+    assert effective["content"]["locale"] == global_locale
+    assert app.state.translation_service._config(project_id)["locale"] == global_locale
+    response = admin.post(
+        f"{PREFIX}/projects/{project_id}/runs", json={"pool_id": m2["pool"]["id"]}
+    )
+    if adapter == "t3code":
+        assert response.status_code == 409, response.text
+    else:
+        assert response.status_code == 202, response.text
+        with app.state.sessions() as db:
+            assert db.get(Run, response.json()["data"]["id"]).spec["locale"] == global_locale

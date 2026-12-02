@@ -62,7 +62,7 @@ def preview(
         )
     )
     repo_url = binding.url if binding else f"https://github.com/{project.owner}/{project.repo_name}"
-    config = effective_config(db, project.id)["translation"]["content"]
+    config = effective_config(db, project.id)["translation"]
     context = build(
         project,
         release_version=body.release_version,

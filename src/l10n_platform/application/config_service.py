@@ -86,6 +86,7 @@ def append_revision(db, actor, project_id, kind, content, expected):
 
 def effective_config(db, project_id):
     scope_for(db, project_id)
+    project = db.get(Project, project_id) if project_id else None
     result = {}
     for kind in CONFIG_TYPES:
         global_head = get_head(db, None, kind)
@@ -98,6 +99,11 @@ def effective_config(db, project_id):
             "revision_id": chosen.get("id"),
             "digest": chosen.get("digest"),
         }
+        if kind == "translation" and project is not None and chosen["content"] is not None:
+            item = result[kind]
+            # The revision identity is inherited; the digest covers the returned content.
+            content = {**item["content"], "locale": translation_locale(project, item)}
+            item.update(content=content, digest=digest(content))
     return result
 
 
@@ -118,10 +124,12 @@ def history(db, project_id, kind, before, limit):
     ]
 
 
-def translation_locale(project, content=None):
+def translation_locale(project, effective=None):
+    content = effective["content"] if effective and effective["source"] == "project" else None
     if content and content.get("locale"):
         return content["locale"]
-    onboarding_locale = (project.onboarding or {}).get("locale")
-    if onboarding_locale:
+    onboarding = project.onboarding
+    onboarding_locale = onboarding.get("locale") if isinstance(onboarding, dict) else None
+    if isinstance(onboarding_locale, str) and onboarding_locale:
         return onboarding_locale
     return T3.locale if project.adapter_id == "t3code" else LOCALIZATION.default_locale

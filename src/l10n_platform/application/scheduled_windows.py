@@ -1,5 +1,8 @@
 """Persist Windows submission and collection checkpoints inside the localization run."""
 
+import base64
+import binascii
+import hashlib
 import time
 from dataclasses import asdict
 
@@ -9,7 +12,10 @@ from l10n_platform.adapters.github.trusted_hosted_workflow import (
     output_name,
     render_hosted_workflow,
 )
-from l10n_platform.application.candidate_commit import CURRENT_WINDOWS_PACKAGER_POLICY
+from l10n_platform.application.candidate_commit import (
+    CURRENT_WINDOWS_PACKAGER_POLICY,
+    upgrade_windows_patch,
+)
 from l10n_platform.application.windows_build import (
     WindowsBuild,
     WindowsBuildRepository,
@@ -128,8 +134,7 @@ class ScheduledWindows:
                 raise DomainError("CONFIG_INVALID", 409, "Windows 构建仓不可使用上游仓库")
             checkpoint = spec.get(self.checkpoint_key)
             if checkpoint is None:
-                release = versioning.reserve(db, project_id, self.platform)
-                release.release_lock = {"delivery_intent": f"{self.platform}_website"}
+                release = versioning.reserve_hosted_build(db, run, self.platform)
                 checkpoint = {
                     "target": target,
                     "version": release.version,
@@ -193,7 +198,66 @@ class ScheduledWindows:
                         parent = db.get(Run, parent_id)
                         if parent is None or parent.project_id != project_id:
                             raise DomainError("SOURCE_CONFLICT", 409, "共享候选工作不存在")
-                        patch = parent.spec.get("translation_patch")
+                        if patch is None:
+                            patch = parent.spec.get("translation_patch")
+                if (
+                    self.platform == "windows"
+                    and checkpoint.get("candidate_policy")
+                    and patch is not None
+                ):
+                    policy = checkpoint["candidate_policy"]
+                    lock = commit["patch_lock"]
+                    try:
+                        raw_patch = base64.b64decode(patch or "", validate=True)
+                    except (ValueError, binascii.Error):
+                        raw_patch = b""
+                    if hashlib.sha256(raw_patch).hexdigest() == lock.get("patch_sha256"):
+                        if self.release_source is not None:
+                            with self.release_source.open(
+                                project_id,
+                                spec["upstream_release_id"],
+                                head,
+                                guard,
+                                by_sha=True,
+                            ) as repo:
+                                upgraded = upgrade_windows_patch(
+                                    patch,
+                                    policy,
+                                    repo=repo,
+                                    head=head,
+                                    timestamp=lock["timestamp"],
+                                    guard=guard,
+                                    settings=self.settings,
+                                    snapshot_policy=lock.get("snapshot_policy"),
+                                )
+                        else:
+                            upgraded = upgrade_windows_patch(
+                                patch,
+                                policy,
+                                settings=self.settings,
+                                snapshot_policy=lock.get("snapshot_policy"),
+                            )
+                    else:
+                        upgraded = None
+                    if upgraded is not None:
+                        new_patch, new_patch_sha256, new_candidate_sha = upgraded
+                        patch = new_patch
+                        commit = {
+                            **commit,
+                            **(
+                                {"candidate_sha": new_candidate_sha}
+                                if new_candidate_sha is not None
+                                else {}
+                            ),
+                            "patch_lock": {**lock, "patch_sha256": new_patch_sha256},
+                        }
+                        with write_transaction(self.sessions) as db:
+                            current = authorize_run(db)
+                            current.spec = {
+                                **current.spec,
+                                "shared_candidate": commit,
+                                "translation_patch": patch,
+                            }
                 submitted = service.stage_patch(
                     commit,
                     patch,

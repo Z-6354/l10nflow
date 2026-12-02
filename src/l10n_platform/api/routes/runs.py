@@ -105,6 +105,12 @@ def cancel_run(run_id: str, request: Request, db: DB, actor: Actor):
         return result(request, run_data(fresh, run))
 
 
+@router.post("/runs/{run_id}/retry", status_code=202, response_model=Envelope[RunView])
+def retry_run(run_id: str, request: Request, db: DB, actor: Actor):
+    run = request.app.state.runs.retry(db, actor, run_id)
+    return result(request, run_data(db, run))
+
+
 @router.get("/runs/{run_id}/preview/{platform}", response_class=StreamingResponse)
 def download_preview(
     run_id: str, platform: Literal["android", "windows"], request: Request, db: DB, actor: Actor

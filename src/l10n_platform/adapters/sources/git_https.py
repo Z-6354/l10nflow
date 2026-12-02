@@ -142,7 +142,15 @@ class GitHttpsSource:
         raise last or DomainError("NETWORK_UNAVAILABLE", 503, "无可用 Git 出口", retryable=True)
 
     def fetch_release(
-        self, directory, upstream_url, tag, expected_sha, *, branch=False, paths=None
+        self,
+        directory,
+        upstream_url,
+        tag,
+        expected_sha,
+        *,
+        branch=False,
+        paths=None,
+        by_sha=False,
     ):
         """Fetch one tag into a fresh directory and reject a moved or non-commit tag."""
         if not REPOSITORY.fullmatch(upstream_url) or not SHA.fullmatch(expected_sha):
@@ -174,7 +182,7 @@ class GitHttpsSource:
                 *filters,
                 "--",
                 remote,
-                expected_sha if branch else ref,
+                expected_sha if (branch or by_sha) else ref,
             ],
             cwd=directory,
         )

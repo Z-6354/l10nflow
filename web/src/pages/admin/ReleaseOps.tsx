@@ -45,7 +45,7 @@ export function ReleaseOps({ project }: { project: Project }) {
   const [builds, setBuilds] = useState<Build[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [deployments, setDeployments] = useState<Deployment[]>([]);
-  const [version, setVersion] = useState("");
+  const [releaseId, setReleaseId] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [source, setSource] = useState(() => headSha(project));
   const [platform, setPlatform] = useState(project.platforms[0] ?? "web");
@@ -73,7 +73,7 @@ export function ReleaseOps({ project }: { project: Project }) {
     setBuilds(buildRows);
     setChannels(channelRows);
     setDeployments(deploymentRows);
-    setVersion((current) =>
+    setReleaseId((current) =>
       releaseRows.some((row) => row.id === current)
         ? current
         : (releaseRows[0]?.id ?? ""),
@@ -98,15 +98,40 @@ export function ReleaseOps({ project }: { project: Project }) {
     };
   }, [load]);
 
+  const current = releases.find((row) => row.id === releaseId);
+  const selectedLegacyPlatform = project.platforms.includes(platform)
+    ? platform
+    : (project.platforms[0] ?? "web");
+  const targetPlatform =
+    current?.platform && current.platform !== "legacy"
+      ? current.platform
+      : selectedLegacyPlatform;
+  const platformOptions =
+    current?.platform &&
+    current.platform !== "legacy" &&
+    !project.platforms.includes(current.platform)
+      ? [current.platform, ...project.platforms]
+      : project.platforms;
+
   useEffect(() => {
     const match = channels.find(
       (row) =>
-        row.platform === platform &&
+        row.platform === targetPlatform &&
         row.arch === arch &&
         row.channel === channel,
     );
     setSequence(String(match?.sequence ?? 0));
-  }, [channels, platform, arch, channel]);
+  }, [channels, targetPlatform, arch, channel]);
+
+  useEffect(() => {
+    if (
+      current?.platform &&
+      current.platform !== "legacy" &&
+      project.platforms.includes(current.platform)
+    ) {
+      setPlatform(current.platform);
+    }
+  }, [current?.id, current?.platform, project.platforms]);
 
   useEffect(() => {
     if (source) return;
@@ -114,7 +139,6 @@ export function ReleaseOps({ project }: { project: Project }) {
     if (value) setSource(value);
   }, [project, source]);
 
-  const current = releases.find((row) => row.id === version);
   const releaseArtifacts = current
     ? artifacts.filter((row) => row.release_id === current.id)
     : [];
@@ -182,27 +206,34 @@ export function ReleaseOps({ project }: { project: Project }) {
   }
 
   async function createBuild() {
-    const created = await api<Build>(`/projects/${project.id}/builds`, {
-      method: "POST",
-      body: {
-        release_version: version,
-        platform,
-        arch,
-        candidate_sha: source,
-        toolchain_digest: toolchain,
-        kind: "web_bundle",
-      },
-    });
-    await api(`/builds/${created.id}/run`, { method: "POST" });
+    if (!current) return;
+    await act(async () => {
+      const created = await api<Build>(`/projects/${project.id}/builds`, {
+        method: "POST",
+        body: {
+          release_id: current.id,
+          release_version: current.version,
+          platform: targetPlatform,
+          arch,
+          candidate_sha: source,
+          toolchain_digest: toolchain,
+          kind: "web_bundle",
+        },
+      });
+      await api(`/builds/${created.id}/run`, { method: "POST" });
+    }, "构建任务已提交并执行。");
   }
 
   async function publishChannel() {
     if (!current) return;
     await act(
       () =>
-        api(`/projects/${project.id}/channels/${platform}/${arch}/${channel}`, {
+        api(
+          `/projects/${project.id}/channels/${targetPlatform}/${arch}/${channel}`,
+          {
           method: "POST",
           body: {
+            release_id: current.id,
             release_version: current.version,
             artifact_ids: selected.filter((id) =>
               finalArtifacts.some((row) => row.id === id),
@@ -288,8 +319,19 @@ export function ReleaseOps({ project }: { project: Project }) {
                   <label>
                     当前版本
                     <select
-                      value={version}
-                      onChange={(e) => setVersion(e.target.value)}
+                      value={releaseId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setReleaseId(nextId);
+                        const match = releases.find((row) => row.id === nextId);
+                        if (
+                          match?.platform &&
+                          match.platform !== "legacy" &&
+                          project.platforms.includes(match.platform)
+                        ) {
+                          setPlatform(match.platform);
+                        }
+                      }}
                     >
                       {releases.map((row) => (
                         <option key={row.id} value={row.id}>
@@ -377,12 +419,13 @@ export function ReleaseOps({ project }: { project: Project }) {
                 <label>
                   平台
                   <select
-                    value={platform}
+                    value={targetPlatform}
+                    disabled={Boolean(current && current.platform !== "legacy")}
                     onChange={(e) => setPlatform(e.target.value)}
                   >
-                    {project.platforms.map((value) => (
+                    {platformOptions.map((value) => (
                       <option key={value} value={value}>
-                        {platformNames[value]}
+                        {platformNames[value] ?? value}
                       </option>
                     ))}
                   </select>
@@ -405,10 +448,8 @@ export function ReleaseOps({ project }: { project: Project }) {
               <div className="form-actions">
                 <button
                   className="primary"
-                  disabled={busy || !version || source.length !== 40}
-                  onClick={() =>
-                    void act(createBuild, "构建任务已提交并执行。")
-                  }
+                  disabled={busy || !current || source.length !== 40}
+                  onClick={() => void createBuild()}
                 >
                   <Boxes size={16} />
                   构建并验收
@@ -442,12 +483,13 @@ export function ReleaseOps({ project }: { project: Project }) {
               <label>
                 平台
                 <select
-                  value={platform}
+                  value={targetPlatform}
+                  disabled={Boolean(current && current.platform !== "legacy")}
                   onChange={(e) => setPlatform(e.target.value)}
                 >
-                  {project.platforms.map((value) => (
+                  {platformOptions.map((value) => (
                     <option key={value} value={value}>
-                      {platformNames[value]}
+                      {platformNames[value] ?? value}
                     </option>
                   ))}
                 </select>

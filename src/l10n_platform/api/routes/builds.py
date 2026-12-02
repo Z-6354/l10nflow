@@ -37,6 +37,7 @@ def create_build(project_id: str, body: BuildInput, request: Request, db: DB, ac
         body.candidate_sha,
         body.toolchain_digest,
         body.kind,
+        release_id=body.release_id,
     )
     audit(
         db,

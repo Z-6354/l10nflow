@@ -16,7 +16,7 @@ class UpstreamReleaseSource:
         self.source_factory = source_factory
 
     @contextmanager
-    def open(self, project_id, release_id, sha, guard, *, paths=None):
+    def open(self, project_id, release_id, sha, guard, *, paths=None, by_sha=False):
         with self.sessions() as db:
             release = db.get(UpstreamRelease, (project_id, release_id))
             project = db.get(Project, project_id)
@@ -58,6 +58,7 @@ class UpstreamReleaseSource:
                 sha,
                 **({"branch": True} if branch else {}),
                 **({"paths": paths} if paths is not None else {}),
+                **({"by_sha": True} if by_sha else {}),
             )
             guard()
             yield directory

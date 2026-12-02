@@ -2,13 +2,15 @@ import hashlib
 import re
 import time
 
+from sqlalchemy import select
+
 from l10n_platform.adapters.github.trusted_hosted_workflow import (
     BUILD_KINDS,
     output_name,
 )
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import versioning
-from l10n_platform.storage.models import BuildJob, Project, Release
+from l10n_platform.storage.models import BuildJob, Project, Release, Run
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.toolchains import build_arches
 
@@ -56,6 +58,8 @@ class BuildService:
         candidate_sha,
         toolchain_digest,
         kind="web_bundle",
+        *,
+        release_id=None,
     ):
         if db.get(Project, project_id) is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
@@ -65,7 +69,9 @@ class BuildService:
             raise DomainError("SOURCE_INVALID", 409, "候选提交无效")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", toolchain_digest):
             raise DomainError("CONFIG_INVALID", 422, "工具链摘要无效")
-        release = versioning.require(db, project_id, release_version, platform)
+        release = versioning.require(
+            db, project_id, release_version, platform, release_id=release_id
+        )
         now = int(time.time())
         job = BuildJob(
             project_id=project_id,
@@ -97,6 +103,15 @@ class BuildService:
                 raise DomainError("NOT_FOUND", 404, "构建任务不存在")
             if job.state in ("VERIFIED", "RUNNING"):
                 raise DomainError("PRECONDITION_FAILED", 409, "构建任务不可重复执行")
+            # A failed hosted build can share its reservation with a new run. Replay
+            # must go through the scheduler's checkpoint and lease, never the generic runner.
+            checkpoint_job = Run.spec[f"{job.platform}_build"]["job_id"].as_string()
+            if db.scalar(
+                select(Run.id)
+                .where(Run.project_id == job.project_id, checkpoint_job == job.id)
+                .limit(1)
+            ):
+                raise DomainError("PRECONDITION_FAILED", 409, "托管构建任务需通过本地化运行重试")
             job.state, job.attempts = "RUNNING", job.attempts + 1
             job.updated_at = int(time.time())
             snapshot = {

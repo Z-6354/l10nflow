@@ -147,16 +147,36 @@ def publish_release(
             publish_key = f"{platform}_publish"
             for run in db.scalars(select(Run).where(Run.project_id == project_id)):
                 built = (run.spec or {}).get(f"{platform}_build") or {}
-                if built.get("version") == release.version:
-                    run.spec = {
-                        **run.spec,
-                        publish_key: {
-                            "version": release.version,
-                            "artifact_id": artifact_id,
-                            "manifest": outcome["manifest"],
-                            "state": "PUBLISHED",
-                        },
+                if built.get("version") != release.version:
+                    continue
+                if job_id := built.get("job_id"):
+                    job = db.get(BuildJob, job_id)
+                    result_json = (job.result_json or {}) if job is not None else {}
+                    artifact_ids = {
+                        item.get("artifact_id")
+                        for item in (result_json.get("artifacts") or ())
+                        if isinstance(item, dict)
                     }
+                    if result_json.get("artifact_id"):
+                        artifact_ids.add(result_json["artifact_id"])
+                    if (
+                        job is None
+                        or job.state != "VERIFIED"
+                        or job.release_id != release.id
+                        or artifact_id not in artifact_ids
+                    ):
+                        continue
+                elif run.state in {"FAILED", "CANCELLED"}:
+                    continue
+                run.spec = {
+                    **run.spec,
+                    publish_key: {
+                        "version": release.version,
+                        "artifact_id": artifact_id,
+                        "manifest": outcome["manifest"],
+                        "state": "PUBLISHED",
+                    },
+                }
             audit(
                 db,
                 actor.id,
@@ -174,22 +194,30 @@ def publish_release(
         record = lock.get("hosted_download") or {}
         expected_artifacts = [record.get("artifact_id")]
         receipt = None
+        matched_run = None
         for run in db.scalars(select(Run).where(Run.project_id == project_id)):
             checkpoint = (run.spec or {}).get("android_publish") or {}
             if checkpoint.get("version") == release.version and checkpoint.get(
                 "artifact_id"
             ) == record.get("artifact_id"):
                 receipt = checkpoint.get("manifest")
+                matched_run = run
                 break
         if release.state == "PUBLISHED":
+            accepted_shas = {release.source_sha}
+            if migrated := lock.get("migrated_from_source_sha"):
+                accepted_shas.add(migrated)
             if (
-                (body.source_sha is not None and body.source_sha != release.source_sha)
+                (body.source_sha is not None and body.source_sha not in accepted_shas)
                 or body.artifact_ids != expected_artifacts
                 or not isinstance(receipt, dict)
             ):
                 raise DomainError("SOURCE_CONFLICT", 409, "Android 发布重放输入与不可变回执不一致")
             return result(request, release_data(release))
-        if body.source_sha not in (None, release.source_sha):
+        expected_upstream = (
+            versioning.upstream_sha(matched_run) if matched_run is not None else release.source_sha
+        )
+        if body.source_sha not in (None, release.source_sha, expected_upstream):
             raise DomainError("SOURCE_CONFLICT", 409, "Android 发行来源未锁定")
         project = db.get(Project, project_id)
         if project is None or not project.enabled or project.page_visibility != "public":
@@ -200,10 +228,22 @@ def publish_release(
             or artifact.id != record.get("artifact_id")
             or artifact.release_id != release.id
             or artifact.stage != "final"
-            or artifact.candidate_sha != release.source_sha
+            or artifact.project_id != release.project_id
+            or artifact.kind != record.get("kind")
+            or artifact.sha256 != record.get("sha256")
+            or not record.get("candidate_sha")
+            or artifact.candidate_sha != record["candidate_sha"]
         ):
             raise DomainError("ARTIFACT_MISMATCH", 409, "Android 制品与发行锁不一致")
         artifact.visibility = "public"
+        if expected_upstream and expected_upstream != release.source_sha:
+            release.release_lock = {
+                **lock,
+                "migrated_from_source_sha": release.source_sha,
+            }
+            release.source_sha = expected_upstream
+        elif expected_upstream:
+            release.source_sha = expected_upstream
         release.state, release.published_at = "PUBLISHED", int(time.time())
         from l10n_platform.policies import resolve_channel_arch
 
@@ -480,6 +520,7 @@ def publish_channel(
         artifacts,
         body.compatibility,
         body.expected_sequence,
+        release_id=body.release_id,
     )
     audit(
         db,

@@ -27,6 +27,7 @@ export type PublicFile = {
 };
 export type PublicRelease = {
   version: string;
+  platform: string;
   source_sha: string | null;
   published_at: number;
   files: PublicFile[];

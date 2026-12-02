@@ -485,6 +485,46 @@ def _seed_hosted_publish_run(app, admin, project_id, platform, payload, *, mode=
     return run_id, version, artifact_id
 
 
+def test_android_hosted_approval_locks_build_candidate_and_signs_upstream(app, m3, client):
+    from l10n_platform.application.run_service import RunDeferred
+
+    admin, project_id = m3["admin"], m3["project_id"]
+    run_id, version, artifact_id = _seed_hosted_publish_run(
+        app, admin, project_id, "android", b"hosted-apk", mode="manual"
+    )
+    with pytest.raises(RunDeferred, match="ANDROID_APPROVAL_PENDING"):
+        app.state.runs._publish_android(run_id, 1)
+
+    upstream, candidate = "a" * 40, "b" * 40
+    url = f"{PREFIX}/projects/{project_id}/releases/{version}/publish"
+    body = {"platform": "android", "artifact_ids": [artifact_id], "source_sha": upstream}
+    assert admin.post(url, json={**body, "source_sha": candidate}).status_code == 409
+    with write_transaction(app.state.sessions) as db:
+        db.get(Artifact, artifact_id).candidate_sha = "c" * 40
+    assert admin.post(url, json=body).status_code == 409
+    with write_transaction(app.state.sessions) as db:
+        db.get(Artifact, artifact_id).candidate_sha = candidate
+    approved = admin.post(url, json=body)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["data"]["source_sha"] == upstream
+    assert admin.post(url, json=body).status_code == 200
+    channel = client.get("/api/public/v1/projects/t3code/channels/android/arm64-v8a/stable.json")
+    signed = app.state.releases.verify(channel.json(), app.state.releases.public_key_pem())
+    assert signed["release"]["upstream_commit"] == upstream
+    public = client.get("/api/public/v1/projects/t3code").json()["data"]["current_releases"]
+    assert public[0]["source_sha"] == upstream
+
+    # Simulate a pre-fix release row and verify that reading it leaves the receipt intact.
+    with write_transaction(app.state.sessions) as db:
+        versioning.require(db, project_id, version, "android").source_sha = candidate
+    historical = client.get("/api/public/v1/projects/t3code").json()["data"]["current_releases"]
+    assert historical[0]["source_sha"] == upstream
+    channel_url = "/api/public/v1/projects/t3code/channels/android/arm64-v8a/stable.json"
+    assert client.get(channel_url).json() == channel.json()
+    with app.state.sessions() as db:
+        assert versioning.require(db, project_id, version, "android").source_sha == candidate
+
+
 def test_android_publish_retry_renews_only_its_active_release(app, m3, monkeypatch):
     run_id, _, _ = _seed_hosted_publish_run(
         app, m3["admin"], m3["project_id"], "android", b"hosted-apk"
@@ -548,6 +588,7 @@ def test_hosted_web_and_linux_publish_signed_channels_and_survive_retries(
     public_pem.write_bytes(app.state.releases.public_key_pem())
     signed = verify_manifest(channel.content, public_pem, platform=platform)
     assert signed["sequence"] == 1
+    assert signed["release"]["upstream_commit"] == "a" * 40
     assert signed["release"]["version"] == version
     expected_kind = "web_bundle" if platform == "web" else "installer"
     entry = next(item for item in signed["artifacts"] if item["kind"] == expected_kind)
@@ -609,3 +650,76 @@ def test_hosted_web_and_linux_manual_publish_signs_channel_and_rolls_back_on_mis
     assert channel.status_code == 200, channel.text
     assert channel.json()["signed"]["sequence"] == 1
     assert channel.json()["signed"]["release"]["version"] == version
+
+
+def test_public_project_includes_older_platform_and_orders_by_published_at(app, client, m3):
+    from l10n_platform.storage.models import Project, Release
+    from l10n_platform.storage.transactions import write_transaction
+
+    project_id = m3["project_id"]
+    with write_transaction(app.state.sessions) as db:
+        proj = db.get(Project, project_id)
+        proj.page_visibility = "public"
+        proj.enabled = True
+        proj.platforms = ["web", "linux", "windows"]
+        proj_slug = proj.slug
+        db.add(
+            Release(
+                project_id=project_id,
+                platform="windows",
+                version="1.0.1",
+                source_sha="w" * 40,
+                state="PUBLISHED",
+                created_at=100,
+                published_at=100,
+            )
+        )
+        for i in range(1, 23):
+            db.add(
+                Release(
+                    project_id=project_id,
+                    platform="web",
+                    version=f"1.0.{i}",
+                    source_sha="b" * 40,
+                    state="PUBLISHED",
+                    created_at=200 + i,
+                    published_at=200 + i,
+                )
+            )
+        # Same-second creation for linux 1.0.1 and 1.0.2, but 1.0.2 published later.
+        db.add(
+            Release(
+                id="ffffffff-ffff-ffff-ffff-ffffffffffff",
+                project_id=project_id,
+                platform="linux",
+                version="1.0.1",
+                source_sha="c" * 40,
+                state="PUBLISHED",
+                created_at=500,
+                published_at=500,
+            )
+        )
+        db.add(
+            Release(
+                id="00000000-0000-0000-0000-000000000001",
+                project_id=project_id,
+                platform="linux",
+                version="1.0.2",
+                source_sha="d" * 40,
+                state="PUBLISHED",
+                created_at=500,
+                published_at=501,
+            )
+        )
+
+    page = client.get(f"/api/public/v1/projects/{proj_slug}")
+    assert page.status_code == 200, page.text
+    releases = page.json()["data"]["current_releases"]
+    by_platform = {}
+    for item in releases:
+        by_platform.setdefault(item["platform"], item)
+    assert "windows" in by_platform
+    assert by_platform["windows"]["version"] == "1.0.1"
+    assert by_platform["linux"]["version"] == "1.0.2"
+    stamps = [item["published_at"] or item["created_at"] for item in releases]
+    assert stamps == sorted(stamps, reverse=True)

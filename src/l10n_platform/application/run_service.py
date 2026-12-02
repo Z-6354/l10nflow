@@ -144,9 +144,7 @@ class RunService:
         if project is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
         if locale is None:
-            locale = translation_locale(
-                project, effective_config(db, project_id)["translation"]["content"]
-            )
+            locale = translation_locale(project, effective_config(db, project_id)["translation"])
         if project.adapter_id == "t3code" and locale != T3.locale:
             raise DomainError("CAPABILITY_MISSING", 409, "T3 适配器不支持此目标语言")
         if upstream_release is not None and upstream_release.project_id != project_id:
@@ -1193,9 +1191,9 @@ class RunService:
             upstream = repository_name(project.upstream_url)
             if upstream is None or f"{selected.owner}/{selected.name}".casefold() == upstream:
                 raise DomainError("CONFIG_INVALID", 409, "独立构建仓不可使用上游仓库")
+            checkpoint = run.spec.get(key)
             if checkpoint is None:
-                release = versioning.reserve(db, project_id, platform)
-                release.release_lock = {"delivery_intent": f"{platform}_website"}
+                release = versioning.reserve_hosted_build(db, run, platform)
                 checkpoint = {
                     "target": asdict(selected),
                     "version": release.version,
@@ -1383,6 +1381,8 @@ class RunService:
                 artifact = db.get(Artifact, checkpoint["artifact_id"])
                 if artifact is None or artifact.release_id != release.id:
                     raise DomainError("ARTIFACT_MISMATCH", 409, "Android 发布检查点不一致")
+                if release.state == "RESERVED":
+                    release.source_sha = versioning.upstream_sha(run)
             else:
                 artifact = db.get(Artifact, built_artifact_id)
                 if (
@@ -1404,7 +1404,7 @@ class RunService:
                         or release.platform != "android"
                     ):
                         raise DomainError("ARTIFACT_MISMATCH", 409, "Android 构建发行不一致")
-                release.source_sha = artifact.candidate_sha or run.spec["source_head"]
+                release.source_sha = versioning.upstream_sha(run)
                 release.release_lock = {
                     "delivery_intent": "android_website",
                     "hosted_download": {
@@ -1898,3 +1898,133 @@ class RunService:
             cleanup_run_workspace(db, self.settings, run)
             audit(db, actor, "LOCALIZATION_RUN_CANCELLED", run_id, run.project_id, {})
             return run
+
+    def retry(self, db, actor, run_id):
+        """Retry a failed run, reusing shared localization and upstream platform bindings."""
+        run = db.get(Run, run_id, populate_existing=True)
+        if run is None:
+            raise DomainError("NOT_FOUND", 404, "运行不存在")
+        if run.state != "FAILED":
+            raise DomainError("PRECONDITION_FAILED", 409, "仅失败的运行支持重试")
+        project = db.get(Project, run.project_id)
+        if project is None:
+            raise DomainError("NOT_FOUND", 404, "项目不存在")
+        spec = dict(run.spec or {})
+        scheduled_platform = spec.get("scheduled_platform")
+        upstream_release_id = spec.get("upstream_release_id")
+        if spec.get("shared_run_id") and scheduled_platform and upstream_release_id is not None:
+            active = db.scalars(
+                select(Run).where(Run.project_id == run.project_id, Run.state.in_(ACTIVE))
+            )
+            for other in active:
+                other_platforms = (
+                    {other.spec["scheduled_platform"]}
+                    if other.spec.get("scheduled_platform")
+                    else set(other.spec.get("platforms") or project.platforms)
+                )
+                if scheduled_platform in other_platforms:
+                    raise DomainError("OPERATION_RUNNING", 409, "已有重叠的本地化运行正在进行")
+            now = int(time.time())
+            child_spec = {
+                key: spec[key]
+                for key in (
+                    "shared_run_id",
+                    "upstream_release_id",
+                    "source_head",
+                    "source_digest",
+                    "build_execution",
+                    "locale",
+                    "platforms",
+                    "scheduled_platform",
+                    "steps",
+                    "shared_candidate",
+                    "candidate_destination",
+                    "write_summary",
+                    "frozen_catalogs",
+                    "translation_patch",
+                )
+                if key in spec
+            }
+            steps = tuple(child_spec.get("steps") or ())
+            if not steps:
+                raise DomainError("CONFIG_INVALID", 409, "失败运行缺少可重试步骤")
+            retried = Run(
+                project_id=run.project_id,
+                kind=run.kind,
+                state="PENDING",
+                phase="QUEUED",
+                spec=child_spec,
+                created_by=run.created_by,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(retried)
+            db.flush()
+            for position, name in enumerate(steps, 1):
+                db.add(
+                    RunStep(
+                        run_id=retried.id,
+                        project_id=run.project_id,
+                        name=name,
+                        position=position,
+                        state="PENDING",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            link = db.get(
+                UpstreamPlatformRun,
+                (run.project_id, upstream_release_id, scheduled_platform),
+            )
+            if link is not None:
+                if link.run_id != run.id:
+                    raise DomainError("CONFLICT", 409, "该运行已有更新的重试记录")
+                link.run_id = retried.id
+            else:
+                db.add(
+                    UpstreamPlatformRun(
+                        project_id=run.project_id,
+                        github_release_id=upstream_release_id,
+                        platform=scheduled_platform,
+                        run_id=retried.id,
+                    )
+                )
+            audit(
+                db,
+                actor.id if hasattr(actor, "id") else str(actor),
+                "LOCALIZATION_RUN_RETRIED",
+                retried.id,
+                run.project_id,
+                {"retried_from": run.id, "platform": scheduled_platform},
+            )
+            db.flush()
+            return retried
+        upstream = (
+            db.get(UpstreamRelease, (run.project_id, upstream_release_id))
+            if upstream_release_id is not None
+            else None
+        )
+        pool_id = spec.get("pool_id") or (
+            (effective_config(db, run.project_id)["schedule"]["content"] or {}).get(
+                "localization_pool_id"
+            )
+        )
+        retried = self.enqueue(
+            db,
+            actor,
+            run.project_id,
+            pool_id,
+            spec.get("locale"),
+            upstream_release=upstream,
+            platform=scheduled_platform,
+        )
+        if upstream_release_id is not None:
+            for link in db.scalars(
+                select(UpstreamPlatformRun).where(
+                    UpstreamPlatformRun.project_id == run.project_id,
+                    UpstreamPlatformRun.github_release_id == upstream_release_id,
+                    UpstreamPlatformRun.run_id == run.id,
+                )
+            ):
+                link.run_id = retried.id
+        return retried

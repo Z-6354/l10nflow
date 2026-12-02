@@ -14,8 +14,16 @@ from l10n_platform.api.pagination import (
 )
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.release.versioning import upstream_sha
 from l10n_platform.release.windows_download import download_record
-from l10n_platform.storage.models import Artifact, ChannelHead, Project, Release, RepositoryBinding
+from l10n_platform.storage.models import (
+    Artifact,
+    ChannelHead,
+    Project,
+    Release,
+    RepositoryBinding,
+    Run,
+)
 from l10n_platform.storage.transactions import write_transaction
 
 router = APIRouter(prefix="/api/public/v1", tags=["public"])
@@ -26,6 +34,28 @@ def public_project(db, slug):
     if not project or project.page_visibility != "public" or not project.enabled:
         raise DomainError("NOT_FOUND", 404, "项目不存在")
     return project
+
+
+def _published_source_sha(db, release, download):
+    # Historical Android releases stored the candidate in source_sha. Recover the
+    # upstream SHA from the matching publication receipt without rewriting signed feeds.
+    if (
+        (release.release_lock or {}).get("delivery_intent") != "android_website"
+        or not download.get("artifact_id")
+        or not release.source_sha
+        or release.source_sha != download.get("candidate_sha")
+    ):
+        return release.source_sha
+    receipt = Run.spec["android_publish"]
+    runs = db.scalars(
+        select(Run).where(
+            Run.project_id == release.project_id,
+            receipt["artifact_id"].as_string() == download["artifact_id"],
+            receipt["version"].as_string() == release.version,
+        )
+    )
+    sources = {upstream_sha(run) for run in runs if run.spec.get("source_head")}
+    return sources.pop() if len(sources) == 1 else release.source_sha
 
 
 def release_data(db, release, project):
@@ -49,7 +79,7 @@ def release_data(db, release, project):
     return {
         "version": release.version,
         "platform": release.platform,
-        "source_sha": release.source_sha,
+        "source_sha": _published_source_sha(db, release, download),
         "published_at": release.published_at or release.created_at,
         "files": [
             {
@@ -78,6 +108,7 @@ def project(
             RepositoryBinding.project_id == row.id, RepositoryBinding.role == "source"
         )
     )
+    order_at = func.coalesce(Release.published_at, Release.created_at)
     query = apply_release_cursor(
         select(Release).where(
             Release.project_id == row.id,
@@ -85,11 +116,41 @@ def project(
         ),
         Release,
         cursor,
+        order_column=order_at,
     )
-    rows = list(
-        db.scalars(query.order_by(Release.created_at.desc(), Release.id.desc()).limit(limit + 1))
+    rows = list(db.scalars(query.order_by(order_at.desc(), Release.id.desc()).limit(limit + 1)))
+    releases, next_cursor = release_page(
+        rows,
+        limit,
+        stamp_fn=lambda item: item.published_at
+        if item.published_at is not None
+        else item.created_at,
     )
-    releases, next_cursor = release_page(rows, limit)
+    if cursor is None:
+        present = {release.platform for release in releases}
+        for platform_name in row.platforms:
+            if platform_name in present:
+                continue
+            latest_for_platform = db.scalar(
+                select(Release)
+                .where(
+                    Release.project_id == row.id,
+                    Release.state == "PUBLISHED",
+                    Release.platform == platform_name,
+                )
+                .order_by(order_at.desc(), Release.id.desc())
+                .limit(1)
+            )
+            if latest_for_platform is not None:
+                releases.append(latest_for_platform)
+                present.add(platform_name)
+        releases.sort(
+            key=lambda item: (
+                item.published_at if item.published_at is not None else item.created_at,
+                item.id,
+            ),
+            reverse=True,
+        )
     return result(
         request,
         {
@@ -113,6 +174,7 @@ def releases(
     cursor: str | None = Query(default=None, max_length=64),
 ):
     row = public_project(db, slug)
+    order_at = func.coalesce(Release.published_at, Release.created_at)
     query = apply_release_cursor(
         select(Release).where(
             Release.project_id == row.id,
@@ -120,11 +182,16 @@ def releases(
         ),
         Release,
         cursor,
+        order_column=order_at,
     )
-    rows = list(
-        db.scalars(query.order_by(Release.created_at.desc(), Release.id.desc()).limit(limit + 1))
+    rows = list(db.scalars(query.order_by(order_at.desc(), Release.id.desc()).limit(limit + 1)))
+    page, next_cursor = release_page(
+        rows,
+        limit,
+        stamp_fn=lambda item: item.published_at
+        if item.published_at is not None
+        else item.created_at,
     )
-    page, next_cursor = release_page(rows, limit)
     return result(
         request,
         [release_data(db, release, row) for release in page],

@@ -225,8 +225,11 @@ class ReleaseService:
         ttl=None,
         *,
         feed_names=None,
+        release_id=None,
     ):
-        release = versioning.require(db, project_id, release_version, platform)
+        release = versioning.require(
+            db, project_id, release_version, platform, release_id=release_id
+        )
         if (
             platform != "windows"
             and (release.release_lock or {}).get("delivery_intent") == "windows_website"

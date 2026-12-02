@@ -103,10 +103,14 @@ class TranslationService:
 
     def _config(self, project_id):
         with self.sessions() as db:
-            content = effective_config(db, project_id)["translation"]["content"]
+            effective = effective_config(db, project_id)["translation"]
             project = db.get(Project, project_id)
-            locale = translation_locale(project, content)
-        return {**TranslationConfig().model_dump(), **(content or {}), "locale": locale}
+            locale = translation_locale(project, effective)
+        return {
+            **TranslationConfig().model_dump(),
+            **(effective["content"] or {}),
+            "locale": locale,
+        }
 
     def translate(
         self,

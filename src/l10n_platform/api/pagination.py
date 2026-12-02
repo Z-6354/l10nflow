@@ -70,26 +70,28 @@ def parse_release_cursor(cursor):
     return value, identity
 
 
-def apply_release_cursor(query, model, cursor):
+def apply_release_cursor(query, model, cursor, *, order_column=None):
     parsed = parse_release_cursor(cursor)
     if parsed is None:
         return query
-    created, identity = parsed
+    stamp, identity = parsed
+    order_at = order_column if order_column is not None else model.created_at
     return query.where(
         or_(
-            model.created_at < created,
-            and_(model.created_at == created, model.id < identity),
+            order_at < stamp,
+            and_(order_at == stamp, model.id < identity),
         )
     )
 
 
-def release_page(rows, limit):
+def release_page(rows, limit, *, stamp_fn=None):
     has_more = len(rows) > limit
     page = rows[:limit]
     next_cursor = None
     if has_more and page:
         last = page[-1]
-        next_cursor = f"{last.created_at}:{last.id}"
+        stamp = stamp_fn(last) if stamp_fn is not None else last.created_at
+        next_cursor = f"{stamp}:{last.id}"
     return page, next_cursor
 
 

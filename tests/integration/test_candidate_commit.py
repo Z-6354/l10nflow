@@ -463,7 +463,7 @@ def test_windows_packager_adjustment_lives_in_the_build_commit(candidate_repo, m
     )
 
 
-def test_windows_packager_policy_v2_admits_the_observed_104_file_payload(tmp_path):
+def test_windows_packager_policies_keep_v2_limit_and_admit_v013_payload_in_v3(tmp_path):
     from l10n_platform.application import candidate_commit
 
     packager = candidate_commit.WINDOWS_PACKAGER
@@ -486,6 +486,18 @@ def test_windows_packager_policy_v2_admits_the_observed_104_file_payload(tmp_pat
     git.assert_called_with(
         "update-index", "--add", "--cacheinfo", f"100644,patched-blob,{packager}"
     )
+
+    assert candidate_commit.CURRENT_WINDOWS_PACKAGER_POLICY == "reviewed-packager-v3"
+    old, new = candidate_commit.WINDOWS_PACKAGER_LIMITS["reviewed-packager-v3"][blob]
+    assert old == 80 and 104 < 105 <= new == 128 < 129
+    git.side_effect = [f"100644 blob {blob}\t{packager}", "patched-blob", ""]
+    candidate_commit._apply_windows_compatibility(
+        git, read_blob, "source-head", tmp_path, candidate_commit.CURRENT_WINDOWS_PACKAGER_POLICY
+    )
+    assert (tmp_path / "windows-packager.ts").read_text() == original.replace("80", "128")
+    assert candidate_commit.WINDOWS_PACKAGER_LIMITS["reviewed-packager-v3"][
+        "9d34e2412b327f03f20f88385ee835209ffa3b6b"
+    ] == (80, 100)
 
 
 def test_upgraded_worker_recovers_old_candidate_already_pushed(candidate_repo, monkeypatch):

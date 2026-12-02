@@ -3,6 +3,11 @@ import { ArrowUpRight, Download, Languages, ShieldCheck } from "lucide-react";
 import { errorText, publicApiPage } from "../../api/client";
 import type { PublicProject, PublicRelease } from "../../api/client";
 import { formatBytes, formatDate, kindLabels, shortSha } from "../../format";
+import { platformNames } from "../../platforms";
+
+function releaseKey(release: PublicRelease) {
+  return `${release.platform}:${release.version}`;
+}
 
 export function PublicProject({ slug }: { slug: string }) {
   const [project, setProject] = useState<PublicProject | null>(null);
@@ -73,8 +78,18 @@ export function PublicProject({ slug }: { slug: string }) {
       </main>
     );
   }
-  const [current, ...recent] = project.current_releases;
-  const history = [...recent, ...older];
+  const current = new Map<string, PublicRelease>();
+  const history = new Map<string, PublicRelease>();
+  // Both API pages list newest releases first, including older platform versions.
+  for (const release of [...project.current_releases, ...older]) {
+    const latest = current.get(release.platform);
+    if (!latest) {
+      current.set(release.platform, release);
+    } else if (latest.version !== release.version) {
+      const key = releaseKey(release);
+      if (!history.has(key)) history.set(key, release);
+    }
+  }
   return (
     <div className="public-shell">
       <header className="public-top">
@@ -110,57 +125,63 @@ export function PublicProject({ slug }: { slug: string }) {
             )}
           </div>
         </section>
-        {current ? (
-          <section className="public-release">
-            <div className="release-heading">
-              <div>
-                <small>当前发行</small>
-                <h2>{current.version}</h2>
+        {current.size > 0 ? (
+          [...current.values()].map((release) => (
+            <section className="public-release" key={releaseKey(release)}>
+              <div className="release-heading">
+                <div>
+                  <small>
+                    当前发行 ·{" "}
+                    {platformNames[release.platform] ?? release.platform}
+                  </small>
+                  <h2>{release.version}</h2>
+                </div>
+                <span>{formatDate(release.published_at)}</span>
               </div>
-              <span>{formatDate(current.published_at)}</span>
-            </div>
-            <p className="muted">上游提交 {shortSha(current.source_sha)}</p>
-            {current.files.length === 0 ? (
-              <p className="muted">当前版本暂无公开文件。</p>
-            ) : (
-              <div className="download-list">
-                {current.files.map((file) => (
-                  <div className="download-row" key={file.id}>
-                    <span className="download-icon">
-                      <Download size={18} />
-                    </span>
-                    <div>
-                      <strong>
-                        {file.url.endsWith("-x64.exe")
-                          ? "Windows x64 安装包（手动安装）"
-                          : (kindLabels[file.kind] ?? file.kind)}
-                      </strong>
-                      <small className="sha-line">
-                        {formatBytes(file.size)} · SHA256{" "}
-                        <code>{file.sha256}</code>
-                      </small>
+              <p className="muted">上游提交 {shortSha(release.source_sha)}</p>
+              {release.files.length === 0 ? (
+                <p className="muted">当前版本暂无公开文件。</p>
+              ) : (
+                <div className="download-list">
+                  {release.files.map((file) => (
+                    <div className="download-row" key={file.id}>
+                      <span className="download-icon">
+                        <Download size={18} />
+                      </span>
+                      <div>
+                        <strong>
+                          {file.url.endsWith("-x64.exe")
+                            ? "Windows x64 安装包（手动安装）"
+                            : (kindLabels[file.kind] ?? file.kind)}
+                        </strong>
+                        <small className="sha-line">
+                          {formatBytes(file.size)} · SHA256{" "}
+                          <code>{file.sha256}</code>
+                        </small>
+                      </div>
+                      <a className="primary" href={file.url}>
+                        下载
+                      </a>
                     </div>
-                    <a className="primary" href={file.url}>
-                      下载
-                    </a>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+                  ))}
+                </div>
+              )}
+            </section>
+          ))
         ) : (
           <section className="public-release">
             <h2>暂无公开发行</h2>
             <p className="muted">项目尚未发布可用版本，请稍后再来。</p>
           </section>
         )}
-        {(history.length > 0 || nextCursor) && (
+        {(history.size > 0 || nextCursor) && (
           <section className="public-history">
             <h2>历史版本</h2>
-            {history.map((release) => (
-              <details key={release.version}>
+            {[...history.values()].map((release) => (
+              <details key={releaseKey(release)}>
                 <summary>
-                  {release.version}
+                  {release.version} ·{" "}
+                  {platformNames[release.platform] ?? release.platform}
                   <span>{formatDate(release.published_at)}</span>
                 </summary>
                 <div className="download-list">

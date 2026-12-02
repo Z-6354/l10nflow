@@ -2026,3 +2026,637 @@ def test_publish_android_accepts_unattached_preview_artifact(app, m2, tmp_path):
     assert channel.json()["signed"]["release"]["version"] == published["version"]
     with app.state.sessions() as db:
         assert db.get(Release, old_id).state == "ARCHIVED"
+
+
+def test_retry_failed_hosted_run_rebinds_upstream_and_reuses_reserved_release(app, m2):
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        db.add(
+            UpstreamRelease(
+                project_id=project_id,
+                github_release_id=9001,
+                repository="owner/repo",
+                tag="v0.1.13",
+                commit_sha="a" * 40,
+                discovered_at=1000,
+            )
+        )
+        failed = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="FAILED",
+            phase="WINDOWS_BUILD",
+            error_code="BUILD_INVALID",
+            spec={
+                "shared_run_id": new_id(),
+                "upstream_release_id": 9001,
+                "source_head": "a" * 40,
+                "source_digest": "sha256:" + "1" * 64,
+                "build_execution": "cloud",
+                "locale": "zh-CN",
+                "platforms": ["windows"],
+                "scheduled_platform": "windows",
+                "steps": ["WINDOWS_BUILD", "PUBLISH"],
+                "shared_candidate": {"candidate_sha": "b" * 40},
+                "frozen_catalogs": {"zh-CN": {"a": "b"}},
+            },
+            created_at=1000,
+            updated_at=1001,
+        )
+        db.add(failed)
+        db.flush()
+        failed_id = failed.id
+        db.add(
+            UpstreamPlatformRun(
+                project_id=project_id,
+                github_release_id=9001,
+                platform="windows",
+                run_id=failed_id,
+            )
+        )
+
+    resp = admin.post(f"/api/admin/v1/runs/{failed_id}/retry")
+    assert resp.status_code == 202, resp.text
+    retried_id = resp.json()["data"]["id"]
+    assert retried_id != failed_id
+    assert resp.json()["data"]["state"] == "PENDING"
+    assert admin.post(f"/api/admin/v1/runs/{failed_id}/retry").status_code == 409
+    claimed = app.state.runs.claim(10)
+    assert [item[0] for item in claimed] == [retried_id]
+    with app.state.sessions.begin() as db:
+        link = db.get(UpstreamPlatformRun, (project_id, 9001, "windows"))
+        assert link is not None and link.run_id == retried_id
+        retried_row = db.get(Run, retried_id)
+        assert retried_row.spec.get("frozen_catalogs") == {"zh-CN": {"a": "b"}}
+        retried_row.state = "FAILED"
+    resp2 = admin.post(f"/api/admin/v1/runs/{retried_id}/retry")
+    assert resp2.status_code == 202, resp2.text
+    retried2_id = resp2.json()["data"]["id"]
+    # Replaying the older failed run_id must not hijack the newer UpstreamPlatformRun link.
+    assert admin.post(f"/api/admin/v1/runs/{failed_id}/retry").status_code == 409
+    with app.state.sessions() as db:
+        link = db.get(UpstreamPlatformRun, (project_id, 9001, "windows"))
+        assert link is not None and link.run_id == retried2_id
+
+
+def test_preupgrade_reserved_android_checkpoint_updates_source_sha_to_upstream(app, m2):
+    from l10n_platform.release.service import initialize_signing_key
+    from l10n_platform.storage.models import Release, RunStep
+
+    app.state.settings.public_base_url = "https://downloads.example.test"
+    initialize_signing_key(app.state.settings.signing_key_file)
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        db.get(Project, project_id).page_visibility = "public"
+        release = Release(
+            project_id=project_id,
+            platform="android",
+            version="1.0.1",
+            source_sha="b" * 40,
+            state="RESERVED",
+            created_at=100,
+        )
+        db.add(release)
+        db.flush()
+        artifact = app.state.artifact_store.put(
+            db, project_id, b"apk-bytes", "installer", candidate_sha="b" * 40, release_id=release.id
+        )
+        run = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="RUNNING",
+            phase="PUBLISH",
+            lease_token="tok-1",
+            lease_expires_at=9999999999,
+            spec={
+                "source_head": "a" * 40,
+                "shared_candidate": {"candidate_sha": "b" * 40, "source_head": "a" * 40},
+                "android_publish": {"version": "1.0.1", "artifact_id": artifact.id},
+            },
+            created_at=100,
+            updated_at=100,
+        )
+        db.add(run)
+        db.flush()
+        db.add(
+            RunStep(
+                run_id=run.id,
+                project_id=project_id,
+                name="ANDROID_BUILD",
+                position=1,
+                state="SUCCEEDED",
+                result={"artifact_id": artifact.id},
+                created_at=100,
+                updated_at=100,
+            )
+        )
+        run_id = run.id
+
+    app.state.runs.platform_releases = app.state.platform_releases
+    result = app.state.runs._publish_android(run_id, "tok-1")
+    assert result["state"] == "PUBLISHED"
+    assert result["manifest"]["signed"]["release"]["upstream_commit"] == "a" * 40
+    with app.state.sessions() as db:
+        assert (
+            db.scalar(select(Release).where(Release.project_id == project_id)).source_sha
+            == "a" * 40
+        )
+
+
+def test_preupgrade_reserved_android_direct_admin_publish_updates_source_sha_to_upstream(app, m2):
+    from l10n_platform.release.service import initialize_signing_key
+    from l10n_platform.storage.models import Release
+
+    app.state.settings.public_base_url = "https://downloads.example.test"
+    initialize_signing_key(app.state.settings.signing_key_file)
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        proj = db.get(Project, project_id)
+        proj.enabled = True
+        proj.page_visibility = "public"
+        proj_slug = proj.slug
+        release = Release(
+            project_id=project_id,
+            platform="android",
+            version="1.0.1",
+            source_sha="b" * 40,
+            state="RESERVED",
+            created_at=100,
+        )
+        db.add(release)
+        db.flush()
+        artifact = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"apk-bytes",
+            "installer",
+            stage="final",
+            candidate_sha="b" * 40,
+            release_id=release.id,
+        )
+        release.release_lock = {
+            "delivery_intent": "android_website",
+            "hosted_download": {
+                "artifact_id": artifact.id,
+                "kind": "installer",
+                "sha256": artifact.sha256,
+                "candidate_sha": "b" * 40,
+            },
+        }
+        db.add(
+            Run(
+                project_id=project_id,
+                kind="LOCALIZE",
+                state="RUNNING",
+                phase="PUBLISH",
+                spec={
+                    "source_head": "a" * 40,
+                    "shared_candidate": {"candidate_sha": "b" * 40, "source_head": "a" * 40},
+                    "android_publish": {"version": "1.0.1", "artifact_id": artifact.id},
+                },
+                created_at=100,
+                updated_at=100,
+            )
+        )
+        artifact_id = artifact.id
+
+    resp = admin.post(
+        f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
+        json={"platform": "android", "artifact_ids": [artifact_id], "source_sha": "b" * 40},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["source_sha"] == "a" * 40
+    replay_old = admin.post(
+        f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
+        json={"platform": "android", "artifact_ids": [artifact_id], "source_sha": "b" * 40},
+    )
+    assert replay_old.status_code == 200, replay_old.text
+    assert replay_old.json()["data"]["source_sha"] == "a" * 40
+    replay_wrong = admin.post(
+        f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
+        json={"platform": "android", "artifact_ids": [artifact_id], "source_sha": "c" * 40},
+    )
+    assert replay_wrong.status_code == 409, replay_wrong.text
+    from l10n_platform.policies import resolve_channel_arch
+
+    arch = resolve_channel_arch(app.state.settings, "android")
+    channel = admin.get(f"/api/public/v1/projects/{proj_slug}/channels/android/{arch}/stable.json")
+    assert channel.status_code == 200, channel.text
+    assert channel.json()["signed"]["release"]["upstream_commit"] == "a" * 40
+    assert channel.json()["signed"]["sequence"] == 1
+
+
+def test_build_with_explicit_release_id_disambiguates_legacy_and_validates_platform(app, m2):
+    from l10n_platform.storage.models import Release
+
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        legacy = Release(
+            project_id=project_id,
+            platform="legacy",
+            version="1.0.1",
+            source_sha="a" * 40,
+            state="RESERVED",
+            created_at=100,
+        )
+        web_rel = Release(
+            project_id=project_id,
+            platform="web",
+            version="1.0.1",
+            source_sha="a" * 40,
+            state="RESERVED",
+            created_at=101,
+        )
+        linux_rel = Release(
+            project_id=project_id,
+            platform="linux",
+            version="1.0.1",
+            source_sha="a" * 40,
+            state="RESERVED",
+            created_at=102,
+        )
+        db.add_all([legacy, web_rel, linux_rel])
+        db.flush()
+        legacy_id, linux_id = legacy.id, linux_rel.id
+
+    ok = admin.post(
+        f"/api/admin/v1/projects/{project_id}/builds",
+        json={
+            "release_id": legacy_id,
+            "release_version": "1.0.1",
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": "a" * 40,
+            "toolchain_digest": "sha256:" + "0" * 64,
+            "kind": "web_bundle",
+        },
+    )
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["data"]["release_id"] == legacy_id
+
+    mismatch = admin.post(
+        f"/api/admin/v1/projects/{project_id}/builds",
+        json={
+            "release_id": linux_id,
+            "release_version": "1.0.1",
+            "platform": "web",
+            "arch": "x64",
+            "candidate_sha": "a" * 40,
+            "toolchain_digest": "sha256:" + "0" * 64,
+            "kind": "web_bundle",
+        },
+    )
+    assert mismatch.status_code == 409, mismatch.text
+
+
+def test_retry_failed_shared_windows_upgrades_v2_translation_patch_to_v3(app, m2, tmp_path):
+    import base64
+    import gzip
+    import hashlib
+    import json
+    from types import SimpleNamespace
+
+    from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER
+    from l10n_platform.application.scheduled_windows import ScheduledWindows
+    from l10n_platform.storage.models import Release
+
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    parent_id = new_id()
+    v2_files = {
+        WINDOWS_PACKAGER: "export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 104;\n",
+        "apps/desktop/src/locales/zh-CN.json": '{"hello":"你好"}',
+    }
+    v2_patch = gzip.compress(
+        json.dumps(v2_files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(),
+        mtime=0,
+    )
+    v2_encoded = base64.b64encode(v2_patch).decode("ascii")
+    v2_sha256 = hashlib.sha256(v2_patch).hexdigest()
+
+    with app.state.sessions.begin() as db:
+        proj = db.get(Project, project_id)
+        proj.enabled = True
+        proj.build_repository = {
+            "owner": "fixture",
+            "name": "win-build",
+            "repository_id": 2,
+            "installation_id": 1,
+            "public": False,
+            "branch": None,
+            "multi_platform": True,
+            "installation_verified": True,
+        }
+        db.add(
+            UpstreamRelease(
+                project_id=project_id,
+                github_release_id=9002,
+                repository="owner/repo",
+                tag="v0.1.13",
+                commit_sha="a" * 40,
+                discovered_at=1000,
+            )
+        )
+        db.add(
+            Release(
+                project_id=project_id,
+                platform="windows",
+                version="1.0.1",
+                source_sha=None,
+                state="RESERVED",
+                release_lock={"delivery_intent": "windows_website"},
+                created_at=1000,
+            )
+        )
+        db.add(
+            Run(
+                id=parent_id,
+                project_id=project_id,
+                kind="LOCALIZE",
+                state="SUCCEEDED",
+                phase="SUCCEEDED",
+                spec={
+                    "source_head": "a" * 40,
+                    "windows_packager_policy": "reviewed-packager-v2",
+                    "translation_patch": v2_encoded,
+                },
+                created_at=1000,
+                updated_at=1000,
+            )
+        )
+        failed = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="FAILED",
+            phase="WINDOWS_BUILD",
+            error_code="BUILD_INVALID",
+            spec={
+                "shared_run_id": parent_id,
+                "upstream_release_id": 9002,
+                "source_head": "a" * 40,
+                "source_digest": "sha256:" + "1" * 64,
+                "build_execution": "cloud",
+                "locale": "zh-CN",
+                "platforms": ["windows"],
+                "scheduled_platform": "windows",
+                "steps": ["WINDOWS_BUILD", "PUBLISH"],
+                "windows_build": {"version": "1.0.1"},
+                "candidate_destination": [
+                    f"cloud:{project_id}",
+                    "fixture",
+                    "win-build",
+                    2,
+                    "url",
+                    None,
+                    1,
+                ],
+                "shared_candidate": {
+                    "candidate_sha": "b" * 40,
+                    "source_head": "a" * 40,
+                    "github_repo_id": 2,
+                    "patch_lock": {
+                        "source_repository": "owner/repo",
+                        "source_sha": "a" * 40,
+                        "project_slug": proj.slug,
+                        "timestamp": 1000,
+                        "patch_sha256": v2_sha256,
+                    },
+                },
+            },
+            created_at=1000,
+            updated_at=1001,
+        )
+        db.add(failed)
+        db.flush()
+        failed_id = failed.id
+        db.add(
+            UpstreamPlatformRun(
+                project_id=project_id,
+                github_release_id=9002,
+                platform="windows",
+                run_id=failed_id,
+            )
+        )
+
+    resp = admin.post(f"/api/admin/v1/runs/{failed_id}/retry")
+    assert resp.status_code == 202, resp.text
+    retried_id = resp.json()["data"]["id"]
+
+    pushed = []
+
+    class _FakeTransport:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def push_patch(self, url, token, run_id, patch, timestamp):
+            pushed.append(patch)
+            return "c" * 40, f"refs/heads/l10nflow/patch/{run_id}"
+
+    class _FakeWindowsBuild:
+        def __init__(self, client, settings, selected, collection, **kwargs):
+            from l10n_platform.application.windows_build import WindowsBuild
+
+            self._inner = WindowsBuild(
+                client,
+                settings,
+                selected,
+                collection,
+                source_factory=_FakeTransport,
+                **kwargs,
+            )
+            self._inner._authorize = lambda *a, **kw: ("owner/win-build", "tok", {"workflow_id": 1})
+            self._inner.dispatch = lambda *a, **kw: {"dispatch_id": "d-1"}
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    import l10n_platform.application.scheduled_windows as sw_mod
+
+    orig_wb = sw_mod.WindowsBuild
+    sw_mod.WindowsBuild = _FakeWindowsBuild
+    try:
+        svc = ScheduledWindows(
+            app.state.sessions,
+            app.state.settings,
+            SimpleNamespace(
+                network_snapshot=lambda db, pid: None,
+                client=lambda snap: SimpleNamespace(network=None),
+            ),
+            SimpleNamespace(authorize_receipt=lambda *a, **kw: None),
+            None,
+            app.state.build_service,
+            app.state.artifact_store,
+        )
+        with app.state.sessions.begin() as db:
+            run_row = db.get(Run, retried_id)
+            run_row.state = "RUNNING"
+            run_row.lease_token = "tok-win"
+            run_row.lease_expires_at = 9999999999
+            shared_candidate = dict(run_row.spec["shared_candidate"])
+
+        def _fence(db):
+            return db.get(Run, retried_id, populate_existing=True)
+
+        svc.tick(
+            retried_id,
+            fence=_fence,
+            frozen_digest="sha256:" + "1" * 64,
+            commit=shared_candidate,
+        )
+    finally:
+        sw_mod.WindowsBuild = orig_wb
+
+    assert len(pushed) == 1
+    upgraded_files = json.loads(gzip.decompress(pushed[0]))
+    assert "WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 128;" in upgraded_files[WINDOWS_PACKAGER]
+    with app.state.sessions.begin() as db:
+        retried_row = db.get(Run, retried_id)
+        assert (
+            retried_row.spec["shared_candidate"]["patch_lock"]["patch_sha256"]
+            == hashlib.sha256(pushed[0]).hexdigest()
+        )
+        releases = list(
+            db.scalars(
+                select(Release).where(
+                    Release.project_id == project_id, Release.platform == "windows"
+                )
+            )
+        )
+        assert len(releases) == 1 and releases[0].version == "1.0.1"
+        retried_row.state = "FAILED"
+
+    # Retrying an already-upgraded retry a second time must preserve its upgraded translation_patch.
+    resp2 = admin.post(f"/api/admin/v1/runs/{retried_id}/retry")
+    assert resp2.status_code == 202, resp2.text
+    retried2_id = resp2.json()["data"]["id"]
+    with app.state.sessions.begin() as db:
+        row2 = db.get(Run, retried2_id)
+        row2.state = "RUNNING"
+        row2.lease_token = "tok-win-2"
+        row2.lease_expires_at = 9999999999
+        commit2 = dict(row2.spec["shared_candidate"])
+    sw_mod.WindowsBuild = _FakeWindowsBuild
+    try:
+        svc.tick(
+            retried2_id,
+            fence=lambda db: db.get(Run, retried2_id, populate_existing=True),
+            frozen_digest="sha256:" + "1" * 64,
+            commit=commit2,
+        )
+    finally:
+        sw_mod.WindowsBuild = orig_wb
+    assert len(pushed) == 2
+
+
+@pytest.mark.parametrize("platform", ["web", "linux"])
+def test_manual_website_publish_records_receipt_only_on_matching_verified_run(app, m2, platform):
+    from l10n_platform.release.service import initialize_signing_key
+    from l10n_platform.storage.models import BuildJob, Release
+
+    app.state.settings.public_base_url = "https://downloads.example.test"
+    initialize_signing_key(app.state.settings.signing_key_file)
+    admin = m2["admin"]
+    project_id = m2["project_id"]
+    with app.state.sessions.begin() as db:
+        proj = db.get(Project, project_id)
+        proj.enabled = True
+        proj.page_visibility = "public"
+        release = Release(
+            project_id=project_id,
+            platform=platform,
+            version="1.0.1",
+            source_sha="a" * 40,
+            state="RESERVED",
+            release_lock={"delivery_intent": f"{platform}_website"},
+            created_at=100,
+        )
+        db.add(release)
+        db.flush()
+        kind = "web_bundle" if platform == "web" else "installer"
+        artifact = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"bundle-bytes",
+            kind,
+            stage="final",
+            candidate_sha="b" * 40,
+            release_id=release.id,
+        )
+        release.release_lock = {
+            "delivery_intent": f"{platform}_website",
+            "hosted_download": {
+                "artifact_id": artifact.id,
+                "kind": kind,
+                "sha256": artifact.sha256,
+                "candidate_sha": "b" * 40,
+            },
+        }
+        failed_job = BuildJob(
+            project_id=project_id,
+            release_id=release.id,
+            platform=platform,
+            arch="x64",
+            candidate_sha="b" * 40,
+            toolchain_digest="sha256:" + "0" * 64,
+            kind=kind,
+            state="FAILED",
+            attempts=1,
+            created_at=100,
+            updated_at=100,
+        )
+        ok_job = BuildJob(
+            project_id=project_id,
+            release_id=release.id,
+            platform=platform,
+            arch="x64",
+            candidate_sha="b" * 40,
+            toolchain_digest="sha256:" + "0" * 64,
+            kind=kind,
+            state="VERIFIED",
+            attempts=1,
+            result_json={"artifacts": [{"artifact_id": artifact.id}]},
+            created_at=101,
+            updated_at=101,
+        )
+        db.add_all([failed_job, ok_job])
+        db.flush()
+        failed_run = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="FAILED",
+            phase=f"{platform.upper()}_BUILD",
+            spec={
+                "source_head": "a" * 40,
+                f"{platform}_build": {"version": "1.0.1", "job_id": failed_job.id},
+            },
+            created_at=100,
+            updated_at=100,
+        )
+        ok_run = Run(
+            project_id=project_id,
+            kind="LOCALIZE",
+            state="RUNNING",
+            phase="PUBLISH",
+            spec={
+                "source_head": "a" * 40,
+                f"{platform}_build": {"version": "1.0.1", "job_id": ok_job.id},
+            },
+            created_at=101,
+            updated_at=101,
+        )
+        db.add_all([failed_run, ok_run])
+        db.flush()
+        failed_run_id, ok_run_id, artifact_id = failed_run.id, ok_run.id, artifact.id
+
+    resp = admin.post(
+        f"/api/admin/v1/projects/{project_id}/releases/1.0.1/publish",
+        json={"platform": platform, "artifact_ids": [artifact_id]},
+    )
+    assert resp.status_code == 200, resp.text
+    with app.state.sessions() as db:
+        assert f"{platform}_publish" not in db.get(Run, failed_run_id).spec
+        pub = db.get(Run, ok_run_id).spec.get(f"{platform}_publish")
+        assert pub is not None and pub["artifact_id"] == artifact_id and pub["state"] == "PUBLISHED"

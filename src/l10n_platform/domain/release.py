@@ -63,6 +63,7 @@ class ChannelView(Contract):
 
 
 class ChannelPublishInput(Contract):
+    release_id: str | None = Field(default=None, min_length=1, max_length=36)
     release_version: str = Field(min_length=1, max_length=32)
     artifact_ids: list[str] = Field(min_length=1, max_length=100)
     compatibility: dict = Field(default_factory=dict)
@@ -70,6 +71,7 @@ class ChannelPublishInput(Contract):
 
 
 class BuildInput(Contract):
+    release_id: str | None = Field(default=None, min_length=1, max_length=36)
     release_version: str = Field(min_length=1, max_length=32)
     platform: Platform
     arch: Architecture
