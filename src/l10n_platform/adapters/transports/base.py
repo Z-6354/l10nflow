@@ -2,6 +2,7 @@ import json
 from email.utils import parsedate_to_datetime
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 from l10n_platform.translation.prompts import SYSTEM_PROMPT
 
 
@@ -88,9 +89,10 @@ class ChatTransport:
     protocol = "openai_chat"
     usage_keys = ("prompt_tokens", "completion_tokens")
 
-    def __init__(self, network, provider, model, timeout, max_output=None):
+    def __init__(self, network, provider, model, timeout, max_output=None, *, settings=None):
         self.network, self.provider, self.model = network, provider, model
         self.timeout, self.max_output = timeout, max_output
+        self.settings = settings if settings is not None else Settings()
 
     def endpoint(self):
         return self.provider.endpoint + "/chat/completions"
@@ -102,7 +104,7 @@ class ChatTransport:
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user},
             ],
-            "temperature": 0,
+            "temperature": self.settings.llm_temperature,
         }
         if self.max_output:
             body["max_tokens"] = self.max_output
@@ -130,7 +132,7 @@ class ChatTransport:
             "headers": {"Authorization": f"Bearer {secret}"},
             "json": self.body(user),
             "allowed_hosts": {self.provider.endpoint.split("/")[2]},
-            "maximum_bytes": 1048576,
+            "maximum_bytes": self.settings.model_max_response_bytes,
             "timeout": self.timeout,
         }
         if quota is None:
@@ -166,7 +168,7 @@ class ResponsesTransport(ChatTransport):
             "model": self.model.api_model_id,
             "instructions": SYSTEM_PROMPT,
             "input": user,
-            "temperature": 0,
+            "temperature": self.settings.llm_temperature,
         }
         if self.max_output:
             body["max_output_tokens"] = self.max_output
@@ -232,8 +234,10 @@ TRANSPORTS = {
 }
 
 
-def build_transport(network, provider, model, timeout, max_output=None):
+def build_transport(network, provider, model, timeout, max_output=None, *, settings=None):
     try:
-        return TRANSPORTS[provider.protocol](network, provider, model, timeout, max_output)
+        return TRANSPORTS[provider.protocol](
+            network, provider, model, timeout, max_output, settings=settings
+        )
     except KeyError:
         raise DomainError("CAPABILITY_MISSING", 409, "不支持的供应商协议") from None

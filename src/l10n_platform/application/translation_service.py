@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import select, text
 
 from l10n_platform.application.config_service import effective_config
-from l10n_platform.domain.config import digest
+from l10n_platform.domain.config import TranslationConfig, digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.network.client import NetworkClient
 from l10n_platform.network.resolver import freeze_route, profile_revision
@@ -33,20 +33,11 @@ from l10n_platform.translation.token_estimator import estimate_tokens
 from l10n_platform.translation.validator import VALIDATION_REVISION
 from l10n_platform.translation.writer import emit_json_catalog
 
-DEFAULTS = {
-    "max_items": 40,
-    "max_input_tokens": 8192,
-    "max_output_tokens": 8192,
-    "quality_attempts": 3,
-    "concurrency": 2,
-    "locale": "zh-CN",
-}
-
 
 class TranslationService:
     def __init__(self, sessions, vault, settings, *, network_factory=NetworkClient):
         self.sessions, self.vault, self.settings = sessions, vault, settings
-        self.executor = Executor(sessions, vault, network_factory)
+        self.executor = Executor(sessions, vault, network_factory, settings=settings)
 
     def prepare(self, project_id, units, extractor_revision, source_lock_id=None, *, guard=None):
         with write_transaction(self.sessions) as db:
@@ -104,7 +95,7 @@ class TranslationService:
     def _config(self, project_id):
         with self.sessions() as db:
             content = effective_config(db, project_id)["translation"]["content"]
-        return {**DEFAULTS, **(content or {})}
+        return {**TranslationConfig().model_dump(), **(content or {})}
 
     def translate(
         self,
@@ -179,8 +170,12 @@ class TranslationService:
                 )
                 reuse_stats = {
                     "reuse_units": len(saved),
-                    "estimated_saved_input_tokens": sum(map(estimate_tokens, sources)),
-                    "estimated_saved_output_tokens": sum(estimate_tokens(reused[k]) for k in saved),
+                    "estimated_saved_input_tokens": sum(
+                        estimate_tokens(source, settings=self.settings) for source in sources
+                    ),
+                    "estimated_saved_output_tokens": sum(
+                        estimate_tokens(reused[k], settings=self.settings) for k in saved
+                    ),
                 }
             pool, revision = selector.pool_revision(db, pool_id)
             if pool.project_id not in (None, project_id):

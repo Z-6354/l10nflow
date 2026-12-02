@@ -35,6 +35,9 @@ default = true
 [tool.hatch.build.targets.wheel]
 packages = ["src/l10n_platform"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"config/runtime.yaml" = "l10n_platform/_runtime.yaml"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

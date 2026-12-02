@@ -93,8 +93,11 @@ def test_workers_allow_another_project_to_finish_while_one_is_blocked(app, admin
 
 
 def test_quota_slots_are_shared_and_leave_capacity_for_another_project(app):
-    first = Executor(app.state.sessions, None)
-    second = Executor(app.state.sessions, None)
+    settings = app.state.settings.model_copy(
+        update={"model_quota_group_concurrency": 4, "model_project_concurrency": 2}
+    )
+    first = Executor(app.state.sessions, None, settings=settings)
+    second = Executor(app.state.sessions, None, settings=settings)
 
     def reserve(executor, project, owner):
         with write_transaction(app.state.sessions) as db:
@@ -114,8 +117,11 @@ def test_quota_slots_are_shared_and_leave_capacity_for_another_project(app):
 def test_in_flight_quota_slots_survive_original_expiry(app, monkeypatch):
     clock = [100]
     monkeypatch.setattr(executor_module, "time", SimpleNamespace(time=lambda: clock[0]))
-    worker = Executor(app.state.sessions, None)
-    competitor = Executor(app.state.sessions, None)
+    settings = app.state.settings.model_copy(
+        update={"model_quota_group_concurrency": 4, "model_project_concurrency": 2}
+    )
+    worker = Executor(app.state.sessions, None, settings=settings)
+    competitor = Executor(app.state.sessions, None, settings=settings)
     renewed = {owner: Event() for owner in ("a1", "a2")}
     original = worker._renew_quota
 

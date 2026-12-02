@@ -13,6 +13,7 @@ from l10n_platform.adapters.transports.base import TransportError, build_transpo
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches
 from l10n_platform.network.client import NetworkClient
+from l10n_platform.settings import Settings
 from l10n_platform.storage.models import LeaseRecord
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.translation import health, memory, selector, usage
@@ -62,8 +63,9 @@ class Outcome:
 
 
 class Executor:
-    def __init__(self, sessions, vault, network_factory=NetworkClient):
+    def __init__(self, sessions, vault, network_factory=NetworkClient, *, settings=None):
         self.sessions, self.vault, self.network_factory = sessions, vault, network_factory
+        self.settings = settings if settings is not None else Settings()
 
     def _candidates(self, ctx):
         with self.sessions() as db:
@@ -100,7 +102,7 @@ class Executor:
                     candidate.account.quota_group,
                     "ISOLATED",
                     kind,
-                    now + 1800,
+                    now + self.settings.model_quota_isolation_seconds,
                 )
             elif kind == "AUTH":
                 health.mark(
@@ -110,10 +112,14 @@ class Executor:
                     candidate.credential.id,
                     "ISOLATED",
                     kind,
-                    now + 86400,
+                    now + self.settings.model_auth_isolation_seconds,
                 )
             else:
-                cooldown = retry_after or (60 if kind == "RATE_LIMIT" else 30)
+                cooldown = retry_after or (
+                    self.settings.model_rate_limit_cooldown_seconds
+                    if kind == "RATE_LIMIT"
+                    else self.settings.model_error_cooldown_seconds
+                )
                 health.mark(
                     db,
                     health.provider_key(candidate.provider.id),
@@ -124,12 +130,14 @@ class Executor:
                     now + cooldown,
                 )
 
-    @staticmethod
-    def _reserve_quota(db, group, project_id, owner, timeout):
+    def _reserve_quota(self, db, group, project_id, owner, timeout):
         now = int(time.time())
         prefix = f"model-slot:{sha256(group.encode()).hexdigest()}:"
         keys = []
-        for scope, capacity in (("", 4), (f"{project_id}:", 2)):
+        capacities = [("", self.settings.model_quota_group_concurrency)]
+        if self.settings.model_project_concurrency:
+            capacities.append((f"{project_id}:", self.settings.model_project_concurrency))
+        for scope, capacity in capacities:
             for index in range(capacity):
                 key = f"{prefix}{scope}{index}"
                 slot = db.get(LeaseRecord, key)
@@ -140,7 +148,12 @@ class Executor:
                 return []
         for key in keys:
             db.merge(
-                LeaseRecord(resource_key=key, owner=owner, token=1, expires_at=now + timeout + 60)
+                LeaseRecord(
+                    resource_key=key,
+                    owner=owner,
+                    token=1,
+                    expires_at=now + timeout + self.settings.model_lease_grace_seconds,
+                )
             )
         return keys
 
@@ -164,7 +177,7 @@ class Executor:
     @contextmanager
     def _hold_quota(self, keys, owner, ttl):
         stop, lease_lost = Event(), Event()
-        interval = max(1, ttl // 3)
+        interval = max(1, ttl // self.settings.model_lease_heartbeat_divisor)
 
         def renew():
             delay = interval
@@ -176,7 +189,7 @@ class Executor:
                         return
                     delay = interval
                 except OperationalError:
-                    delay = 1
+                    delay = self.settings.model_lease_retry_delay_seconds
 
         heartbeat = Thread(target=renew, daemon=True)
         heartbeat.start()
@@ -190,86 +203,110 @@ class Executor:
     def _call_batch(self, ctx, batch, snapshot_for_provider, guard=None):
         items = to_items(batch)
         prompt = user_prompt([item.model_dump() for item in items], ctx.glossary_entries)
-        last_retry = None
-        saturated = False
-        for candidate in self._candidates(ctx):
-            # Quota isolation covers the shared group, so re-check before every attempt.
-            with self.sessions() as db:
-                if not health.available(db, candidate.health_keys):
-                    continue
-            try:
-                secret = self._secret(candidate)
-            except DomainError:
-                self._failure(ctx, candidate, "AUTH")
-                continue
-            network = self.network_factory(
-                self.sessions, self.vault, snapshot_for_provider(candidate.provider)
-            )
-            transport = build_transport(
-                network,
-                candidate.provider,
-                candidate.model,
-                candidate.provider.timeout_seconds,
-                max_output=min(ctx.max_output_tokens, candidate.model.max_output_tokens),
-            )
-            owner = str(uuid4())
-            with write_transaction(self.sessions) as db:
+        last_retry = wait_deadline = None
+        attempted = set()
+        retry_after_slot = self.settings.model_saturated_retry_after_seconds
+        lost_slot = False
+        while True:
+            # Guard the wait even if every candidate becomes unavailable during a poll interval.
+            if wait_deadline is not None:
                 if guard is not None:
-                    guard(db)
-                if not health.available(db, candidate.health_keys):
+                    with self.sessions() as db:
+                        guard(db)
+                if time.monotonic() >= wait_deadline:
+                    raise ResourceExhausted(last_retry or retry_after_slot)
+            saturated = False
+            for candidate in self._candidates(ctx):
+                identity = (candidate.model.id, candidate.credential.id)
+                if identity in attempted:
                     continue
-                # Start the absolute request budget before granting the longer database lease.
-                deadline = time.monotonic() + candidate.provider.timeout_seconds
-                slots = self._reserve_quota(
-                    db,
-                    candidate.account.quota_group,
-                    ctx.project_id,
-                    owner,
-                    candidate.provider.timeout_seconds,
-                )
-                if not slots:
-                    saturated = True
-                    continue
-                event_id = usage.begin_usage(
-                    db, project_id=ctx.project_id, job_id=ctx.job_id, candidate=candidate
-                )
-            with self._hold_quota(slots, owner, candidate.provider.timeout_seconds + 60) as lost:
-                try:
-                    payload, usage_info, external_id = transport.translate(
-                        secret, prompt, quota=(deadline, lost)
-                    )
-                except TransportError as error:
-                    last_retry = error.retry_after
-                    self._failure(
-                        ctx,
-                        candidate,
-                        error.kind,
-                        error.retry_after,
-                        event_id=event_id,
-                        reported=error.usage,
-                    )
-                    continue
-                except DomainError as error:
-                    if error.code == "MODEL_SLOT_LOST":
-                        saturated = True
+                # Quota isolation covers the shared group, so re-check before every attempt.
+                with self.sessions() as db:
+                    if not health.available(db, candidate.health_keys):
                         continue
-                    self._failure(ctx, candidate, "NETWORK", event_id=event_id)
+                try:
+                    secret = self._secret(candidate)
+                except DomainError:
+                    attempted.add(identity)
+                    self._failure(ctx, candidate, "AUTH")
                     continue
+                network = self.network_factory(
+                    self.sessions, self.vault, snapshot_for_provider(candidate.provider)
+                )
+                timeout = candidate.provider.timeout_seconds
+                transport = build_transport(
+                    network,
+                    candidate.provider,
+                    candidate.model,
+                    timeout,
+                    max_output=min(ctx.max_output_tokens, candidate.model.max_output_tokens),
+                    settings=self.settings,
+                )
+                owner = str(uuid4())
                 with write_transaction(self.sessions) as db:
-                    usage.record_attempt(
-                        db,
-                        project_id=ctx.project_id,
-                        job_id=ctx.job_id,
-                        candidate=candidate,
-                        state="SUCCEEDED",
-                        usage=usage_info,
-                        external_request_id=external_id,
+                    if guard is not None:
+                        guard(db)
+                    if not health.available(db, candidate.health_keys):
+                        continue
+                    now = time.monotonic()
+                    if wait_deadline is not None and now >= wait_deadline:
+                        raise ResourceExhausted(last_retry or retry_after_slot)
+                    # Give each request its own budget once it is about to acquire quota.
+                    deadline = now + timeout
+                    slots = self._reserve_quota(
+                        db, candidate.account.quota_group, ctx.project_id, owner, timeout
                     )
-                    usage.finish_usage(db, event_id, usage_info)
-                    health.clear(db, candidate.health_keys)
-                accepted, rejected = validate(items, payload)
-                return accepted, rejected, candidate
-        raise ResourceExhausted(last_retry or (30 if saturated else None))
+                    if not slots:
+                        saturated = True
+                        if wait_deadline is None:
+                            wait_deadline = now + self.settings.model_slot_wait_timeout_seconds
+                        continue
+                    event_id = usage.begin_usage(
+                        db, project_id=ctx.project_id, job_id=ctx.job_id, candidate=candidate
+                    )
+                attempted.add(identity)
+                ttl = timeout + self.settings.model_lease_grace_seconds
+                with self._hold_quota(slots, owner, ttl) as lost:
+                    try:
+                        payload, usage_info, external_id = transport.translate(
+                            secret, prompt, quota=(deadline, lost)
+                        )
+                    except TransportError as error:
+                        last_retry = error.retry_after
+                        self._failure(
+                            ctx,
+                            candidate,
+                            error.kind,
+                            error.retry_after,
+                            event_id=event_id,
+                            reported=error.usage,
+                        )
+                        continue
+                    except DomainError as error:
+                        if error.code == "MODEL_SLOT_LOST":
+                            lost_slot = True
+                            continue
+                        self._failure(ctx, candidate, "NETWORK", event_id=event_id)
+                        continue
+                    with write_transaction(self.sessions) as db:
+                        usage.record_attempt(
+                            db,
+                            project_id=ctx.project_id,
+                            job_id=ctx.job_id,
+                            candidate=candidate,
+                            state="SUCCEEDED",
+                            usage=usage_info,
+                            external_request_id=external_id,
+                        )
+                        usage.finish_usage(db, event_id, usage_info)
+                        health.clear(db, candidate.health_keys)
+                    accepted, rejected = validate(items, payload)
+                    return accepted, rejected, candidate
+            if not saturated:
+                raise ResourceExhausted(last_retry or (retry_after_slot if lost_slot else None))
+            remaining = wait_deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(self.settings.model_slot_poll_interval_seconds, remaining))
 
     def _heads(self, ctx, unit_ids):
         with self.sessions() as db:
@@ -344,6 +381,7 @@ class Executor:
                 max_output_tokens=ctx.max_output_tokens,
                 model_context=min(item.model.context_tokens for item in available),
                 model_output=min(item.model.max_output_tokens for item in available),
+                settings=self.settings,
             )
             expected = self._heads(ctx, pending)
             work = [

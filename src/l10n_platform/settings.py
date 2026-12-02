@@ -1,9 +1,45 @@
 import ipaddress
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import yaml
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _runtime_yaml(settings_cls):
+    override = os.getenv("L10NFLOW_RUNTIME_CONFIG")
+    if override is not None:
+        path = Path(override).expanduser()
+    else:
+        module = Path(__file__).resolve()
+        packaged = module.with_name("_runtime.yaml")
+        path = packaged if packaged.is_file() else module.parents[2] / "config/runtime.yaml"
+
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if override is None:
+            return {}
+        raise ValueError(f"Runtime configuration file not found: {path}") from None
+    except (OSError, UnicodeError):
+        raise ValueError(f"Cannot read runtime configuration: {path}") from None
+
+    try:
+        values = yaml.safe_load(contents)
+    except yaml.YAMLError:
+        raise ValueError(f"Invalid YAML in runtime configuration: {path}") from None
+    if values is None:
+        return {}
+    if not isinstance(values, dict):
+        raise ValueError(f"Runtime configuration must be a mapping: {path}")
+    unknown = values.keys() - settings_cls.model_fields.keys()
+    if unknown:
+        raise ValueError(
+            f"Unknown runtime configuration keys in {path}: {sorted(map(str, unknown))}"
+        )
+    return values
 
 
 class Settings(BaseSettings):
@@ -96,6 +132,43 @@ class Settings(BaseSettings):
     metrics_token: SecretStr | None = None
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")
     log_json: bool = False
+
+    model_quota_group_concurrency: int = Field(default=8, ge=1)
+    model_project_concurrency: int = Field(default=8, ge=0)
+    model_quota_isolation_seconds: int = Field(default=1800, ge=0)
+    model_auth_isolation_seconds: int = Field(default=86400, ge=0)
+    model_rate_limit_cooldown_seconds: int = Field(default=60, ge=0)
+    model_error_cooldown_seconds: int = Field(default=30, ge=0)
+    model_lease_grace_seconds: int = Field(default=60, ge=1)
+    model_lease_heartbeat_divisor: int = Field(default=3, ge=2)
+    model_lease_retry_delay_seconds: float = Field(default=1, gt=0, allow_inf_nan=False)
+    model_saturated_retry_after_seconds: int = Field(default=30, ge=1)
+    model_slot_wait_timeout_seconds: float = Field(default=180, gt=0, allow_inf_nan=False)
+    model_slot_poll_interval_seconds: float = Field(default=0.25, gt=0, allow_inf_nan=False)
+    translation_context_input_ratio: float = Field(default=0.6, gt=0, le=1)
+    token_estimator_chars_per_token: int = Field(default=3, ge=1)
+    token_estimator_item_input_overhead: int = Field(default=16, ge=0)
+    token_estimator_item_output_overhead: int = Field(default=8, ge=0)
+    llm_temperature: float = Field(default=0, ge=0, le=2)
+    model_max_response_bytes: int = Field(default=1048576, ge=1)
+    discovery_webhook_cooldown_seconds: int = Field(default=60, ge=0)
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
+    ):
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+            lambda: _runtime_yaml(settings_cls),
+        )
+
+    @field_validator("master_key_file", "signing_key_file", mode="before")
+    @classmethod
+    def expand_key_home(cls, value):
+        return Path(value).expanduser() if isinstance(value, (str, Path)) else value
 
     def extractor_source_path_list(self) -> tuple[str, ...]:
         values = []

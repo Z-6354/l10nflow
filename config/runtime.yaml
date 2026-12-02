@@ -1,0 +1,119 @@
+# L10nFlow runtime defaults. Use L10NFLOW_RUNTIME_CONFIG to select a different YAML file.
+# Explicit Settings arguments and L10NFLOW_* environment variables override this file.
+# Relative data and executable paths keep their existing working-directory semantics.
+# Supply secrets through environment variables or an untracked deployment configuration.
+
+# Workers, discovery, and operation leases
+runner_concurrency: 4
+runner_project_concurrency: 1
+discovery_concurrency: 4
+discovery_webhook_cooldown_seconds: 60
+operation_lease_seconds: 900
+run_lease_seconds: 900
+git_timeout_seconds: 300
+
+# Model quota-group capacity and per-project capacity within each group (0 disables the latter)
+model_quota_group_concurrency: 8
+model_project_concurrency: 8
+# Wait budget starts when the batch first encounters a full slot pool.
+model_slot_wait_timeout_seconds: 180
+model_slot_poll_interval_seconds: 0.25
+model_saturated_retry_after_seconds: 30
+# Isolation, cooldown, and lease timings
+model_quota_isolation_seconds: 1800
+model_auth_isolation_seconds: 86400
+model_rate_limit_cooldown_seconds: 60
+model_error_cooldown_seconds: 30
+model_lease_grace_seconds: 60
+model_lease_heartbeat_divisor: 3
+model_lease_retry_delay_seconds: 1
+
+# Model request controls and translation token estimates
+llm_temperature: 0
+model_max_response_bytes: 1048576
+translation_context_input_ratio: 0.6
+token_estimator_chars_per_token: 3
+token_estimator_item_input_overhead: 16
+token_estimator_item_output_overhead: 8
+
+# Database, UI, authentication, and proxy handling
+database_url: sqlite:///state/platform.sqlite
+web_dist: web/dist
+workspace_root: state/projects
+master_key_file: ~/.local/share/l10nflow/keys/master.key
+bootstrap_token: null
+bootstrap_ttl_seconds: 900
+session_ttl_seconds: 28800
+secure_cookies: true
+trust_proxy_headers: false
+trusted_proxies: '127.0.0.1,::1'
+
+# GitHub discovery and integration
+github_proxy_required: true
+github_api_base_url: https://api.github.com
+github_web_base_url: https://github.com
+github_incremental_mode: false
+github_app_id: null
+github_client_id: null
+github_client_secret: null
+github_webhook_secret: null
+github_private_key_file: null
+github_callback_url: null
+nightly_project_id: null
+nightly_tag: null
+
+# Build targets and Kaggle
+android_local_build_command: null
+windows_local_build_command: null
+shared_build_repository: null
+shared_build_repository_id: null
+shared_build_installation_id: null
+windows_build_repository: null
+windows_build_repository_id: null
+windows_build_installation_id: null
+windows_public_acceptance_repo_id: null
+windows_public_acceptance_project_id: null
+windows_public_acceptance_run_id: null
+kaggle_executable: kaggle
+kaggle_owner: null
+kaggle_token_file: null
+kaggle_download_proxy: null
+
+# Artifacts, releases, and deployments
+signing_key_file: ~/.local/share/l10nflow/keys/release-signing.pem
+signing_key_id: release-1
+artifact_root: state/artifacts
+artifact_min_free_bytes: 0
+artifact_cleanup_hours: 24
+deploy_root: state/deploy
+web_autodeploy_project_id: null
+public_base_url: null
+channel_ttl_seconds: 86400
+release_retention_count: 3
+
+# R2 object storage
+r2_endpoint: null
+r2_bucket: null
+r2_access_key_id: null
+r2_secret_access_key: null
+r2_public_base_url: null
+r2_prefix: l10nflow
+r2_upload_ticket_secret: null
+r2_upload_ticket_ttl_seconds: 900
+
+# Extraction bridge and MCP connection
+extractor_bridge: null
+extractor_revision: t3code-1.0.0
+extractor_timeout_seconds: 120
+extractor_source_paths: ''
+mcp_api_url: null
+mcp_login: null
+mcp_password: null
+
+# Public API limits and observability
+public_rate_limit_per_minute: 600
+download_rate_limit_per_minute: 240
+rate_limit_max_identities: 50000
+metrics_token: null
+log_level: INFO
+log_json: false

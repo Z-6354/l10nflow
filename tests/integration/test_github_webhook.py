@@ -19,6 +19,8 @@ from l10n_platform.storage.transactions import write_transaction
 def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
     app, admin, project, suffix, during_discovery
 ):
+    cooldown = 137
+    app.state.settings.discovery_webhook_cooldown_seconds = cooldown
     app.state.settings.github_webhook_secret = SecretStr("test-webhook-secret")
     project_id = project["project_id"]
     response = admin.post(
@@ -33,7 +35,11 @@ def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
         row = db.get(Project, project_id)
         row.enabled = True
         row.upstream_url += suffix
-        db.add(ProjectSchedule(project_id=project_id, next_discovery_at=next_due))
+        db.add(
+            ProjectSchedule(
+                project_id=project_id, next_discovery_at=next_due, last_discovery_at=now
+            )
+        )
 
     def deliver(repository, *, valid=True):
         body = json.dumps({"action": "published", "repository": {"full_name": repository}}).encode()
@@ -51,8 +57,8 @@ def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
     if not during_discovery:
         assert deliver("PingDotGG/T3Code").status_code == 204
         with app.state.sessions() as db:
-            now = db.get(ProjectSchedule, project_id).next_discovery_at
-        assert now < next_due
+            assert db.get(ProjectSchedule, project_id).next_discovery_at == now + cooldown
+        now += cooldown
 
     sha = ["a" * 40]
     release_id = [42]
@@ -93,15 +99,15 @@ def test_webhook_wakes_only_matching_projects_and_scheduler_checks_github(
         assert row.state == "FOUND"
         assert db.get(UpstreamRelease, (project_id, 42)).commit_sha == sha[0]
         assert row.wake_pending is False
-        assert row.next_discovery_at == now + (60 if during_discovery else 900)
+        assert row.next_discovery_at == now + (cooldown if during_discovery else 900)
     if during_discovery:
         assert in_flight == [("RUNNING", True, 1, now + 900)] * 2
-        assert scheduler.tick(now=now + 59) == 0
-        assert scheduler.tick(now=now + 60) == 1
+        assert scheduler.tick(now=now + cooldown - 1) == 0
+        assert scheduler.tick(now=now + cooldown) == 1
         assert calls == [expected_call, expected_commit] * 2
         with app.state.sessions() as db:
             row = db.get(ProjectSchedule, project_id)
-            assert row.next_discovery_at == now + 60 + 900
+            assert row.next_discovery_at == now + cooldown + 900
             assert row.state == "NO_CHANGE"
     sha[0] = "b" * 40
     assert scheduler.tick(now=now + 1800) == 1
