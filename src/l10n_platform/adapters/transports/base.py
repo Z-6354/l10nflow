@@ -2,7 +2,8 @@ import json
 from email.utils import parsedate_to_datetime
 
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.translation.prompts import SYSTEM_PROMPT
+from l10n_platform.settings import Settings
+from l10n_platform.translation.prompts import load_prompt
 
 
 class TransportError(Exception):
@@ -88,9 +89,25 @@ class ChatTransport:
     protocol = "openai_chat"
     usage_keys = ("prompt_tokens", "completion_tokens")
 
-    def __init__(self, network, provider, model, timeout, max_output=None):
+    def __init__(
+        self,
+        network,
+        provider,
+        model,
+        timeout,
+        max_output=None,
+        *,
+        settings=None,
+        system_prompt=None,
+    ):
         self.network, self.provider, self.model = network, provider, model
         self.timeout, self.max_output = timeout, max_output
+        self.settings = settings if settings is not None else Settings()
+        self.system_prompt = (
+            system_prompt
+            if system_prompt is not None
+            else load_prompt(directory=self.settings.translation_prompts_dir).system
+        )
 
     def endpoint(self):
         return self.provider.endpoint + "/chat/completions"
@@ -99,10 +116,10 @@ class ChatTransport:
         body = {
             "model": self.model.api_model_id,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": self.system_prompt},
                 {"role": "user", "content": user},
             ],
-            "temperature": 0,
+            "temperature": self.settings.llm_temperature,
         }
         if self.max_output:
             body["max_tokens"] = self.max_output
@@ -130,7 +147,7 @@ class ChatTransport:
             "headers": {"Authorization": f"Bearer {secret}"},
             "json": self.body(user),
             "allowed_hosts": {self.provider.endpoint.split("/")[2]},
-            "maximum_bytes": 1048576,
+            "maximum_bytes": self.settings.model_max_response_bytes,
             "timeout": self.timeout,
         }
         if quota is None:
@@ -164,9 +181,9 @@ class ResponsesTransport(ChatTransport):
     def body(self, user):
         body = {
             "model": self.model.api_model_id,
-            "instructions": SYSTEM_PROMPT,
+            "instructions": self.system_prompt,
             "input": user,
-            "temperature": 0,
+            "temperature": self.settings.llm_temperature,
         }
         if self.max_output:
             body["max_output_tokens"] = self.max_output
@@ -232,8 +249,18 @@ TRANSPORTS = {
 }
 
 
-def build_transport(network, provider, model, timeout, max_output=None):
+def build_transport(
+    network, provider, model, timeout, max_output=None, *, settings=None, system_prompt=None
+):
     try:
-        return TRANSPORTS[provider.protocol](network, provider, model, timeout, max_output)
+        return TRANSPORTS[provider.protocol](
+            network,
+            provider,
+            model,
+            timeout,
+            max_output,
+            settings=settings,
+            system_prompt=system_prompt,
+        )
     except KeyError:
         raise DomainError("CAPABILITY_MISSING", 409, "不支持的供应商协议") from None

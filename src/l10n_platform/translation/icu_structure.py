@@ -2,13 +2,17 @@
 
 import re
 
+from l10n_platform.policies import LOCALIZATION
+
 ARGUMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*|[0-9]+")
 SELECTOR = re.compile(r"(?:=[+-]?\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_.-]*)")
 OFFSET = re.compile(r"offset\s*:\s*(\d+(?:\.\d+)?)")
 CONTROL_TYPES = {"plural", "selectordinal", "select"}
 # These observed prose suffixes follow a literal percentage.
 # Do not use a general trailing-letter rule: `%02dms` formats a number and a unit.
-PRINTF = re.compile(r"%(?! (?:used|downloaded|in)\b)(?:\d+\$)?[-+0 #]*\d*(?:\.\d+)?[sdifuxXeEgGc]")
+_SUFFIXES = "|".join(map(re.escape, LOCALIZATION.icu.literal_percent_suffixes))
+_PERCENT_EXCLUSION = rf"(?! (?:{_SUFFIXES})\b)" if _SUFFIXES else ""
+PRINTF = re.compile(rf"%{_PERCENT_EXCLUSION}(?:\d+\$)?[-+0 #]*\d*(?:\.\d+)?[sdifuxXeEgGc]")
 COMPLEX = re.compile(r"\{\s*[^{}\s,]+\s*,\s*(plural|selectordinal|select)\s*,")
 
 ICU_URL = re.compile(r"https?://(?:[^\s<>{}]|\{[^{}\s]+\})*")
@@ -74,7 +78,7 @@ class Parser:
         # Leave the cursor in place: URL arguments such as {id} still belong to ICU.
 
     def message(self, *, nested=False, pound=False, depth=0):
-        if depth > 32:
+        if depth > LOCALIZATION.icu.max_depth:
             raise InvalidICU
         arguments = []
         while self.i < len(self.text):

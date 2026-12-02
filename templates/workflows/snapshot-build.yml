@@ -1,0 +1,4 @@
+    needs: snapshot
+    if: >-
+      ${{ !cancelled() && (needs.snapshot.result == 'success' ||
+      (needs.snapshot.result == 'skipped' && inputs.patch_lock == '')) }}

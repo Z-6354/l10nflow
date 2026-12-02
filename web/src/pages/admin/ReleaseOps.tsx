@@ -7,7 +7,7 @@ import {
   Rocket,
   UploadCloud,
 } from "lucide-react";
-import { api, apiPage, errorText } from "../../api/client";
+import { api, apiList, errorText } from "../../api/client";
 import type {
   Artifact,
   Build,
@@ -41,7 +41,6 @@ function headSha(project: Project) {
 
 export function ReleaseOps({ project }: { project: Project }) {
   const [releases, setReleases] = useState<Release[]>([]);
-  const [releaseCursor, setReleaseCursor] = useState<string | null>(null);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [builds, setBuilds] = useState<Build[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -61,21 +60,15 @@ export function ReleaseOps({ project }: { project: Project }) {
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
-    const [releasePage, artifactRows, buildRows, channelRows, deploymentRows] =
+    const [releaseRows, artifactRows, buildRows, channelRows, deploymentRows] =
       await Promise.all([
-        apiPage<Release[]>(`/projects/${project.id}/releases?limit=100`),
+        apiList<Release>(`/projects/${project.id}/releases`),
         api<Artifact[]>(`/projects/${project.id}/artifacts`),
-        api<Build[]>(`/projects/${project.id}/builds`),
+        apiList<Build>(`/projects/${project.id}/builds`),
         api<Channel[]>(`/projects/${project.id}/channels`),
-        api<Deployment[]>(`/projects/${project.id}/deployments`),
+        apiList<Deployment>(`/projects/${project.id}/deployments`),
       ]);
-    const releaseRows = releasePage.data;
     setReleases(releaseRows);
-    setReleaseCursor(
-      typeof releasePage.meta.next_cursor === "string"
-        ? releasePage.meta.next_cursor
-        : null,
-    );
     setArtifacts(artifactRows);
     setBuilds(buildRows);
     setChannels(channelRows);
@@ -89,30 +82,6 @@ export function ReleaseOps({ project }: { project: Project }) {
       current.filter((id) => artifactRows.some((row) => row.id === id)),
     );
   }, [project.id]);
-
-  async function loadMoreReleases() {
-    if (!releaseCursor) return;
-    setBusy(true);
-    setError("");
-    try {
-      const page = await apiPage<Release[]>(
-        `/projects/${project.id}/releases?limit=100&cursor=${encodeURIComponent(releaseCursor)}`,
-      );
-      setReleases((current) => {
-        const seen = new Set(current.map((row) => row.id));
-        return [...current, ...page.data.filter((row) => !seen.has(row.id))];
-      });
-      setReleaseCursor(
-        typeof page.meta.next_cursor === "string"
-          ? page.meta.next_cursor
-          : null,
-      );
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   useEffect(() => {
     let active = true;
@@ -330,15 +299,6 @@ export function ReleaseOps({ project }: { project: Project }) {
                       ))}
                     </select>
                   </label>
-                  {releaseCursor && (
-                    <button
-                      className="quiet"
-                      disabled={busy}
-                      onClick={() => void loadMoreReleases()}
-                    >
-                      加载更多版本
-                    </button>
-                  )}
                   <label>
                     来源提交
                     <input

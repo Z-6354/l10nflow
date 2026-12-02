@@ -1,9 +1,13 @@
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 import yaml
 
 from l10n_platform.adapters.updates import source_rules
+from l10n_platform.builtin_resources import load_yaml
 
 UPSTREAM = "https://github.com/example/upstream"
 FEED = "https://updates.example/api/public/v1/projects/demo/updates/${os}"
@@ -179,3 +183,46 @@ def test_generic_url_query_and_fragment_do_not_enter_detections(tmp_path):
     assert source_rules.scan(tmp_path)[0]["url"] == "https://updates.example/feed"
     with pytest.raises(ValueError):
         source_rules.rewrite(path, "{}", [], electron_url="https://updates.example?token=x")
+
+
+def test_explicit_rule_file_drives_scan_and_rewrite(tmp_path):
+    policy = load_yaml("config/update_rules.yaml")
+    policy["build_configs"] = {"custom/builder.yaml": ["release", "publish"]}
+    configuration = tmp_path / "update-rules.yaml"
+    configuration.write_text(yaml.safe_dump(policy), encoding="utf-8")
+    put(
+        tmp_path,
+        "custom/builder.yaml",
+        "release:\n  publish: {provider: generic, url: https://old.example/feed}\n",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import json
+from pathlib import Path
+from l10n_platform.adapters.updates.source_rules import rewrite, scan
+path = "custom/builder.yaml"
+rows = scan(Path.cwd())
+print(json.dumps([rows, rewrite(path, Path(path).read_text(), rows, electron_url="https://new.example/feed")]))
+""",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "L10NFLOW_UPDATE_RULES": str(configuration)},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    rows, rewritten = json.loads(result.stdout)
+    assert rows == [
+        {
+            "rule": "electron-publish",
+            "path": "custom/builder.yaml",
+            "field": "release.publish",
+            "provider": "generic",
+            "url": "https://old.example/feed",
+        }
+    ]
+    assert yaml.safe_load(rewritten)["release"]["publish"]["url"] == "https://new.example/feed"

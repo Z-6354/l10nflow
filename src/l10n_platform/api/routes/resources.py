@@ -5,6 +5,7 @@ from fastapi import APIRouter, Request
 from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor, Expected
+from l10n_platform.api.pagination import ApiPageLimit, ResourceCursor, resource_page
 from l10n_platform.api.responses import result
 from l10n_platform.application.idempotency import remember, replay
 from l10n_platform.domain.errors import DomainError
@@ -110,11 +111,11 @@ def check_routes(db, routes):
 
 
 @router.get("/providers", response_model=Envelope[list[ProviderView]])
-def list_providers(request: Request, db: DB, actor: Actor):
-    return result(
-        request,
-        [provider_data(row) for row in db.scalars(select(Provider).order_by(Provider.name))],
-    )
+def list_providers(
+    request: Request, db: DB, actor: Actor, limit: ApiPageLimit, cursor: ResourceCursor = None
+):
+    rows, next_cursor = resource_page(db, Provider, (Provider.name, Provider.id), limit, cursor)
+    return result(request, [provider_data(row) for row in rows], next_cursor=next_cursor)
 
 
 @router.post("/providers", status_code=201, response_model=Envelope[ProviderView])
@@ -138,11 +139,11 @@ def create_provider(body: ProviderInput, request: Request, db: DB, actor: Actor)
 
 
 @router.get("/models", response_model=Envelope[list[ModelView]])
-def list_models(request: Request, db: DB, actor: Actor):
-    return result(
-        request,
-        [model_data(row) for row in db.scalars(select(ModelSpec).order_by(ModelSpec.label))],
-    )
+def list_models(
+    request: Request, db: DB, actor: Actor, limit: ApiPageLimit, cursor: ResourceCursor = None
+):
+    rows, next_cursor = resource_page(db, ModelSpec, (ModelSpec.label, ModelSpec.id), limit, cursor)
+    return result(request, [model_data(row) for row in rows], next_cursor=next_cursor)
 
 
 @router.post("/models", status_code=201, response_model=Envelope[ModelView])
@@ -170,10 +171,11 @@ def create_model(body: ModelInput, request: Request, db: DB, actor: Actor):
 
 
 @router.get("/accounts", response_model=Envelope[list[AccountView]])
-def list_accounts(request: Request, db: DB, actor: Actor):
-    return result(
-        request, [account_data(row) for row in db.scalars(select(Account).order_by(Account.label))]
-    )
+def list_accounts(
+    request: Request, db: DB, actor: Actor, limit: ApiPageLimit, cursor: ResourceCursor = None
+):
+    rows, next_cursor = resource_page(db, Account, (Account.label, Account.id), limit, cursor)
+    return result(request, [account_data(row) for row in rows], next_cursor=next_cursor)
 
 
 @router.post("/accounts", status_code=201, response_model=Envelope[AccountView])
@@ -201,16 +203,13 @@ def create_account(body: AccountInput, request: Request, db: DB, actor: Actor):
 
 
 @router.get("/credentials", response_model=Envelope[list[CredentialView]])
-def list_credentials(request: Request, db: DB, actor: Actor):
-    return result(
-        request,
-        [
-            credential_data(row)
-            for row in db.scalars(
-                select(Credential).order_by(Credential.account_id, Credential.priority)
-            )
-        ],
+def list_credentials(
+    request: Request, db: DB, actor: Actor, limit: ApiPageLimit, cursor: ResourceCursor = None
+):
+    rows, next_cursor = resource_page(
+        db, Credential, (Credential.account_id, Credential.priority), limit, cursor
     )
+    return result(request, [credential_data(row) for row in rows], next_cursor=next_cursor)
 
 
 def store_secret(db, vault, account_id, secret, priority, existing=None):
@@ -294,14 +293,13 @@ def revoke_credential(identity: str, request: Request, db: DB, actor: Actor):
 
 
 @router.get("/resource-pools", response_model=Envelope[list[ResourcePoolView]])
-def list_pools(request: Request, db: DB, actor: Actor):
-    return result(
-        request,
-        [
-            pool_data(db, row)
-            for row in db.scalars(select(ResourcePool).order_by(ResourcePool.name))
-        ],
+def list_pools(
+    request: Request, db: DB, actor: Actor, limit: ApiPageLimit, cursor: ResourceCursor = None
+):
+    rows, next_cursor = resource_page(
+        db, ResourcePool, (ResourcePool.name, ResourcePool.id), limit, cursor
     )
+    return result(request, [pool_data(db, row) for row in rows], next_cursor=next_cursor)
 
 
 @router.post("/resource-pools", status_code=201, response_model=Envelope[ResourcePoolView])
@@ -375,7 +373,17 @@ def revise_pool(
 
 
 @router.get("/resource-health", response_model=Envelope[list[HealthView]])
-def resource_health(request: Request, db: DB, actor: Actor):
+def resource_health(
+    request: Request, db: DB, actor: Actor, limit: ApiPageLimit, cursor: ResourceCursor = None
+):
+    rows, next_cursor = resource_page(
+        db,
+        ResourceHealth,
+        (ResourceHealth.updated_at, ResourceHealth.resource_key),
+        limit,
+        cursor,
+        descending=True,
+    )
     return result(
         request,
         [
@@ -388,6 +396,7 @@ def resource_health(request: Request, db: DB, actor: Actor):
                 "reason": row.reason,
                 "updated_at": row.updated_at,
             }
-            for row in db.scalars(select(ResourceHealth).order_by(ResourceHealth.updated_at.desc()))
+            for row in rows
         ],
+        next_cursor=next_cursor,
     )

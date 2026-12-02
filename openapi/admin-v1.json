@@ -221,18 +221,6 @@
         "operationId": "list_projects_api_admin_v1_projects_get",
         "parameters": [
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          },
-          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -240,6 +228,18 @@
               "type": "string",
               "default": "",
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
             }
           }
         ],
@@ -276,18 +276,6 @@
         "operationId": "overview_api_admin_v1_projects_overview_get",
         "parameters": [
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          },
-          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -295,6 +283,18 @@
               "type": "string",
               "default": "",
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50,
+              "title": "Limit"
             }
           }
         ],
@@ -316,6 +316,25 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/projects/onboard/options": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Onboard Options",
+        "operationId": "onboard_options_api_admin_v1_projects_onboard_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -620,6 +639,53 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/configs/defaults": {
+      "get": {
+        "tags": [
+          "configs"
+        ],
+        "summary": "Defaults",
+        "operationId": "defaults_api_admin_v1_configs_defaults_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -1064,8 +1130,8 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
               "minimum": 1,
+              "maximum": 200,
               "default": 50,
               "title": "Limit"
             }
@@ -1602,6 +1668,37 @@
         ],
         "summary": "List Providers",
         "operationId": "list_providers_api_admin_v1_providers_get",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1609,6 +1706,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_list_ProviderView__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1622,14 +1729,14 @@
         "summary": "Create Provider",
         "operationId": "create_provider_api_admin_v1_providers_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ProviderInput"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1662,6 +1769,37 @@
         ],
         "summary": "List Models",
         "operationId": "list_models_api_admin_v1_models_get",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1669,6 +1807,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_list_ModelView__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1682,14 +1830,14 @@
         "summary": "Create Model",
         "operationId": "create_model_api_admin_v1_models_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ModelInput"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1722,6 +1870,37 @@
         ],
         "summary": "List Accounts",
         "operationId": "list_accounts_api_admin_v1_accounts_get",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1729,6 +1908,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_list_AccountView__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1742,14 +1931,14 @@
         "summary": "Create Account",
         "operationId": "create_account_api_admin_v1_accounts_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AccountInput"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1782,6 +1971,37 @@
         ],
         "summary": "List Credentials",
         "operationId": "list_credentials_api_admin_v1_credentials_get",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1789,6 +2009,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_list_CredentialView__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1802,14 +2032,14 @@
         "summary": "Create Credential",
         "operationId": "create_credential_api_admin_v1_credentials_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CredentialInput"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1929,6 +2159,37 @@
         ],
         "summary": "List Pools",
         "operationId": "list_pools_api_admin_v1_resource_pools_get",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1936,6 +2197,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_list_ResourcePoolView__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1949,14 +2220,14 @@
         "summary": "Create Pool",
         "operationId": "create_pool_api_admin_v1_resource_pools_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ResourcePoolInput"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -2057,6 +2328,37 @@
         ],
         "summary": "Resource Health",
         "operationId": "resource_health_api_admin_v1_resource_health_get",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2064,6 +2366,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_list_HealthView__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2169,18 +2481,6 @@
             }
           },
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 500,
-              "minimum": 1,
-              "default": 100,
-              "title": "Limit"
-            }
-          },
-          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -2195,6 +2495,18 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
             }
           }
         ],
@@ -2373,8 +2685,8 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 500,
               "minimum": 1,
+              "maximum": 500,
               "default": 100,
               "title": "Limit"
             }
@@ -2767,6 +3079,35 @@
               "type": "string",
               "title": "Project Id"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
           }
         ],
         "responses": {
@@ -2941,6 +3282,35 @@
               "type": "string",
               "title": "Project Id"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
           }
         ],
         "responses": {
@@ -3040,8 +3410,8 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 100,
               "minimum": 1,
+              "maximum": 100,
               "default": 20,
               "title": "Limit"
             }
@@ -3375,18 +3745,6 @@
             }
           },
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 100,
-              "title": "Limit"
-            }
-          },
-          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -3395,6 +3753,18 @@
               "minimum": 0,
               "default": 0,
               "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 100,
+              "title": "Limit"
             }
           }
         ],
@@ -3479,18 +3849,6 @@
             }
           },
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 100,
-              "title": "Limit"
-            }
-          },
-          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -3499,6 +3857,18 @@
               "minimum": 0,
               "default": 0,
               "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 100,
+              "title": "Limit"
             }
           }
         ],
@@ -3727,18 +4097,6 @@
             }
           },
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 20,
-              "title": "Limit"
-            }
-          },
-          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -3753,6 +4111,18 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "title": "Limit"
             }
           }
         ],
@@ -3796,18 +4166,6 @@
             }
           },
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          },
-          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -3822,6 +4180,18 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50,
+              "title": "Limit"
             }
           }
         ],
@@ -3874,8 +4244,8 @@
                   "enum": [
                     "windows",
                     "linux",
-                    "web",
                     "android",
+                    "web",
                     "legacy"
                   ],
                   "type": "string"
@@ -4476,17 +4846,16 @@
           "platform": {
             "type": "string",
             "enum": [
-              "web",
               "windows",
-              "android",
-              "linux"
+              "linux",
+              "web",
+              "android"
             ],
             "title": "Platform"
           },
           "arch": {
             "type": "string",
             "maxLength": 32,
-            "minLength": 1,
             "pattern": "^[A-Za-z0-9_-]+$",
             "title": "Arch"
           },
@@ -6592,10 +6961,17 @@
             "title": "Repository"
           },
           "locale": {
-            "type": "string",
-            "const": "zh-CN",
-            "title": "Locale",
-            "default": "zh-CN"
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locale"
           },
           "public": {
             "type": "boolean",
@@ -6722,15 +7098,14 @@
             "enum": [
               "windows",
               "linux",
-              "android",
-              "web"
+              "web",
+              "android"
             ],
             "title": "Platform"
           },
           "arch": {
             "type": "string",
             "maxLength": 32,
-            "minLength": 1,
             "pattern": "^[A-Za-z0-9_-]+$",
             "title": "Arch"
           },
@@ -7702,10 +8077,17 @@
             "title": "Pool Id"
           },
           "locale": {
-            "type": "string",
-            "const": "zh-CN",
-            "title": "Locale",
-            "default": "zh-CN"
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locale"
           }
         },
         "additionalProperties": false,

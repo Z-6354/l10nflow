@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Boxes, KeyRound, Plus, Trash2 } from "lucide-react";
-import { api, apiPage, errorText } from "../../api/client";
+import { api, apiCursorPage, apiList, errorText } from "../../api/client";
 import type {
   Account,
   Credential,
@@ -13,7 +13,7 @@ import type {
   ResourcePool,
 } from "../../api/client";
 import { Message } from "../../components/Message";
-import { collectPages, PageLimitError } from "../../pagination";
+import { PageLimitError } from "../../pagination";
 import { accountLabel, modelLabel } from "../../resourceLabels";
 import { buildPoolRoutes } from "../../resourceRoutes";
 import type { RouteRow } from "../../resourceRoutes";
@@ -48,11 +48,7 @@ export function Resources() {
   }> {
     try {
       return {
-        items: await collectPages<Project>((cursor) =>
-          apiPage<Project[]>(
-            `/projects?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
-          ),
-        ),
+        items: await apiList<Project>("/projects"),
         cursor: null,
       };
     } catch (error) {
@@ -68,9 +64,7 @@ export function Resources() {
     setBusy(true);
     setError("");
     try {
-      const page = await apiPage<Project[]>(
-        `/projects?limit=200&cursor=${encodeURIComponent(projectCursor)}`,
-      );
+      const page = await apiCursorPage<Project>("/projects", projectCursor);
       setProjects((current) => {
         const seen = new Set(current.map((row) => row.id));
         return [...current, ...page.data.filter((row) => !seen.has(row.id))];
@@ -87,14 +81,14 @@ export function Resources() {
   async function load() {
     try {
       const [p, m, a, c, pool, prof, proj, h] = await Promise.all([
-        api<Provider[]>("/providers"),
-        api<ModelSpec[]>("/models"),
-        api<Account[]>("/accounts"),
-        api<Credential[]>("/credentials"),
-        api<ResourcePool[]>("/resource-pools"),
+        apiList<Provider>("/providers"),
+        apiList<ModelSpec>("/models"),
+        apiList<Account>("/accounts"),
+        apiList<Credential>("/credentials"),
+        apiList<ResourcePool>("/resource-pools"),
         api<NetworkProfile[]>("/network/profiles"),
         loadAllProjects(),
-        api<Health[]>("/resource-health"),
+        apiList<Health>("/resource-health"),
       ]);
       setProviders(p);
       setModels(m);

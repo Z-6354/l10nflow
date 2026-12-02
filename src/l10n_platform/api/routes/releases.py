@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor
-from l10n_platform.api.pagination import apply_release_cursor, release_page
+from l10n_platform.api.pagination import ApiPageLimit, apply_release_cursor, release_page
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.release import (
@@ -77,7 +77,7 @@ def list_releases(
     request: Request,
     db: DB,
     actor: Actor,
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: ApiPageLimit,
     cursor: str | None = Query(default=None, max_length=64),
 ):
     if db.get(Project, project_id) is None:
@@ -136,6 +136,7 @@ def publish_release(
             body.artifact_ids,
             actor=actor.id,
             retention_count=request.app.state.settings.release_retention_count,
+            download_lease_seconds=request.app.state.settings.download_lease_seconds,
         )
         if intent in {"web_website", "linux_website"} and not was_published:
             platform = "web" if intent == "web_website" else "linux"
@@ -204,13 +205,16 @@ def publish_release(
             raise DomainError("ARTIFACT_MISMATCH", 409, "Android 制品与发行锁不一致")
         artifact.visibility = "public"
         release.state, release.published_at = "PUBLISHED", int(time.time())
-        head = db.get(ChannelHead, (project_id, "android", "arm64-v8a", "stable"))
+        from l10n_platform.policies import resolve_channel_arch
+
+        arch = resolve_channel_arch(request.app.state.settings, "android")
+        head = db.get(ChannelHead, (project_id, "android", arch, "stable"))
         outcome = request.app.state.platform_releases.publish_in_transaction(
             db,
             project_id,
             release.version,
             "android",
-            "arm64-v8a",
+            arch,
             "stable",
             artifact.id,
             {},
@@ -282,6 +286,7 @@ def publish_release(
                 db, project_id, request.app.state.settings.release_retention_count
             ),
             protect={release.id},
+            download_lease_seconds=request.app.state.settings.download_lease_seconds,
         )
         return result(request, release_data(release))
     if release.state != "RESERVED":
@@ -324,6 +329,7 @@ def publish_release(
             db, project_id, request.app.state.settings.release_retention_count
         ),
         protect={release.id},
+        download_lease_seconds=request.app.state.settings.download_lease_seconds,
     )
     if archived:
         audit(
@@ -343,8 +349,8 @@ def list_artifacts(
     request: Request,
     db: DB,
     actor: Actor,
+    limit: ApiPageLimit,
     release_version: str | None = Query(default=None, max_length=32),
-    limit: int = Query(default=100, ge=1, le=500),
 ):
     if db.get(Project, project_id) is None:
         raise DomainError("NOT_FOUND", 404, "项目不存在")

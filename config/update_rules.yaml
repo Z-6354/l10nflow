@@ -1,0 +1,117 @@
+max_config_bytes: 1048576
+desktop_packager: scripts/build-desktop-artifact.ts
+desktop_repository_env: T3CODE_DESKTOP_UPDATE_REPOSITORY
+expo_enabled_env: T3CODE_MOBILE_UPDATES_ENABLED
+build_configs:
+  package.json:
+  - build
+  - publish
+  electron-builder.json:
+  - publish
+  electron-builder.yml:
+  - publish
+  electron-builder.yaml:
+  - publish
+  apps/desktop/package.json:
+  - build
+  - publish
+  apps/desktop/electron-builder.json:
+  - publish
+  apps/desktop/electron-builder.yml:
+  - publish
+  apps/desktop/electron-builder.yaml:
+  - publish
+electron_main:
+- apps/desktop/electron/main.cjs
+- apps/desktop/electron/main.js
+- apps/desktop/electron/main.ts
+- apps/desktop/electron/updater.cjs
+- apps/desktop/electron/updater.js
+- apps/desktop/electron/updater.ts
+- apps/desktop/main.cjs
+- apps/desktop/main.js
+- apps/desktop/main.ts
+- apps/desktop/src/main.cjs
+- apps/desktop/src/main.js
+- apps/desktop/src/main.ts
+- apps/desktop/src/main/autoUpdater.cjs
+- apps/desktop/src/main/autoUpdater.js
+- apps/desktop/src/main/autoUpdater.ts
+- apps/desktop/src/main/index.cjs
+- apps/desktop/src/main/index.js
+- apps/desktop/src/main/index.ts
+- apps/desktop/src/main/updater.cjs
+- apps/desktop/src/main/updater.js
+- apps/desktop/src/main/updater.ts
+- apps/desktop/src/updater.cjs
+- apps/desktop/src/updater.js
+- apps/desktop/src/updater.ts
+- electron/main.cjs
+- electron/main.js
+- electron/main.ts
+- electron/updater.cjs
+- electron/updater.js
+- electron/updater.ts
+- main.cjs
+- main.js
+- main.ts
+- src/main.cjs
+- src/main.js
+- src/main.ts
+- src/main/autoUpdater.cjs
+- src/main/autoUpdater.js
+- src/main/autoUpdater.ts
+- src/main/index.cjs
+- src/main/index.js
+- src/main/index.ts
+- src/main/updater.cjs
+- src/main/updater.js
+- src/main/updater.ts
+- src/updater.cjs
+- src/updater.js
+- src/updater.ts
+expo_json:
+- app.json
+- apps/mobile/app.json
+expo_script:
+- app.config.cjs
+- app.config.cts
+- app.config.js
+- app.config.mjs
+- app.config.mts
+- app.config.ts
+- apps/mobile/app.config.cjs
+- apps/mobile/app.config.cts
+- apps/mobile/app.config.js
+- apps/mobile/app.config.mjs
+- apps/mobile/app.config.mts
+- apps/mobile/app.config.ts
+tauri:
+- apps/desktop/src-tauri/tauri.conf.json
+- src-tauri/tauri.conf.json
+- tauri.conf.json
+latest:
+- apps/desktop/package.json
+- apps/desktop/update.json
+- apps/desktop/updater.json
+- package.json
+- update.json
+- updater.json
+android_markers:
+  android/settings.gradle: android
+  android/settings.gradle.kts: android
+  android/app/build.gradle: android
+  android/app/build.gradle.kts: android
+  android/app/src/main/AndroidManifest.xml: android
+  apps/mobile/android/settings.gradle: apps/mobile/android
+  apps/mobile/android/settings.gradle.kts: apps/mobile/android
+  apps/mobile/android/app/build.gradle: apps/mobile/android
+  apps/mobile/android/app/build.gradle.kts: apps/mobile/android
+  apps/mobile/android/app/src/main/AndroidManifest.xml: apps/mobile/android
+latest_fields:
+- - updateCheckUrl
+- - updates
+  - checkUrl
+- - updater
+  - url
+latest_url_suffix: /releases/latest

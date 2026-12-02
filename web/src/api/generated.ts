@@ -2773,8 +2773,8 @@ export interface operations {
     list_projects_api_admin_v1_projects_get: {
         parameters: {
             query?: {
-                limit?: number;
                 cursor?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -2838,8 +2838,8 @@ export interface operations {
     overview_api_admin_v1_projects_overview_get: {
         parameters: {
             query?: {
-                limit?: number;
                 cursor?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -3701,7 +3701,10 @@ export interface operations {
     };
     list_providers_api_admin_v1_providers_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3715,6 +3718,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_ProviderView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3754,7 +3766,10 @@ export interface operations {
     };
     list_models_api_admin_v1_models_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3768,6 +3783,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_ModelView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3807,7 +3831,10 @@ export interface operations {
     };
     list_accounts_api_admin_v1_accounts_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3821,6 +3848,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_AccountView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3860,7 +3896,10 @@ export interface operations {
     };
     list_credentials_api_admin_v1_credentials_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3874,6 +3913,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_CredentialView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3977,7 +4025,10 @@ export interface operations {
     };
     list_pools_api_admin_v1_resource_pools_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3991,6 +4042,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_ResourcePoolView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4067,7 +4127,10 @@ export interface operations {
     };
     resource_health_api_admin_v1_resource_health_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4081,6 +4144,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_HealthView__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4144,8 +4216,8 @@ export interface operations {
     list_releases_api_admin_v1_projects__project_id__releases_get: {
         parameters: {
             query?: {
-                limit?: number;
                 cursor?: string | null;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -4454,7 +4526,10 @@ export interface operations {
     };
     list_builds_api_admin_v1_projects__project_id__builds_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -4582,7 +4657,10 @@ export interface operations {
     };
     list_deployments_api_admin_v1_projects__project_id__deployments_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -4847,8 +4925,8 @@ export interface operations {
                 run_id?: string | null;
                 platform?: string | null;
                 model_id?: string | null;
-                limit?: number;
                 offset?: number;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -4882,8 +4960,8 @@ export interface operations {
                 project_id?: string | null;
                 run_id?: string | null;
                 platform?: string | null;
-                limit?: number;
                 offset?: number;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -4981,8 +5059,8 @@ export interface operations {
     project_api_public_v1_projects__slug__get: {
         parameters: {
             query?: {
-                limit?: number;
                 cursor?: string | null;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -5015,8 +5093,8 @@ export interface operations {
     releases_api_public_v1_projects__slug__releases_get: {
         parameters: {
             query?: {
-                limit?: number;
                 cursor?: string | null;
+                limit?: number;
             };
             header?: never;
             path: {

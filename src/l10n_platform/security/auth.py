@@ -2,6 +2,7 @@ import hashlib
 import secrets
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -17,9 +18,19 @@ from l10n_platform.storage.models import (
     SystemState,
 )
 
-PASSWORDS = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
-DUMMY_HASH = PASSWORDS.hash(secrets.token_urlsafe(32))
-COOKIE_NAME = "l10nflow_session"
+
+@lru_cache(maxsize=8)
+def _password_policy(time_cost: int, memory_cost: int, parallelism: int):
+    passwords = PasswordHasher(
+        time_cost=time_cost, memory_cost=memory_cost, parallelism=parallelism
+    )
+    return passwords, passwords.hash(secrets.token_urlsafe(32))
+
+
+def password_policy(settings):
+    return _password_policy(
+        settings.argon2_time_cost, settings.argon2_memory_cost, settings.argon2_parallelism
+    )
 
 
 def hash_token(value: str) -> str:
@@ -46,7 +57,7 @@ class Identity:
     session_hash: str
 
 
-def initialize(db, login: str, password: str):
+def initialize(db, login: str, password: str, *, settings):
     changed = db.execute(
         update(SystemState)
         .where(SystemState.id == 1, SystemState.initialized.is_(False))
@@ -54,24 +65,28 @@ def initialize(db, login: str, password: str):
     ).rowcount
     if not changed:
         raise DomainError("ALREADY_INITIALIZED", 409, "系统已经初始化")
-    admin = Admin(login=login, password_hash=PASSWORDS.hash(password))
+    passwords, _ = password_policy(settings)
+    admin = Admin(login=login, password_hash=passwords.hash(password))
     db.add(admin)
     db.flush()
     audit(db, admin.id, "SETUP_COMPLETED", admin.id)
     return admin
 
 
-def authenticate(db, login: str, password: str, client: str):
+def authenticate(db, login: str, password: str, client: str, *, settings):
     now = int(time.time())
     # Persistent per-client and global windows limit login storms across restarts and names.
-    for scope, limit in ((hash_token(client), 10), ("global", 100)):
+    for scope, limit in (
+        (hash_token(client), settings.login_client_max_attempts),
+        ("global", settings.login_global_max_attempts),
+    ):
         db.execute(
             insert(LoginThrottle)
             .values(scope=scope, attempts=0, window_start=now)
             .on_conflict_do_nothing()
         )
         throttle = db.get(LoginThrottle, scope)
-        if now - throttle.window_start >= 300:
+        if now - throttle.window_start >= settings.login_throttle_window_seconds:
             throttle.attempts, throttle.window_start = 0, now
         if throttle.attempts >= limit:
             db.commit()
@@ -79,8 +94,9 @@ def authenticate(db, login: str, password: str, client: str):
         throttle.attempts += 1
     db.flush()
     admin = db.scalar(select(Admin).where(Admin.login == login))
+    passwords, dummy_hash = password_policy(settings)
     try:
-        PASSWORDS.verify(admin.password_hash if admin else DUMMY_HASH, password)
+        passwords.verify(admin.password_hash if admin else dummy_hash, password)
         valid = admin is not None and admin.disabled_at is None
     except (VerificationError, InvalidHashError):
         valid = False
@@ -88,8 +104,8 @@ def authenticate(db, login: str, password: str, client: str):
         audit(db, "anonymous", "LOGIN_FAILED", "session")
         db.commit()  # Failed attempts must survive the error response.
         raise DomainError("UNAUTHENTICATED", 401, "用户名或密码不正确")
-    if PASSWORDS.check_needs_rehash(admin.password_hash):
-        admin.password_hash = PASSWORDS.hash(password)
+    if passwords.check_needs_rehash(admin.password_hash):
+        admin.password_hash = passwords.hash(password)
     return admin
 
 

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import case, func, select
 
 from l10n_platform.api.dependencies import DB, Actor
+from l10n_platform.api.pagination import StatsPageLimit
 from l10n_platform.api.responses import result
 from l10n_platform.domain.release import (
     DownloadStatView,
@@ -66,12 +67,12 @@ def usage_breakdown(
     request: Request,
     db: DB,
     actor: Actor,
+    limit: StatsPageLimit,
     group_by: Literal["project", "run", "platform", "model"] = "model",
     project_id: str | None = None,
     run_id: str | None = None,
     platform: str | None = None,
     model_id: str | None = None,
-    limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
     dimensions = {
@@ -101,7 +102,7 @@ def usage_breakdown(
         )
         .group_by(key, UsageEvent.usage_status)
         .order_by(key, UsageEvent.usage_status)
-        .limit(limit)
+        .limit(limit + 1)
         .offset(offset)
     )
     for column, value in (
@@ -115,6 +116,7 @@ def usage_breakdown(
     field = {"project": "project_id", "run": "run_id", "platform": "platform", "model": "model_id"}[
         group_by
     ]
+    rows = db.execute(query).all()
     return result(
         request,
         [
@@ -133,8 +135,9 @@ def usage_breakdown(
                 },
                 **{field: identity},
             )
-            for identity, status, calls, inputs, outputs, cached in db.execute(query)
+            for identity, status, calls, inputs, outputs, cached in rows[:limit]
         ],
+        next_cursor=offset + limit if len(rows) > limit else None,
     )
 
 
@@ -143,10 +146,10 @@ def reuse(
     request: Request,
     db: DB,
     actor: Actor,
+    limit: StatsPageLimit,
     project_id: str | None = None,
     run_id: str | None = None,
     platform: str | None = None,
-    limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
     query = (
@@ -158,12 +161,13 @@ def reuse(
             RunStep.result["reuse_units"].as_integer().is_not(None),
         )
         .order_by(Run.created_at.desc(), Run.id)
-        .limit(limit)
+        .limit(limit + 1)
         .offset(offset)
     )
     for column, value in ((Run.project_id, project_id), (Run.id, run_id), (PLATFORM, platform)):
         if value is not None:
             query = query.where(column == value)
+    rows = db.execute(query).all()
     return result(
         request,
         [
@@ -180,8 +184,9 @@ def reuse(
                     )
                 },
             }
-            for pid, rid, scope, data in db.execute(query)
+            for pid, rid, scope, data in rows[:limit]
         ],
+        next_cursor=offset + limit if len(rows) > limit else None,
     )
 
 

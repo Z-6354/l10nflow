@@ -124,17 +124,22 @@ def _report(orphans, stale, apply):
     }
 
 
-def _retire_releases(db, default):
+def _retire_releases(db, default, download_lease_seconds):
     if default is None:
         return
     projects = list(
         db.scalars(select(Release.project_id).where(Release.state == "PUBLISHED").distinct())
     )
     for project_id in projects:
-        retention.enforce(db, project_id, retention.effective_count(db, project_id, default))
+        retention.enforce(
+            db,
+            project_id,
+            retention.effective_count(db, project_id, default),
+            download_lease_seconds=download_lease_seconds,
+        )
 
 
-def prune(store, sessions, *, older_than_seconds=86400, apply=False, retention_count=None):
+def prune(store, sessions, *, older_than_seconds=None, apply=False, retention_count=None):
     """Delete unreferenced blobs and stale staging files older than the threshold.
 
     The apply path holds the same SQLite write lock as artifact writers while it
@@ -142,9 +147,11 @@ def prune(store, sessions, *, older_than_seconds=86400, apply=False, retention_c
     referenced between the snapshot and deletion.
     """
     now = time.time()
+    if older_than_seconds is None:
+        older_than_seconds = store.settings.artifact_cleanup_hours * 3600
     if not apply:
         with sessions() as db:
-            _retire_releases(db, retention_count)
+            _retire_releases(db, retention_count, store.settings.download_lease_seconds)
             referenced = set(
                 db.scalars(select(Artifact.sha256).where(Artifact.storage_backend != "r2"))
             )
@@ -153,7 +160,7 @@ def prune(store, sessions, *, older_than_seconds=86400, apply=False, retention_c
         return _report(orphans, stale, False)
 
     with write_transaction(sessions) as db:
-        _retire_releases(db, retention_count)
+        _retire_releases(db, retention_count, store.settings.download_lease_seconds)
         referenced = set(
             db.scalars(select(Artifact.sha256).where(Artifact.storage_backend != "r2"))
         )

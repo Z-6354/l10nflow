@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import LOCALIZATION, locale_name
 
 KINDS = {"translation", "i18n_adapter", "update_channel", "branding", "documentation"}
 SUMMARIES = {
@@ -41,6 +42,7 @@ def build(
     template_version,
     template_digest,
     feedback_url=None,
+    locale=LOCALIZATION.default_locale,
 ):
     for url in [project.upstream_url, repo_url, *(item["url"] for item in downloads)]:
         if not valid_url(url):
@@ -69,7 +71,7 @@ def build(
         "localization": {"repo_url": repo_url},
         "source": {"version_or_commit": source_version},
         "release": {"version": release_version},
-        "locale": {"code": "zh-CN", "display_name": "简体中文"},
+        "locale": {"code": locale, "display_name": locale_name(locale, native=True)},
         "downloads": {"available": downloads},
         "changes": clean_changes,
         "feedback": {"url": feedback_url} if feedback_url else {},

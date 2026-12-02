@@ -6,6 +6,7 @@ import json
 from sqlalchemy import select
 
 from l10n_platform.adapters.github.repository import repository_name
+from l10n_platform.adapters.github.trusted_snapshot import snapshot_policy
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import (
@@ -15,9 +16,6 @@ from l10n_platform.storage.models import (
     RepositoryBinding,
     RepositoryJob,
 )
-
-MAX_PATCH_BYTES = 1024 * 1024
-MAX_PATCH_EXPANDED = 32 * 1024 * 1024
 
 
 class GithubCandidateDelivery:
@@ -124,7 +122,11 @@ class GithubCandidateDelivery:
             slug = project.slug
         raw = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         patch = gzip.compress(raw, mtime=0)
-        if not files or len(raw) > MAX_PATCH_EXPANDED or len(patch) > MAX_PATCH_BYTES:
+        if (
+            not 0 < len(files) <= self.settings.max_patch_files
+            or len(raw) > self.settings.max_patch_expanded_bytes
+            or len(patch) > self.settings.max_patch_bytes
+        ):
             raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "译文补丁超过处理范围")
         return {
             "candidate_sha": candidate,
@@ -136,6 +138,7 @@ class GithubCandidateDelivery:
                 "project_slug": slug,
                 "timestamp": timestamp,
                 "patch_sha256": hashlib.sha256(patch).hexdigest(),
+                "snapshot_policy": snapshot_policy(self.settings),
             },
             "_translation_patch": base64.b64encode(patch).decode("ascii"),
             "_delivery_destination": destination,
@@ -161,7 +164,7 @@ class GithubCandidateDelivery:
 
         delivery_guard()
         git = GithubGitData(
-            client.network, self.settings.github_api_base_url, token, delivery_guard
+            client.network, token=token, guard=delivery_guard, settings=self.settings
         )
         delivery_guard()
         parent = subprocess.check_output(
@@ -269,7 +272,7 @@ class GithubCandidateDelivery:
         source = self.source_factory(
             self.settings.workspace_root,
             client.network,
-            timeout=self.settings.git_timeout_seconds,
+            settings=self.settings,
             guard=delivery_guard,
         )
         ref = source.push_candidate(directory, target, token, run_id, sha)

@@ -1,13 +1,11 @@
 import base64
 import hashlib
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from l10n_platform.adapters.github.build_repository import (
-    TRUSTED_WORKFLOWS,
-    WORKFLOW_PATHS,
+    REGISTER_WORKFLOW,
     check_build_repository,
     register_dispatch_workflow,
 )
@@ -15,6 +13,7 @@ from l10n_platform.adapters.github.trusted_windows_workflow import DISPATCH_WORK
 from l10n_platform.application import windows_build
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release.service import initialize_signing_key
+from l10n_platform.settings import Settings
 
 
 @pytest.fixture
@@ -166,6 +165,45 @@ def test_dispatch_bootstrap_accepts_only_its_exact_blob_and_never_overwrites(rep
     assert guard.call_count == 4
 
 
+def test_override_upgrades_a_preexisting_reviewed_workflow(repository):
+    client, info, listing = repository
+    settings = Settings(toolchains={"windows_runner": "windows-2025"}, _env_file=None)
+    sha = "02d4e19fc5084f73603e42b21a15c4a2cd0c0783"
+
+    def check_blob(blob):
+        client.json.side_effect = [
+            info,
+            {"sha": "a" * 40},
+            [{"type": "file", "sha": blob, "path": WORKFLOW_PATH}],
+            listing,
+        ]
+        return check_build_repository(
+            client,
+            "owner/builds",
+            "test-token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            settings=settings,
+        )
+
+    preflight = check_blob(sha)
+    assert preflight["dispatch_upgrade_allowed"] and not preflight["dispatch_registered"]
+    client.json.side_effect = [{"data": {"createCommitOnBranch": {"commit": {"oid": "c" * 40}}}}]
+    register_dispatch_workflow(
+        client, "owner/builds", "test-token", preflight, guard=Mock(), settings=settings
+    )
+    request = client.json.call_args.kwargs["body"]
+    assert request["query"] == REGISTER_WORKFLOW
+    (file,) = request["variables"]["input"]["fileChanges"]["additions"]
+    content = base64.b64decode(file["contents"])
+    assert b"runs-on: windows-2025" in content
+    new_sha = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+    assert check_blob(new_sha)["dispatch_registered"]
+    with pytest.raises(DomainError, match="CONFIG_BLOCKED"):
+        check_blob("d" * 40)
+
+
 @pytest.mark.parametrize("invalid", [None, "unknown-path", "wrong-blob", "duplicate-id"])
 def test_dispatch_preflight_checks_every_allowlisted_workflow(repository, invalid):
     client, info, listing = repository
@@ -210,29 +248,30 @@ def test_dispatch_preflight_checks_every_allowlisted_workflow(repository, invali
 
 
 @pytest.mark.parametrize("wrong_path", [False, True])
-def test_previous_android_workflow_upgrades_only_at_its_own_path(repository, wrong_path):
+@pytest.mark.parametrize(
+    "blob", ["8334d2560c027919c58b89b9046cc3de67e76ce9", "608dae57784693dd89b2f03c34d0a3377156486f"]
+)
+@pytest.mark.parametrize("multi_platform", [False, True])
+def test_previous_android_workflow_upgrades_only_for_its_platform(
+    repository, wrong_path, blob, multi_platform
+):
     client, info, listing = repository
-    path = WORKFLOW_PATHS["linux" if wrong_path else "android"]
+    platform = "linux" if wrong_path else "android"
+    target = windows_build.WindowsBuildRepository(
+        "owner", "builds", 23, 24, multi_platform=multi_platform
+    )
+    builder = windows_build.WindowsBuild(client, Settings(), target, None, platform=platform)
+    path = builder.workflow_path
     listing["workflows"][0]["path"] = path
     client.json.side_effect = [
         info,
         {"sha": "a" * 40},
-        [{"path": path, "sha": "8334d2560c027919c58b89b9046cc3de67e76ce9", "type": "file"}],
+        [{"path": path, "sha": blob, "type": "file"}],
         listing,
     ]
 
     def preflight():
-        return check_build_repository(
-            client,
-            "owner/builds",
-            "token",
-            repository_id=23,
-            source_repository_ids={4},
-            allow_dispatch=True,
-            workflow=TRUSTED_WORKFLOWS[path],
-            workflow_path=path,
-            trusted_workflows=TRUSTED_WORKFLOWS,
-        )
+        return builder._authorize({4}, Mock(), submitting=True, dispatch=True)[2]
 
     if wrong_path:
         with pytest.raises(DomainError, match="CONFIG_BLOCKED"):
@@ -246,8 +285,10 @@ def test_previous_android_workflow_upgrades_only_at_its_own_path(repository, wro
 def test_android_dispatch_sends_only_public_update_config(tmp_path, monkeypatch):
     key_file = tmp_path / "release-signing.pem"
     initialize_signing_key(key_file)
-    settings = SimpleNamespace(
-        signing_key_file=key_file, public_base_url="https://downloads.example.test"
+    settings = Settings(
+        signing_key_file=key_file,
+        public_base_url="https://downloads.example.test",
+        github_api_base_url="https://build-api.example.test/api/v3",
     )
     builder = windows_build.WindowsBuild(Mock(), settings, None, None, platform="android")
     monkeypatch.setattr(
@@ -271,7 +312,12 @@ def test_android_dispatch_sends_only_public_update_config(tmp_path, monkeypatch)
         "update_inputs": update,
     }
     builder.dispatch(submitted, plan, {4}, Mock(), authorize_send=Mock(), rejected=Mock())
-    payload = builder.client.network.request.call_args.kwargs["json"]
+    request = builder.client.network.request.call_args
+    assert request.args == (
+        "POST",
+        "https://build-api.example.test/api/v3/repos/owner/builds/actions/workflows/23/dispatches",
+    )
+    payload = request.kwargs["json"]
     assert payload == {"ref": "locked", "inputs": {**submitted, **update, "dispatch_id": "b" * 32}}
     assert payload["inputs"]["update_public_key"].startswith("-----BEGIN PUBLIC KEY-----")
     assert "PRIVATE KEY" not in repr(payload)
@@ -303,3 +349,140 @@ def test_public_acceptance_requires_explicit_override_and_cannot_be_a_source_rep
         )["workflow_id"]
         == 8
     )
+
+
+def test_toolchain_upgrade_keeps_registered_repo_eligible_and_rejects_unknown():
+    import hashlib
+    from unittest.mock import Mock
+
+    from l10n_platform.adapters.github.build_repository import (
+        WORKFLOW_PATHS,
+        check_build_repository,
+        trusted_workflows,
+    )
+    from l10n_platform.adapters.github.trusted_hosted_workflow import render_hosted_workflow
+    from l10n_platform.domain.errors import DomainError
+    from l10n_platform.settings import Settings
+    from l10n_platform.toolchains import default_toolchains
+
+    def blob_sha(text: str) -> str:
+        raw = text.encode()
+        return hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+
+    def make_client(workflows: dict[str, str]):
+        client = Mock()
+        client.json.side_effect = [
+            {
+                "id": 23,
+                "full_name": "owner/builds",
+                "private": False,
+                "visibility": "public",
+                "archived": False,
+                "disabled": False,
+                "default_branch": "main",
+            },
+            {"sha": "a" * 40},
+            [
+                {"path": path, "sha": blob_sha(text), "type": "file"}
+                for path, text in workflows.items()
+            ],
+            {
+                "total_count": len(workflows),
+                "workflows": [
+                    {"path": path, "id": idx + 1, "state": "active"}
+                    for idx, path in enumerate(workflows)
+                ],
+            },
+        ]
+        return client
+
+    default_wfs = trusted_workflows(default_toolchains())
+    upgraded_settings = Settings(toolchains={"android_arch": "x86_64"}, _env_file=None)
+    result = check_build_repository(
+        make_client(default_wfs),
+        "owner/builds",
+        "token",
+        repository_id=23,
+        source_repository_ids={4},
+        allow_dispatch=True,
+        allow_public=True,
+        require_public=True,
+        workflow=render_hosted_workflow("android", upgraded_settings.toolchains),
+        workflow_path=WORKFLOW_PATHS["android"],
+        trusted_workflows=trusted_workflows(upgraded_settings.toolchains),
+        settings=upgraded_settings,
+    )
+    assert result["dispatch_upgrade_allowed"] is True
+
+    custom_v1 = default_toolchains().model_copy(update={"windows_node": "24.1.0"})
+    custom_v1_win = render_hosted_workflow("windows", custom_v1)
+    custom_v2_settings = Settings(
+        toolchains={"windows_node": "24.2.0"},
+        legacy_workflow_blobs={"windows": [blob_sha(custom_v1_win)]},
+        _env_file=None,
+    )
+    v1_wfs = {**default_wfs, WORKFLOW_PATHS["windows"]: custom_v1_win}
+    assert (
+        check_build_repository(
+            make_client(v1_wfs),
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            allow_public=True,
+            trusted_workflows=trusted_workflows(custom_v2_settings.toolchains),
+            settings=custom_v2_settings,
+        )["dispatch_upgrade_allowed"]
+        is True
+    )
+
+    from l10n_platform.adapters.github.build_repository import (
+        PREVIOUS_DISPATCH_BLOBS,
+        PREVIOUS_WORKFLOWS,
+        WORKFLOW_PATH,
+    )
+
+    android_v1 = default_toolchains().model_copy(update={"android_arch": "x86_64"})
+    android_v1_wf = render_hosted_workflow("android", android_v1)
+    android_v2_settings = Settings(
+        toolchains={"android_arch": "armeabi-v7a"},
+        legacy_workflow_blobs={"android": [blob_sha(android_v1_wf)]},
+        _env_file=None,
+    )
+    single_android_wfs = {WORKFLOW_PATH: android_v1_wf}
+    assert (
+        check_build_repository(
+            make_client(single_android_wfs),
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            allow_public=True,
+            workflow=render_hosted_workflow("android", android_v2_settings.toolchains),
+            workflow_path=WORKFLOW_PATH,
+            previous_blobs=(
+                PREVIOUS_DISPATCH_BLOBS
+                | PREVIOUS_WORKFLOWS[WORKFLOW_PATHS["android"]]
+                | set(android_v2_settings.legacy_workflow_blobs["android"])
+            ),
+            settings=android_v2_settings,
+        )["dispatch_upgrade_allowed"]
+        is True
+    )
+
+    unknown_wfs = {**default_wfs, WORKFLOW_PATHS["windows"]: "name: foreign\n"}
+    with pytest.raises(DomainError) as exc:
+        check_build_repository(
+            make_client(unknown_wfs),
+            "owner/builds",
+            "token",
+            repository_id=23,
+            source_repository_ids={4},
+            allow_dispatch=True,
+            allow_public=True,
+            trusted_workflows=trusted_workflows(custom_v2_settings.toolchains),
+            settings=custom_v2_settings,
+        )
+    assert exc.value.code == "CONFIG_BLOCKED"

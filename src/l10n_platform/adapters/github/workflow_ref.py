@@ -2,13 +2,11 @@
 
 from l10n_platform.adapters.sources.git_https import SHA
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
-PREFIX = "l10nflow-workflow-"
 RULESET = "L10nFlow immutable workflow refs"
 RULES = {"update", "deletion"}
-TAG_SCOPE = {"include": [f"refs/tags/{PREFIX}*"], "exclude": []}
 BRANCH_RULESET = "L10nFlow reserved workflow branch names"
-BRANCH_SCOPE = {"include": [f"refs/heads/{PREFIX}*"], "exclude": []}
 BRANCH_RULES = {"creation", "update", "deletion"}
 
 
@@ -18,12 +16,11 @@ def _blocked():
     )
 
 
-def _ruleset(client, repo, token, target, *, create, guard):
-    name, scope, rules = (
-        (RULESET, TAG_SCOPE, RULES)
-        if target == "tag"
-        else (BRANCH_RULESET, BRANCH_SCOPE, BRANCH_RULES)
+def _ruleset(client, repo, token, target, *, create, guard, prefix):
+    name, namespace, rules = (
+        (RULESET, "tags", RULES) if target == "tag" else (BRANCH_RULESET, "heads", BRANCH_RULES)
     )
+    scope = {"include": [f"refs/{namespace}/{prefix}*"], "exclude": []}
     base = f"/repos/{repo}/rulesets"
     try:
         rows = client.pages(base + f"?includes_parents=false&targets={target}", token)
@@ -71,15 +68,17 @@ def _ruleset(client, repo, token, target, *, create, guard):
         raise _blocked()
 
 
-def trusted_workflow_tag(client, repo, token, head, *, create, guard):
+def trusted_workflow_tag(client, repo, token, head, *, create, guard, settings=None):
+    settings = settings if settings is not None else Settings()
+    prefix = settings.workflow_ref_prefix
     if not isinstance(head, str) or not SHA.fullmatch(head):
         raise _blocked()
     guard()
-    _ruleset(client, repo, token, "tag", create=create, guard=guard)
+    _ruleset(client, repo, token, "tag", create=create, guard=guard, prefix=prefix)
     # GitHub's dispatch API accepts short branch or tag names. Reserve the full
     # corresponding branch namespace before proving that no same-name branch exists.
-    _ruleset(client, repo, token, "branch", create=create, guard=guard)
-    name = PREFIX + head
+    _ruleset(client, repo, token, "branch", create=create, guard=guard, prefix=prefix)
+    name = prefix + head
     base = f"/repos/{repo}/git"
     if client.json("GET", f"{base}/ref/heads/{name}", token, missing_ok=True) is not None:
         raise DomainError("SOURCE_CONFLICT", 409, "工作流标签与现有分支同名，拒绝触发")

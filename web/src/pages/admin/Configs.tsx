@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Check, Globe2, Languages } from "lucide-react";
-import { api, ApiError, errorText } from "../../api/client";
+import { api, apiList, ApiError, errorText } from "../../api/client";
 import type {
   Config,
   EffectiveItem,
@@ -15,15 +15,6 @@ const kindNames: Record<Kind, string> = {
   network: "网络出口",
   schedule: "运行调度",
   template: "说明模板",
-};
-
-const defaultTranslation = {
-  max_items: 40,
-  max_input_tokens: 8192,
-  max_output_tokens: 8192,
-  concurrency: 2,
-  quality_attempts: 3,
-  locale: "zh-CN",
 };
 export function ConfigEditor({ project }: { project: Project | null }) {
   const [kind, setKind] = useState<Kind>("translation");
@@ -40,7 +31,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
   useEffect(() => {
     if (kind !== "schedule") return;
     const controller = new AbortController();
-    api<ResourcePool[]>("/resource-pools", { signal: controller.signal })
+    apiList<ResourcePool>("/resource-pools", { signal: controller.signal })
       .then((rows) =>
         setPools(
           rows.filter(
@@ -60,7 +51,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
     historyRequest.current = controller;
     try {
       const rows = await api<Config[]>(
-        `/configs/${kind}/history?${project ? `project_id=${project.id}&` : ""}limit=20`,
+        `/configs/${kind}/history${project ? `?project_id=${encodeURIComponent(project.id)}` : ""}`,
         { signal: controller.signal },
       );
       if (!controller.signal.aborted) setHistory(rows);
@@ -83,31 +74,15 @@ export function ConfigEditor({ project }: { project: Project | null }) {
           ? `/projects/${project.id}/configs/effective`
           : "/configs/effective",
       ),
+      api<Record<Kind, Record<string, unknown>>>(
+        `/configs/defaults${project ? `?project_id=${encodeURIComponent(project.id)}` : ""}`,
+      ),
     ])
-      .then(([head, eff]) => {
+      .then(([head, eff, defaults]) => {
         if (!active) return;
         setConfig(head);
         setEffective(eff);
-        setValues(
-          head.content ??
-            eff[kind]?.content ??
-            (kind === "translation"
-              ? defaultTranslation
-              : kind === "schedule"
-                ? {
-                    enabled: false,
-                    discover_interval_seconds: 900,
-                    lease_seconds: 120,
-                    heartbeat_seconds: 30,
-                  }
-                : kind === "template"
-                  ? { id: "localization-readme", version: "1.0.0" }
-                  : {
-                      github: { mode: "proxy_required", profile_refs: [] },
-                      models: { mode: "proxy_required", profile_refs: [] },
-                      build_deps: { mode: "proxy_required", profile_refs: [] },
-                    }),
-        );
+        setValues(head.content ?? eff[kind]?.content ?? defaults[kind]);
       })
       .catch((e) => {
         if (active) setError(errorText(e));
@@ -318,7 +293,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
                 )}
                 <label>
                   目标语言
-                  <input value="简体中文（zh-CN）" readOnly />
+                  <input value={String(values.locale ?? "")} readOnly />
                 </label>
               </div>
               <div className="notice">
@@ -424,7 +399,14 @@ export function ConfigEditor({ project }: { project: Project | null }) {
             <>
               <label>
                 说明模板
-                <input value="localization-readme @ 1.0.0" readOnly />
+                <input
+                  value={
+                    values.id && values.version
+                      ? `${String(values.id)} @ ${String(values.version)}`
+                      : ""
+                  }
+                  readOnly
+                />
               </label>
               <p className="muted">
                 固定输出「汉化.md」。模板渲染、预览及真实修改清单在发行闭环阶段接入。

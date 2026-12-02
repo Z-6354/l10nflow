@@ -7,9 +7,9 @@ from urllib.parse import urlencode
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.sources.git_https import SHA
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 ARTIFACT_NAME = "l10nflow-windows-x64"
-ARTIFACT_LIMIT = 512 * 1024 * 1024
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 BRANCH = re.compile(r"l10nflow/candidate/[0-9a-f-]{36}")
 
@@ -26,8 +26,10 @@ class GithubWindowsActions:
         *,
         dispatch=None,
         artifact_name=ARTIFACT_NAME,
+        settings: Settings | None = None,
     ):
         self.client, self.token = client, token
+        self.settings = settings if settings is not None else Settings()
         self.artifact_name = artifact_name
         self.repo_id, self.workflow_id, self.dispatch = repo_id, workflow_id, dispatch
         repo = f"{owner}/{name}"
@@ -50,7 +52,9 @@ class GithubWindowsActions:
     def _dispatch_runs(self, query):
         rows = []
         expected = None
-        for page in range(1, 11):
+        page_size = self.settings.github_per_page
+        max_pages = self.settings.github_actions_max_pages
+        for page in range(1, max_pages + 1):
             data = self.client.json(
                 "GET",
                 self.base
@@ -62,9 +66,9 @@ class GithubWindowsActions:
             if (
                 not isinstance(chunk, list)
                 or type(total) is not int
-                or not 0 <= total <= 1000
+                or not 0 <= total <= page_size * max_pages
                 or (expected is not None and total != expected)
-                or len(chunk) != min(100, total - len(rows))
+                or len(chunk) != min(page_size, total - len(rows))
                 or any(not isinstance(run, dict) or type(run.get("id")) is not int for run in chunk)
             ):
                 raise DomainError(
@@ -88,13 +92,21 @@ class GithubWindowsActions:
         if self.dispatch is not None:
             expected_sha, expected_branch = self.dispatch["workflow_sha"], self.dispatch["ref"]
             event = "workflow_dispatch"
-        params = {"event": event, "head_sha": expected_sha, "per_page": 100}
+        params = {
+            "event": event,
+            "head_sha": expected_sha,
+            "per_page": self.settings.github_per_page,
+        }
         if self.dispatch is None:
             query = urlencode({**params, "branch": expected_branch})
             runs = self._read(f"/workflows/{self.workflow_id}/runs?{query}", "workflow_runs")
         else:
             # GitHub's head_branch may be null for tag-backed workflow_dispatch events.
-            since = datetime.fromtimestamp(self.dispatch["send_started_at"] - 60, UTC)
+            since = datetime.fromtimestamp(
+                self.dispatch["send_started_at"]
+                - self.settings.github_actions_dispatch_clock_skew_seconds,
+                UTC,
+            )
             params["created"] = ">=" + since.strftime("%Y-%m-%dT%H:%M:%SZ")
             runs = self._dispatch_runs(params)
             title = f"l10nflow:{candidate_sha}:{self.dispatch['version']}"
@@ -126,7 +138,9 @@ class GithubWindowsActions:
             if self.dispatch is not None:
                 result["conclusion"] = run.get("conclusion")
             return result
-        artifacts = self._read(f"/runs/{run_id}/artifacts?per_page=100", "artifacts")
+        artifacts = self._read(
+            f"/runs/{run_id}/artifacts?per_page={self.settings.github_per_page}", "artifacts"
+        )
         if not artifacts:
             return {"state": "WAITING", "actions_run_id": run_id}
         if len(artifacts) != 1:
@@ -139,7 +153,7 @@ class GithubWindowsActions:
             or type(artifact_id) is not int
             or artifact_id <= 0
             or type(size) is not int
-            or not 0 < size <= ARTIFACT_LIMIT
+            or not 0 < size <= self.settings.github_artifact_max_bytes
             or not isinstance(digest, str)
             or not DIGEST.fullmatch(digest)
         ):
@@ -164,14 +178,14 @@ class GithubWindowsActions:
         if type(artifact_id) is not int or artifact_id <= 0:
             raise DomainError("BUILD_INVALID", 409, "Actions 制品编号无效")
         guard()
-        response = self.client.network.request(
+        response = self.client.request(
             "GET",
-            f"https://api.github.com{self.base}/artifacts/{artifact_id}/zip",
-            token=self.token,
-            maximum_bytes=65536,
+            f"{self.base}/artifacts/{artifact_id}/zip",
+            self.token,
+            maximum_bytes=self.settings.github_redirect_max_bytes,
         )
         if response.status_code != 302:
-            self.client.check(response)
+            self.client.check(response, settings=self.settings)
             raise DomainError("GITHUB_RESPONSE_INVALID", 502, "Actions 未返回制品下载地址")
         locations = response.headers.get_list("location")
         if len(locations) != 1 or not locations[0]:
@@ -180,7 +194,7 @@ class GithubWindowsActions:
             locations[0],
             destination,
             size=receipt["archive_size"],
-            maximum_bytes=ARTIFACT_LIMIT,
+            maximum_bytes=self.settings.github_artifact_max_bytes,
             guard=guard,
         )
 

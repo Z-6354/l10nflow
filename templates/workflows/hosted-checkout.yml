@@ -1,0 +1,24 @@
+      - name: Check out the locked candidate
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$L10NFLOW_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BUILD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git init source
+          credential=$(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 -w0)
+          printf '::add-mask::%s\n' "$credential"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $credential" \
+            git -C source fetch --depth=1 --no-tags --no-recurse-submodules \
+              "https://github.com/$GITHUB_REPOSITORY.git" "$L10NFLOW_CANDIDATE_SHA"
+          git -C source checkout --detach --no-recurse-submodules FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$L10NFLOW_CANDIDATE_SHA"
+      - uses: actions/setup-node@@@setup_node_sha@@
+        with:
+          node-version: '@@hosted_node@@'
+      - name: Install locked dependencies
+        working-directory: source
+        run: |
+          curl -fsS --max-time @@probe_timeout_seconds@@ https://registry.npmjs.org/pnpm/@@pnpm_version@@ -o /dev/null
+          npm install -g pnpm@@@pnpm_version@@
+          pnpm install --frozen-lockfile

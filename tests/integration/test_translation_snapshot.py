@@ -1,21 +1,32 @@
 import base64
 import gzip
-import hashlib
 import json
 import subprocess
 import time
+from dataclasses import asdict
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
-from l10n_platform.adapters.github.trusted_snapshot import SNAPSHOT_SCRIPT
+import pytest
+import yaml
+
+from l10n_platform.adapters.github.trusted_hosted_workflow import render_hosted_workflow
 from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
 from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application.candidate_commit import CATALOGS, write_candidate
+from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.source_workspace import materialize
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
+from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
+from l10n_platform.storage.models import Project
 
 
-def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_lock", [False, True])
+def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(
+    app, project, tmp_path, monkeypatch, legacy_lock
+):
     upstream = tmp_path / "upstream"
     build = tmp_path / "build.git"
     scoped = tmp_path / "scoped.git"
@@ -81,6 +92,22 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypat
     detected = source_rules.scan(root)
     assert [(row["rule"], row["path"]) for row in detected] == [("electron-publish", config)]
     timestamp = int(time.time())
+    target_repo = WindowsBuildRepository("example", "build", 101, 102)
+    settings = Settings(
+        workspace_root=tmp_path,
+        git_timeout_seconds=10,
+        **(
+            {}
+            if legacy_lock
+            else {
+                "git_commit_author_name": "Review Fixture 复核",
+                "git_commit_author_email": "review-fixture@example.invalid",
+                "max_patch_bytes": 1024,
+                "max_patch_expanded_bytes": 2048,
+                "max_patch_files": 2,
+            }
+        ),
+    )
     expected = write_candidate(
         scoped,
         head,
@@ -91,46 +118,45 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypat
         orphan=True,
         detected_update_sources=detected,
         electron_update_url=feed_url,
+        settings=settings,
     )
     assert git("rev-list", "--parents", "-n1", expected, cwd=scoped) == expected
     local = git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", cwd=scoped)
     assert unrelated not in local
-    patch = gzip.compress(json.dumps(files).encode(), mtime=0)
-    run_id = str(uuid4())
+
+    pid = project["project_id"]
+    with app.state.sessions.begin() as db:
+        row = db.get(Project, pid)
+        row.slug = "demo"
+        row.enabled = True
+        row.upstream_url = upstream_url
+        row.build_repository = {**asdict(target_repo), "installation_verified": True}
+    delivery = GithubCandidateDelivery(app.state.sessions, None, settings)
+
+    def guard():
+        pass
+
+    commit = delivery.freeze_patch(pid, head, expected, timestamp, files, guard)
+    patch = commit["_translation_patch"]
+    if legacy_lock:
+        del commit["patch_lock"]["snapshot_policy"]
     service = WindowsBuild(
         SimpleNamespace(network=network),
-        SimpleNamespace(workspace_root=tmp_path, git_timeout_seconds=10),
-        WindowsBuildRepository("example", "build", 101, 102),
+        settings,
+        target_repo,
         None,
         source_factory=lambda *args, **kwargs: GitHttpsSource(*args, **kwargs, runner=runner),
     )
     monkeypatch.setattr(
         service, "_authorize", lambda *args, **kwargs: ("example/build", "fixture", {})
     )
-    commit = {
-        "candidate_sha": expected,
-        "source_head": head,
-        "patch_lock": {
-            "source_repository": "example/upstream",
-            "source_sha": head,
-            "project_slug": "demo",
-            "timestamp": timestamp,
-            "patch_sha256": hashlib.sha256(patch).hexdigest(),
-        },
-    }
-    options = {"version": "1.0.1", "run_id": run_id, "source_ids": {99}, "guard": lambda: None}
-    submitted = service.stage_patch(commit, base64.b64encode(patch), **options)
-    assert service.stage_patch(commit, base64.b64encode(patch), **options) == submitted
+    options = {"version": "1.0.1", "run_id": str(uuid4()), "source_ids": {99}, "guard": guard}
+    submitted = service.stage_patch(commit, patch, **options)
+    assert service.stage_patch(commit, patch, **options) == submitted
     lock = submitted["patch_lock"]
     patch_ref = submitted["candidate_ref"]
     assert git("rev-list", "--parents", "-n1", patch_ref, cwd=build) == lock["patch_commit"]
     assert git("ls-tree", "-r", "--name-only", patch_ref, cwd=build) == "translations.json.gz"
-    assert len(patch) < 1024
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PATCH_LOCK", json.dumps(lock))
-    monkeypatch.setenv("CANDIDATE_SHA", expected)
-    monkeypatch.setenv("GITHUB_REPOSITORY", "example/build")
-    monkeypatch.setenv("SNAPSHOT_TOKEN", "fixture")
     run = subprocess.run
 
     def fixture_run(args, **kwargs):
@@ -139,10 +165,50 @@ def test_scoped_fetch_and_patch_only_delivery_rebuild_orphan(tmp_path, monkeypat
             **{**kwargs, "env": {**kwargs["env"], **env, "GIT_ALLOW_PROTOCOL": "file"}},
         )
 
-    with monkeypatch.context() as actions:
-        actions.setattr(subprocess, "run", fixture_run)
-        exec(compile(SNAPSHOT_SCRIPT, "trusted-snapshot", "exec"), {})
+    workflow = render_hosted_workflow("windows", settings.toolchains)
+    job = yaml.load(workflow, Loader=yaml.BaseLoader)["jobs"]["snapshot"]
+    command = job["steps"][0]["run"]
+    first, *script, last = command.splitlines()
+    assert (first, last) == ("python3 - <<'PY'", "PY")
+    snapshot_script = compile("\n".join(script), "trusted-snapshot", "exec")
+
+    def rebuild(workspace: Path, patch_lock: dict):
+        workspace.mkdir()
+        with monkeypatch.context() as actions:
+            actions.chdir(workspace)
+            actions.setenv("PATCH_LOCK", json.dumps(patch_lock))
+            actions.setenv("CANDIDATE_SHA", expected)
+            actions.setenv("GITHUB_REPOSITORY", "example/build")
+            actions.setenv("SNAPSHOT_TOKEN", "fixture")
+            actions.setattr(subprocess, "run", fixture_run)
+            exec(snapshot_script, {})
+
+    if not legacy_lock:
+        compressed = base64.b64decode(patch)
+        policy = lock["snapshot_policy"]
+        assert policy == {
+            "git_commit_author_name": "Review Fixture 复核",
+            "git_commit_author_email": "review-fixture@example.invalid",
+            "max_patch_bytes": 1024,
+            "max_patch_expanded_bytes": 2048,
+            "max_patch_files": 2,
+        }
+        for field, size, message in (
+            ("max_patch_bytes", len(compressed), "Patch exceeds size limit"),
+            ("max_patch_expanded_bytes", len(gzip.decompress(compressed)), "Expanded patch"),
+            ("max_patch_files", len(files), "Invalid patch file list"),
+        ):
+            tighter = settings.model_copy(update={field: size - 1})
+            limited_delivery = GithubCandidateDelivery(app.state.sessions, None, tighter)
+            with pytest.raises(DomainError, match="SOURCE_LIMIT_EXCEEDED"):
+                limited_delivery.freeze_patch(pid, head, expected, timestamp, files, guard)
+            with pytest.raises(SystemExit, match=message):
+                rebuild(tmp_path / field, {**lock, "snapshot_policy": {**policy, field: size - 1}})
+    rebuild(tmp_path / "actions", lock)
     ref = "refs/heads/projects/demo"
+    assert git("show", "-s", "--format=%an <%ae>%n%cn <%ce>", ref, cwd=build) == "\n".join(
+        [f"{settings.git_commit_author_name} <{settings.git_commit_author_email}>"] * 2
+    )
     assert git("rev-list", "--parents", "-n1", ref, cwd=build) == expected
     assert git("show", f"{ref}:unrelated.txt", cwd=build) == "unrelated source blob"
     assert json.loads(git("show", f"{ref}:{target}", cwd=build)) == {"aaaaaaaa": "设置"}

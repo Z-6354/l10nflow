@@ -6,18 +6,16 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from l10n_platform.adapters.android_build import ANDROID_SCRIPT
+from l10n_platform.adapters.android_build import render_android_build
 from l10n_platform.adapters.kaggle_transfer import apk_url, download_apk
 from l10n_platform.adapters.sources.git_https import command_runner
 from l10n_platform.domain.errors import DomainError
-
-APK_LIMIT = 512 * 1024 * 1024
-RECEIPT_LIMIT = 4096
+from l10n_platform.settings import Settings
 
 NOTEBOOK = re.compile(r"[a-zA-Z0-9_-]+/l10nflow-android-[0-9a-f]{32}")
 
 
-def write_notebook(directory, notebook, spec):
+def write_notebook(directory, notebook, spec, *, settings: Settings | None = None):
     if not NOTEBOOK.fullmatch(notebook):
         raise DomainError("CONFIG_INVALID", 409, "Kaggle Notebook 标识无效")
     metadata = {
@@ -36,14 +34,23 @@ def write_notebook(directory, notebook, spec):
     (directory / "kernel-metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
     # Encode as a JSON string literal so catalog contents never become executable Python.
     serialized = ascii(json.dumps(spec, ensure_ascii=True))
-    program = ANDROID_SCRIPT + f"\nbuild(json.loads({serialized}), Path('/kaggle/working'))\n"
+    build_script = render_android_build((settings or Settings()).toolchains)
+    program = build_script + f"\nbuild(json.loads({serialized}), Path('/kaggle/working'))\n"
     (directory / "build.py").write_text(program, encoding="utf-8")
 
 
 class KaggleRunner:
     def __init__(
-        self, executable, token_file, owner, *, download_proxy=None, runner=command_runner
+        self,
+        executable,
+        token_file,
+        owner,
+        *,
+        settings: Settings | None = None,
+        download_proxy=None,
+        runner=command_runner,
     ):
+        self.settings = settings or Settings()
         self.download_proxy = download_proxy
         self.executable, self.token_file, self.owner, self.runner = (
             executable,
@@ -70,7 +77,7 @@ class KaggleRunner:
             raise DomainError("CONFIG_BLOCKED", 409, "请配置 Kaggle CLI 和 Token 文件")
         return token
 
-    def _run(self, *args, owner, guard, timeout=60, before_request=lambda: None, file_limit=None):
+    def _run(self, *args, owner, guard, timeout=None, before_request=lambda: None, file_limit=None):
         token = self._token(owner)
         guard()
         with TemporaryDirectory(prefix="l10nflow-kaggle-config-") as config:
@@ -85,7 +92,14 @@ class KaggleRunner:
                 argv = ["/usr/bin/prlimit", f"--fsize={file_limit}:{file_limit}", "--", *argv]
             before_request()
             try:
-                return self.runner(argv, env=env, timeout=timeout, guard=guard)
+                return self.runner(
+                    argv,
+                    env=env,
+                    timeout=timeout
+                    if timeout is not None
+                    else self.settings.kaggle_cli_timeout_seconds,
+                    guard=guard,
+                )
             except DomainError as error:
                 if error.code not in {"NETWORK_UNAVAILABLE", "GIT_OPERATION_FAILED"}:
                     raise
@@ -95,14 +109,14 @@ class KaggleRunner:
 
     def submit(self, notebook, spec, *, guard, authorize_send):
         with TemporaryDirectory(prefix="l10nflow-kaggle-build-") as directory:
-            write_notebook(Path(directory), notebook, spec)
+            write_notebook(Path(directory), notebook, spec, settings=self.settings)
             self._run(
                 "push",
                 "-p",
                 directory,
                 owner=notebook.split("/", 1)[0],
                 guard=guard,
-                timeout=120,
+                timeout=self.settings.kaggle_transfer_timeout_seconds,
                 before_request=authorize_send,
             )
 
@@ -136,8 +150,8 @@ class KaggleRunner:
                 r"^receipt\.json$",
                 owner=owner,
                 guard=guard,
-                timeout=120,
-                file_limit=RECEIPT_LIMIT,
+                timeout=self.settings.kaggle_transfer_timeout_seconds,
+                file_limit=self.settings.kaggle_receipt_max_bytes,
             )
         finally:
             log_sink.unlink(missing_ok=True)
@@ -147,13 +161,20 @@ class KaggleRunner:
             if (
                 not receipt.is_file()
                 or receipt.is_symlink()
-                or receipt.stat().st_size > RECEIPT_LIMIT
+                or receipt.stat().st_size > self.settings.kaggle_receipt_max_bytes
             ):
                 raise ValueError
             size = json.loads(receipt.read_bytes())["size"]
-            if type(size) is not int or not 0 < size <= APK_LIMIT:
+            if type(size) is not int or not 0 < size <= self.settings.kaggle_apk_max_bytes:
                 raise ValueError
         except (ValueError, TypeError, KeyError, OSError):
             raise DomainError("ARTIFACT_MISMATCH", 409, "Kaggle 制品回执无效") from None
-        url = apk_url(owner, slug, self._token(owner), guard)
-        download_apk(url, output / "app-release.apk", size, guard, proxy=self.download_proxy)
+        url = apk_url(owner, slug, self._token(owner), guard, settings=self.settings)
+        download_apk(
+            url,
+            output / "app-release.apk",
+            size,
+            guard,
+            proxy=self.download_proxy,
+            settings=self.settings,
+        )

@@ -51,7 +51,7 @@ def authorize(
         httponly=True,
         secure=request.app.state.settings.secure_cookies,
         samesite="lax",
-        max_age=600,
+        max_age=request.app.state.settings.github_oauth_state_ttl_seconds,
         path=CALLBACK_PATH,
     )
     return result(request, data)
@@ -67,7 +67,9 @@ def callback(
     if error or not code:
         raise DomainError("GITHUB_AUTH_FAILED", 409, "GitHub 未完成授权，请重新连接")
     request.app.state.github.callback(state, code, request.cookies.get(OAUTH_COOKIE))
-    response = RedirectResponse("/admin?github=connected", status_code=303)
+    response = RedirectResponse(
+        request.app.state.settings.github_oauth_success_redirect, status_code=303
+    )
     response.delete_cookie(OAUTH_COOKIE, path=CALLBACK_PATH)
     return response
 

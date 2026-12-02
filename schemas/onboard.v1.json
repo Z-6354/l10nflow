@@ -8,10 +8,18 @@
       "type": "string"
     },
     "locale": {
-      "const": "zh-CN",
-      "default": "zh-CN",
-      "title": "Locale",
-      "type": "string"
+      "anyOf": [
+        {
+          "maxLength": 63,
+          "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Locale"
     },
     "public": {
       "default": false,

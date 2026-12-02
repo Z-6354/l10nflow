@@ -1,0 +1,4 @@
+
+mutation RegisterWorkflow($input: CreateCommitOnBranchInput!) {
+  createCommitOnBranch(input: $input) { commit { oid } }
+}

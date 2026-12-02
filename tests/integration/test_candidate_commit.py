@@ -1,17 +1,17 @@
 import json
 import subprocess
 import time
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from l10n_platform.adapters.github.trusted_windows_workflow import WORKFLOW_PATH, render_workflow
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
-from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_POLICY_V1, write_candidate
+from l10n_platform.application.candidate_commit import write_candidate
 from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 from l10n_platform.storage.models import Project, Run, RunStep, new_id
 
 EN = "apps/desktop/src/i18n/translations/en.json"
@@ -285,7 +285,7 @@ def test_dedicated_windows_handoff_pins_candidate_ref_version_and_repository(
             git("push", str(target), f"{candidate}:{ref}", cwd=directory)
             return ref
 
-    settings = SimpleNamespace(workspace_root=tmp_path, git_timeout_seconds=10)
+    settings = Settings(workspace_root=tmp_path, git_timeout_seconds=10)
     service = WindowsBuild(
         client,
         settings,
@@ -360,14 +360,19 @@ def test_dedicated_windows_handoff_pins_candidate_ref_version_and_repository(
 
 
 @pytest.mark.parametrize(
-    "scope", [None, ("other-project", "accepted-run"), ("approved-project", "other-run")]
+    "scope",
+    [
+        None,
+        ("other-project", "22222222-2222-2222-2222-222222222222"),
+        ("11111111-1111-1111-1111-111111111111", "other-run"),
+    ],
 )
 def test_public_windows_target_rejects_unapproved_scope_before_external_calls(tmp_path, scope):
     client, source = Mock(), Mock()
-    settings = SimpleNamespace(
+    settings = Settings(
         windows_public_acceptance_repo_id=23,
-        windows_public_acceptance_project_id="approved-project",
-        windows_public_acceptance_run_id="accepted-run",
+        windows_public_acceptance_project_id="11111111-1111-1111-1111-111111111111",
+        windows_public_acceptance_run_id="22222222-2222-2222-2222-222222222222",
     )
     service = WindowsBuild(
         client,
@@ -394,15 +399,18 @@ def test_public_windows_target_rejects_unapproved_scope_before_external_calls(tm
 
 def test_public_windows_target_accepts_only_its_exact_pinned_scope():
     client = Mock()
-    settings = SimpleNamespace(
+    settings = Settings(
         windows_public_acceptance_repo_id=23,
-        windows_public_acceptance_project_id="approved-project",
-        windows_public_acceptance_run_id="accepted-run",
+        windows_public_acceptance_project_id="11111111-1111-1111-1111-111111111111",
+        windows_public_acceptance_run_id="22222222-2222-2222-2222-222222222222",
     )
     service = WindowsBuild(
         client, settings, WindowsBuildRepository("owner", "builds", 23, 1), Mock()
     )
-    service.public_scope = ("approved-project", "accepted-run")
+    service.public_scope = (
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    )
     client.json.side_effect = [
         {
             "id": 23,
@@ -436,17 +444,17 @@ def test_windows_packager_adjustment_lives_in_the_build_commit(candidate_repo, m
     head = git("rev-parse", "HEAD")
     git("fetch", str(upstream), "main", cwd=mirror)
     args = (mirror, head, {EN: {"bbbbbbbb": "保存"}}, 1700000000)
-    unknown = write_candidate(*args, windows_packager_policy=WINDOWS_PACKAGER_POLICY_V1)
+    unknown = write_candidate(*args, windows_packager_policy="reviewed-packager-v1")
     assert (
         git("show", f"{unknown}:{candidate_commit.WINDOWS_PACKAGER}", cwd=mirror)
         == original.strip()
     )
     blob = git("rev-parse", f"{head}:{candidate_commit.WINDOWS_PACKAGER}", cwd=mirror)
     monkeypatch.setitem(
-        candidate_commit.WINDOWS_PACKAGER_LIMITS, WINDOWS_PACKAGER_POLICY_V1, {blob: (80, 100)}
+        candidate_commit.WINDOWS_PACKAGER_LIMITS, "reviewed-packager-v1", {blob: (80, 100)}
     )
-    adjusted = write_candidate(*args, windows_packager_policy=WINDOWS_PACKAGER_POLICY_V1)
-    assert adjusted == write_candidate(*args, windows_packager_policy=WINDOWS_PACKAGER_POLICY_V1)
+    adjusted = write_candidate(*args, windows_packager_policy="reviewed-packager-v1")
+    assert adjusted == write_candidate(*args, windows_packager_policy="reviewed-packager-v1")
     assert git(
         "show", f"{adjusted}:{candidate_commit.WINDOWS_PACKAGER}", cwd=mirror
     ) == original.strip().replace("80", "100")
@@ -494,13 +502,13 @@ def test_upgraded_worker_recovers_old_candidate_already_pushed(candidate_repo, m
     git("fetch", str(mirror.parent / "upstream"), "main", cwd=mirror)
     blob = git("rev-parse", f"{head}:{script_path}", cwd=mirror)
     monkeypatch.setitem(
-        candidate_commit.WINDOWS_PACKAGER_LIMITS, WINDOWS_PACKAGER_POLICY_V1, {blob: (80, 100)}
+        candidate_commit.WINDOWS_PACKAGER_LIMITS, "reviewed-packager-v1", {blob: (80, 100)}
     )
 
     args = (mirror, head, {EN: {"bbbbbbbb": "保存"}}, 1700000000)
     legacy = write_candidate(*args, strip_workflows=True)
     reviewed = write_candidate(
-        *args, strip_workflows=True, windows_packager_policy=WINDOWS_PACKAGER_POLICY_V1
+        *args, strip_workflows=True, windows_packager_policy="reviewed-packager-v1"
     )
     assert legacy != reviewed
     run_id = new_id()
@@ -521,7 +529,7 @@ def test_upgraded_worker_recovers_old_candidate_already_pushed(candidate_repo, m
     monkeypatch.setattr(source, "run", local_git)
     service = WindowsBuild(
         Mock(),
-        SimpleNamespace(workspace_root=mirror.parent, git_timeout_seconds=10),
+        Settings(workspace_root=mirror.parent, git_timeout_seconds=10),
         WindowsBuildRepository("owner", "builds", 23, 1),
         Mock(),
         source_factory=lambda *args, **kwargs: source,
@@ -541,7 +549,7 @@ def test_upgraded_worker_recovers_old_candidate_already_pushed(candidate_repo, m
     recovered = service.submit(*args, **submission, candidate_policy=None)
     assert (recovered["candidate_sha"], recovered["candidate_ref"]) == (legacy, ref)
     with pytest.raises(DomainError) as conflict:
-        service.submit(*args, **submission, candidate_policy=WINDOWS_PACKAGER_POLICY_V1)
+        service.submit(*args, **submission, candidate_policy="reviewed-packager-v1")
     assert conflict.value.code == "SOURCE_CONFLICT"
     assert git_calls == ["ls-remote", "ls-remote"]
     assert git("rev-parse", ref, cwd=remote) == legacy

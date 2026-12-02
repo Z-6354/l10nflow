@@ -17,7 +17,7 @@ from l10n_platform.storage.transactions import write_transaction
 class DeployService:
     def __init__(self, sessions, settings, store):
         self.sessions, self.settings, self.store = sessions, settings, store
-        self.deployer = WebAtomicDeployer(settings.deploy_root)
+        self.deployer = WebAtomicDeployer(settings.deploy_root, settings=settings)
 
     def _receipt(self, project_id, release_id, artifact, entry):
         return {

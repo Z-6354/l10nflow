@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 
 @dataclass(frozen=True)
@@ -14,8 +15,12 @@ class HeadResult:
 
 
 class GithubIncrementalSource:
-    def __init__(self, network, base_url=None):
-        self.network, self.base_url = network, (base_url or "https://api.github.com").rstrip("/")
+    def __init__(self, network, base_url=None, *, settings: Settings | None = None):
+        settings = settings if settings is not None else Settings()
+        self.network, self.base_url = (
+            network,
+            (base_url or settings.github_api_base_url).rstrip("/"),
+        )
 
     def head(self, repository, ref, etag=None):
         headers = {"Accept": "application/vnd.github+json"}

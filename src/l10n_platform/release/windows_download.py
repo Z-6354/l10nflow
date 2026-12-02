@@ -3,7 +3,6 @@
 import time
 
 from l10n_platform.adapters.github.trusted_hosted_workflow import (
-    BUILD_ARCHES,
     BUILD_KINDS,
     output_name,
 )
@@ -11,6 +10,7 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.release import retention
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import Artifact, BuildJob, Project, Release
+from l10n_platform.toolchains import build_arches, default_toolchains
 
 
 def download_record(release):
@@ -28,7 +28,8 @@ def website_only(release):
     } or bool(download_record(release))
 
 
-def stage(db, run, build_result, *, platform="windows"):
+def stage(db, run, build_result, *, platform="windows", toolchains=None):
+    toolchains = toolchains or default_toolchains()
     checkpoint = run.spec.get(f"{platform}_build") or {}
     job = db.get(BuildJob, checkpoint.get("job_id")) if checkpoint.get("job_id") else None
     submitted = checkpoint.get("submitted") or {}
@@ -39,7 +40,7 @@ def stage(db, run, build_result, *, platform="windows"):
         or job.id != build_result.get("job_id")
         or job.candidate_sha != submitted.get("candidate_sha")
         or (job.platform, job.arch, job.kind)
-        != (platform, BUILD_ARCHES[platform], BUILD_KINDS[platform])
+        != (platform, build_arches(toolchains)[platform], BUILD_KINDS[platform])
     ):
         raise DomainError("BUILD_INVALID", 409, "缺少本轮已验收的 Windows 构建")
     release = db.get(Release, job.release_id)
@@ -114,7 +115,7 @@ def _artifact(db, release, record):
     return artifact
 
 
-def publish(db, release, artifact_ids, *, actor, retention_count):
+def publish(db, release, artifact_ids, *, actor, retention_count, download_lease_seconds):
     lock = release.release_lock or {}
     record = download_record(release)
     if not record or set(artifact_ids) != {record["artifact_id"]}:
@@ -144,4 +145,5 @@ def publish(db, release, artifact_ids, *, actor, retention_count):
         project.id,
         retention.effective_count(db, project.id, retention_count),
         protect={release.id},
+        download_lease_seconds=download_lease_seconds,
     )

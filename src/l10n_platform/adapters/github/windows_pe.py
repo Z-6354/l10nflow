@@ -4,13 +4,12 @@ import struct
 
 from l10n_platform.adapters.github.windows_artifact import VERSION
 from l10n_platform.domain.errors import DomainError
-
-MAX_RESOURCE_BYTES = 2 * 1024 * 1024
-MAX_VERSION_BYTES = 65536
+from l10n_platform.settings import Settings
 
 
-def verify_windows_installer(path, version, *, guard):
+def verify_windows_installer(path, version, *, guard, settings: Settings | None = None):
     expected = VERSION.fullmatch(version)
+    settings = settings or Settings()
     invalid = DomainError("BUILD_INVALID", 409, "Windows 安装包 PE 产品版本或资源结构无效")
     if expected is None:
         raise invalid
@@ -52,7 +51,7 @@ def verify_windows_installer(path, version, *, guard):
         if struct.unpack_from("<I", optional, directory - 4)[0] < 3:
             raise invalid
         rva, length = struct.unpack_from("<II", optional, directory + 16)
-        if not rva or not 16 <= length <= MAX_RESOURCE_BYTES:
+        if not rva or not 16 <= length <= settings.pe_max_resource_bytes:
             raise invalid
         offsets = []
         for index in range(count):
@@ -90,7 +89,10 @@ def verify_windows_installer(path, version, *, guard):
         guard()
         address, count, _, _ = unpack("<4I", offset)
         start = address - rva
-        if not value_offset + 52 <= count <= MAX_VERSION_BYTES or not 0 <= start <= length - count:
+        if (
+            not value_offset + 52 <= count <= settings.pe_max_version_bytes
+            or not 0 <= start <= length - count
+        ):
             raise invalid
         total, value_length, value_type = unpack("<3H", start)
         if (

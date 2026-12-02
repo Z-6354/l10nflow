@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Query, Request, Response
 
 from l10n_platform.api.dependencies import DB, Actor, Expected
+from l10n_platform.api.pagination import StandardPageLimit
 from l10n_platform.api.responses import result
 from l10n_platform.application import config_service as service
 from l10n_platform.application.idempotency import remember, replay
@@ -21,6 +22,43 @@ router = APIRouter(prefix="/api/admin/v1", tags=["configs"])
 def schemas(request: Request, actor: Actor):
     return result(
         request, {kind: model.model_json_schema() for kind, model in CONFIG_TYPES.items()}
+    )
+
+
+@router.get("/configs/defaults")
+def defaults(request: Request, db: DB, actor: Actor, project_id: str | None = None):
+    from l10n_platform.domain.config import (
+        ScheduleConfig,
+        TemplateConfig,
+        TranslationConfig,
+    )
+    from l10n_platform.domain.errors import DomainError
+    from l10n_platform.policies import LOCALIZATION, T3
+    from l10n_platform.storage.models import Project
+
+    locale = LOCALIZATION.default_locale
+    if project_id is not None:
+        project = db.get(Project, project_id)
+        if project is None:
+            raise DomainError("NOT_FOUND", 404, "项目不存在")
+        onboarding_locale = (
+            project.onboarding.get("locale") if isinstance(project.onboarding, dict) else None
+        )
+        if isinstance(onboarding_locale, str) and onboarding_locale:
+            locale = onboarding_locale
+        elif project.adapter_id == "t3code":
+            locale = T3.locale
+    return result(
+        request,
+        {
+            "translation": TranslationConfig(locale=locale).model_dump(),
+            "schedule": ScheduleConfig().model_dump(),
+            "template": TemplateConfig().model_dump(),
+            "network": {
+                key: {"mode": "proxy_required", "profile_refs": []}
+                for key in ("github", "models", "build_deps")
+            },
+        },
     )
 
 
@@ -107,9 +145,9 @@ def config_history(
     request: Request,
     db: DB,
     actor: Actor,
+    limit: StandardPageLimit,
     project_id: str | None = None,
     before: int = Query(2147483647, ge=1),
-    limit: int = Query(50, ge=1, le=200),
 ):
     rows = service.history(db, project_id, kind, before, limit + 1)
     return result(

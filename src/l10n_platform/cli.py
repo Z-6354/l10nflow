@@ -73,7 +73,6 @@ def main():
     artifacts.add_argument(
         "--older-than-hours",
         type=non_negative_hours,
-        default=24,
         help="0 removes every unreferenced entry; still requires --apply",
     )
     args = parser.parse_args()
@@ -159,13 +158,17 @@ def main():
         engine = make_engine(settings.database_url)
         try:
             check_schema(engine)
-            store = ArtifactStore(settings.artifact_root, settings.artifact_min_free_bytes)
+            store = ArtifactStore(
+                settings.artifact_root, settings.artifact_min_free_bytes, settings=settings
+            )
             sessions = session_factory(engine)
             if args.prune:
                 outcome = prune(
                     store,
                     sessions,
-                    older_than_seconds=args.older_than_hours * 3600,
+                    older_than_seconds=(
+                        args.older_than_hours * 3600 if args.older_than_hours is not None else None
+                    ),
                     retention_count=settings.release_retention_count,
                     apply=args.apply,
                 )

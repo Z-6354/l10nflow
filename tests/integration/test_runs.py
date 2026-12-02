@@ -27,6 +27,7 @@ from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches
 from l10n_platform.orchestration.github_discovery import GithubReleaseDiscoverer
 from l10n_platform.orchestration.scheduler import Scheduler
+from l10n_platform.settings import Settings
 from l10n_platform.storage.models import (
     AuditEvent,
     CatalogSnapshot,
@@ -328,7 +329,9 @@ def test_scheduler_queues_the_locked_release_for_translation(
     )
     github = SimpleNamespace(
         network_snapshot=lambda db, identity: {},
-        client=lambda snapshot: SimpleNamespace(network=egress),
+        client=lambda snapshot: SimpleNamespace(
+            network=egress, base_url=app.state.settings.github_api_base_url
+        ),
     )
 
     def local_runner(args, **kwargs):
@@ -1757,8 +1760,8 @@ def test_heartbeat_does_not_revive_expired_lease(app, m2, tmp_path):
         assert db.get(Run, run_id).lease_expires_at == expired_at
 
 
-def test_archive_generation_respects_write_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr(source_workspace, "MAX_ARCHIVE", 1024)
+def test_archive_generation_respects_write_limit(tmp_path):
+    settings = Settings(source_max_bytes=512, source_archive_overhead_bytes=512)
     project_id = new_id()
     root = tmp_path / "workspace"
     source = tmp_path / "repo"
@@ -1778,7 +1781,7 @@ def test_archive_generation_respects_write_limit(tmp_path, monkeypatch):
     )
     sources = root / project_id / "sources"
     with pytest.raises(DomainError) as error:
-        source_workspace.materialize(mirror, head, sources)
+        source_workspace.materialize(mirror, head, sources, settings=settings)
     assert error.value.code == "SOURCE_LIMIT_EXCEEDED"
     assert not list(sources.glob("*.tar"))
 

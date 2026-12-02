@@ -18,22 +18,21 @@ from sqlalchemy.orm import aliased
 
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.adapters.github.trusted_hosted_workflow import (
-    BUILD_ARCHES,
     BUILD_KINDS,
-    WORKFLOWS,
+    render_hosted_workflow,
 )
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application import source_workspace
 from l10n_platform.application.candidate_commit import (
     CATALOGS,
+    CURRENT_WINDOWS_PACKAGER_POLICY,
     WINDOWS_PACKAGER,
-    WINDOWS_PACKAGER_POLICY_V2,
     write_candidate,
 )
 from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.cleanup import cleanup_run_workspace
-from l10n_platform.application.config_service import effective_config
+from l10n_platform.application.config_service import effective_config, translation_locale
 from l10n_platform.application.onboarding import pending_initial_release
 from l10n_platform.application.preview_build import PreviewBuild
 from l10n_platform.application.scheduled_windows import ScheduledWindows
@@ -47,6 +46,7 @@ from l10n_platform.application.windows_repository import (
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.failure import UnexpectedBatches, safe_failure
+from l10n_platform.policies import LOCALIZATION, RELEASE, T3
 from l10n_platform.release import retention, versioning, windows_download
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
@@ -65,17 +65,11 @@ from l10n_platform.storage.models import (
     UpstreamRelease,
 )
 from l10n_platform.storage.transactions import write_transaction
+from l10n_platform.toolchains import build_arches
 from l10n_platform.translation import generic_catalog, selector
 from l10n_platform.translation.extractor import MissingExtractor
 
 STEPS = ("EXTRACT", "TRANSLATE", "WRITE")
-# Match the source catalog coverage of extractor.v1.
-T3_CATALOG_APPS = {
-    "web": ("web",),
-    "windows": ("web", "desktop"),
-    "linux": ("web", "desktop"),
-    "android": ("mobile",),
-}
 ACTIVE = {"PENDING", "RUNNING", "WAITING_RESOURCE", "WAITING_NETWORK", "CONFIG_BLOCKED"}
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
 BLOCKING = {
@@ -139,7 +133,7 @@ class RunService:
         actor,
         project_id,
         pool_id,
-        locale="zh-CN",
+        locale=None,
         *,
         upstream_release=None,
         platform=None,
@@ -149,6 +143,12 @@ class RunService:
         project = db.get(Project, project_id)
         if project is None:
             raise DomainError("NOT_FOUND", 404, "项目不存在")
+        if locale is None:
+            locale = translation_locale(
+                project, effective_config(db, project_id)["translation"]["content"]
+            )
+        if project.adapter_id == "t3code" and locale != T3.locale:
+            raise DomainError("CAPABILITY_MISSING", 409, "T3 适配器不支持此目标语言")
         if upstream_release is not None and upstream_release.project_id != project_id:
             raise DomainError("SOURCE_CONFLICT", 409, "发行来源不属于此项目")
         binding = None
@@ -358,7 +358,8 @@ class RunService:
         head = refs.get(head_ref) if head_ref else None
         return head if head in verified else None
 
-    def claim(self, maximum=4, now=None):
+    def claim(self, maximum=None, now=None):
+        maximum = self.settings.runner_concurrency if maximum is None else maximum
         now = int(now if now is not None else time.time())
         claimed = []
         with write_transaction(self.sessions) as db:
@@ -413,7 +414,8 @@ class RunService:
                 db.flush()
         return claimed
 
-    def tick(self, maximum=4):
+    def tick(self, maximum=None):
+        maximum = self.settings.runner_concurrency if maximum is None else maximum
         processed = 0
         for _ in range(maximum):
             claimed = self.claim(1)
@@ -515,12 +517,15 @@ class RunService:
             paths = ()
         elif not spec.get("shared_localization"):
             return paths
-        apps = {app for platform in spec["platforms"] for app in T3_CATALOG_APPS[platform]}
-        prefixes = tuple(f"apps/{app}/" for app in apps)
+        selected = {
+            path
+            for platform in spec["platforms"]
+            for path in T3.platform_catalogs.get(platform, ())
+        }
         shared_paths = (
             path
             for source, target in CATALOGS.items()
-            if source.startswith(prefixes)
+            if source in selected
             for path in (source, target)
             if not any(path == scope or path.startswith(scope.rstrip("/") + "/") for scope in paths)
         )
@@ -543,6 +548,7 @@ class RunService:
                 mirror,
                 head,
                 self.settings.workspace_root / project.id / "sources",
+                settings=self.settings,
                 timeout=self.settings.git_timeout_seconds,
                 paths=paths,
                 scoped=scoped,
@@ -581,12 +587,16 @@ class RunService:
                     root = materialize(mirror, scoped=bool(options))
         else:
             root = materialize(
-                source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
+                source_workspace.find_mirror(
+                    self.settings.workspace_root, project.id, head, settings=self.settings
+                )
             )
         available_platforms = list(platforms)
         skipped_platforms = {}
         if "generic_paths" in spec:
-            units = generic_catalog.extract(root, spec["generic_paths"])
+            units = generic_catalog.extract(
+                root, spec["generic_paths"], spec.get("locale", LOCALIZATION.default_locale)
+            )
         elif spec.get("shared_localization") and len(platforms) > 1:
             try:
                 units = self.extractor.extract(
@@ -660,7 +670,7 @@ class RunService:
         result = self.translation_service.translate(
             project_id,
             spec["pool_id"],
-            locale=spec.get("locale", "zh-CN"),
+            locale=spec.get("locale", LOCALIZATION.default_locale),
             snapshot_id=snapshot_id,
             run_id=run_id,
             capture_accepted="upstream_release_id" in spec,
@@ -714,7 +724,7 @@ class RunService:
                 files[platform] = self.translation_service.write_files(
                     project_id,
                     platform,
-                    locale=spec.get("locale", "zh-CN"),
+                    locale=spec.get("locale", LOCALIZATION.default_locale),
                     snapshot_id=snapshot_id,
                     guard=self._guard(run_id, token),
                 )
@@ -782,13 +792,20 @@ class RunService:
         ):
             generic = "generic_paths" in spec
             targets = (
-                {path: generic_catalog.target_path(path) for path in frozen}
+                {
+                    path: generic_catalog.target_path(
+                        path, spec.get("locale", LOCALIZATION.default_locale)
+                    )
+                    for path in frozen
+                }
                 if generic
                 else CATALOGS
             )
             paths = [*frozen, *(targets[path] for path in frozen if targets.get(path))]
             paths.extend(update_paths)
-            windows_policy = WINDOWS_PACKAGER_POLICY_V2 if "windows" in spec["platforms"] else None
+            windows_policy = (
+                CURRENT_WINDOWS_PACKAGER_POLICY if "windows" in spec["platforms"] else None
+            )
             if windows_policy:
                 paths.append(WINDOWS_PACKAGER)
             patch_files = {}
@@ -802,11 +819,13 @@ class RunService:
                     timestamp,
                     guard=guard,
                     generic=generic,
+                    locale=spec.get("locale", LOCALIZATION.default_locale),
                     rendered=patch_files,
                     strip_workflows=True,
                     orphan=True,
                     windows_packager_policy=windows_policy,
                     **update_options,
+                    settings=self.settings,
                 )
             if rendered is not None:
                 with self.sessions() as db:
@@ -881,10 +900,12 @@ class RunService:
                     timestamp,
                     guard=guard,
                     generic="generic_paths" in spec,
+                    locale=spec.get("locale", LOCALIZATION.default_locale),
                     rendered=rendered,
                     strip_workflows="build_execution" in spec
                     or "WINDOWS_BUILD" in spec.get("steps", ()),
                     **update_options,
+                    settings=self.settings,
                 )
                 delivery = (
                     self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
@@ -902,17 +923,19 @@ class RunService:
                     timestamp,
                     guard=guard,
                     generic="generic_paths" in spec,
+                    locale=spec.get("locale", LOCALIZATION.default_locale),
                     rendered=rendered,
                     strip_workflows="build_execution" in spec
                     or "WINDOWS_BUILD" in spec.get("steps", ()),
                     windows_packager_policy=(
-                        WINDOWS_PACKAGER_POLICY_V2
+                        CURRENT_WINDOWS_PACKAGER_POLICY
                         if bool(shared_build)
                         and spec["build_execution"] == "cloud"
                         and "windows" in extracted_platforms
                         else None
                     ),
                     **update_options,
+                    settings=self.settings,
                 )
                 delivery = (
                     delivery_service.push(project_id, run_id, repo, candidate, guard)
@@ -958,7 +981,11 @@ class RunService:
                         "sha256": artifact.sha256,
                         "kind": artifact.kind,
                         "candidate_sha": artifact.candidate_sha,
-                        "name": "locales-zh-CN.zip",
+                        "name": (
+                            "locales-"
+                            + run.spec.get("locale", LOCALIZATION.default_locale)
+                            + ".zip"
+                        ),
                     },
                 }
                 saved = {"version": release.version, "artifact_id": artifact.id}
@@ -978,6 +1005,7 @@ class RunService:
                 [saved["artifact_id"]],
                 actor="runner",
                 retention_count=self.settings.release_retention_count,
+                download_lease_seconds=self.settings.download_lease_seconds,
             )
             return {**saved, "state": "PUBLISHED"}
 
@@ -1014,7 +1042,7 @@ class RunService:
         source = delivery.source_factory(
             self.settings.workspace_root,
             client.network,
-            timeout=self.settings.git_timeout_seconds,
+            settings=self.settings,
             guard=guard,
         )
         with TemporaryDirectory(
@@ -1084,7 +1112,9 @@ class RunService:
             frozen_digest=frozen_digest,
         )
         if result["state"] == "WAITING":
-            raise RunDeferred("WAITING_RESOURCE", "KAGGLE_BUILD_PENDING", 90)
+            raise RunDeferred(
+                "WAITING_RESOURCE", "KAGGLE_BUILD_PENDING", self.settings.preview_build_poll_seconds
+            )
         if result["state"] != "VERIFIED":
             raise DomainError("BUILD_INVALID", 409, "构建失败")
         return result
@@ -1110,7 +1140,11 @@ class RunService:
             frozen_digest=frozen_digest,
         )
         if result["state"] == "WAITING":
-            raise RunDeferred("WAITING_RESOURCE", f"{platform.upper()}_BUILD_PENDING", 60)
+            raise RunDeferred(
+                "WAITING_RESOURCE",
+                f"{platform.upper()}_BUILD_PENDING",
+                self.settings.hosted_build_poll_seconds,
+            )
         if result["state"] != "VERIFIED":
             raise DomainError("BUILD_INVALID", 409, f"{platform} 构建未成功")
         return result
@@ -1165,7 +1199,7 @@ class RunService:
                 checkpoint = {
                     "target": asdict(selected),
                     "version": release.version,
-                    "expires_at": int(time.time()) + 7200,
+                    "expires_at": int(time.time()) + self.settings.hosted_build_deadline_seconds,
                 }
                 run.spec = {**run.spec, key: checkpoint}
             snapshot = service.github.network_snapshot(db, project_id)
@@ -1220,7 +1254,7 @@ class RunService:
             transport = GitHttpsSource(
                 self.settings.workspace_root,
                 builder.client.network,
-                timeout=self.settings.git_timeout_seconds,
+                settings=self.settings,
                 guard=guard,
             )
             ref = transport.push_candidate(
@@ -1233,9 +1267,9 @@ class RunService:
                 project_id,
                 checkpoint["version"],
                 platform,
-                BUILD_ARCHES[platform],
+                build_arches(self.settings.toolchains)[platform],
                 commit["candidate_sha"],
-                digest({"workflow": WORKFLOWS[platform]}),
+                digest({"workflow": render_hosted_workflow(platform, self.settings.toolchains)}),
                 BUILD_KINDS[platform],
             )
             job.state = "RUNNING"
@@ -1266,7 +1300,9 @@ class RunService:
             self.candidate_delivery.authorize_receipt(
                 db, run.project_id, tuple(run.spec.get("candidate_destination") or ())
             )
-            release, artifact = windows_download.stage(db, run, built, platform=platform)
+            release, artifact = windows_download.stage(
+                db, run, built, platform=platform, toolchains=self.settings.toolchains
+            )
             self._verify_shared_artifact(run, artifact)
             policy = effective_config(db, run.project_id)["schedule"]["content"] or {}
             if (
@@ -1284,6 +1320,7 @@ class RunService:
                 [artifact.id],
                 actor="runner",
                 retention_count=self.settings.release_retention_count,
+                download_lease_seconds=self.settings.download_lease_seconds,
             )
             result = {"state": "PUBLISHED", "version": release.version, "artifact_id": artifact.id}
             if platform in {"web", "linux"}:
@@ -1375,7 +1412,7 @@ class RunService:
                         "sha256": artifact.sha256,
                         "kind": artifact.kind,
                         "candidate_sha": artifact.candidate_sha,
-                        "name": "app-release.apk",
+                        "name": RELEASE.platforms["android"].cloud_asset,
                     },
                     "artifact_ids": [artifact.id],
                 }
@@ -1402,7 +1439,13 @@ class RunService:
                 }
             elif release.state == "PUBLISHED":
                 artifact.visibility = "public"
-                head = db.get(ChannelHead, (project.id, "android", "arm64-v8a", "stable"))
+                from l10n_platform.policies import resolve_channel_arch
+
+                android_arch = resolve_channel_arch(self.settings, "android")
+                head = db.get(
+                    ChannelHead,
+                    (project.id, "android", android_arch, "stable"),
+                )
                 saved_manifest = (run.spec.get("android_publish") or {}).get("manifest")
                 if saved_manifest:
                     manifest = saved_manifest
@@ -1418,7 +1461,7 @@ class RunService:
                         project.id,
                         release.version,
                         "android",
-                        "arm64-v8a",
+                        android_arch,
                         "stable",
                         artifact.id,
                         {},
@@ -1441,6 +1484,7 @@ class RunService:
                         db, project.id, self.settings.release_retention_count
                     ),
                     protect={release.id},
+                    download_lease_seconds=self.settings.download_lease_seconds,
                 )
                 return_result = {
                     "state": "PUBLISHED",
@@ -1451,7 +1495,11 @@ class RunService:
             else:
                 raise DomainError("PRECONDITION_FAILED", 409, "Android 发行状态无效")
         if manual:
-            raise RunDeferred("WAITING_RESOURCE", "ANDROID_APPROVAL_PENDING", 60)
+            raise RunDeferred(
+                "WAITING_RESOURCE",
+                "ANDROID_APPROVAL_PENDING",
+                self.settings.release_approval_poll_seconds,
+            )
         return return_result
 
     def _deploy_web(self, run_id, token):
@@ -1473,7 +1521,11 @@ class RunService:
             authorize(db)
             release = versioning.require(db, project_id, published["version"], "web")
             if release.state == "RESERVED":
-                raise RunDeferred("WAITING_RESOURCE", "WEB_APPROVAL_PENDING", 60)
+                raise RunDeferred(
+                    "WAITING_RESOURCE",
+                    "WEB_APPROVAL_PENDING",
+                    self.settings.release_approval_poll_seconds,
+                )
         row = self.deploy_service.deploy(
             project_id,
             published["version"],
@@ -1549,7 +1601,7 @@ class RunService:
             yield
         finally:
             stop.set()
-            thread.join(timeout=2)
+            thread.join(timeout=self.settings.run_heartbeat_join_timeout_seconds)
 
     def _begin_step(self, run_id, token, step_id, name):
         now = int(time.time())
@@ -1748,7 +1800,10 @@ class RunService:
                 step.updated_at = now
             run.state, run.error_code, run.phase = deferred.state, deferred.code, "WAITING"
             run.lease_expires_at = 0
-            run.next_retry_at = now + max(30, int(deferred.retry_after or 300))
+            run.next_retry_at = now + max(
+                self.settings.run_defer_min_seconds,
+                int(deferred.retry_after or self.settings.run_defer_default_seconds),
+            )
             run.updated_at = now
 
     def _fail(self, run_id, token, code, retryable, retry_after, *, diagnostic=None):
@@ -1760,11 +1815,14 @@ class RunService:
                 step.state, step.error_code = "FAILED", code
                 step.finished_at, step.updated_at = now, now
             if code in BLOCKING:
-                state, delay = "CONFIG_BLOCKED", 300
+                state, delay = "CONFIG_BLOCKED", self.settings.run_config_blocked_retry_seconds
             elif code in TERMINAL_CODES:
                 state, delay = "FAILED", 0
             elif retryable:
-                state, delay = "WAITING_NETWORK", max(60, int(retry_after or 60))
+                state, delay = (
+                    "WAITING_NETWORK",
+                    max(self.settings.run_network_retry_min_seconds, int(retry_after or 0)),
+                )
             else:
                 state, delay = "FAILED", 0
             run.state, run.error_code, run.phase = (

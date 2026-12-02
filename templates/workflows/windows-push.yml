@@ -1,0 +1,56 @@
+name: L10nFlow Windows installer
+on:
+  push:
+    branches:
+      - 'l10nflow/candidate/*'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: @@windows_runner@@
+    timeout-minutes: @@windows_timeout_minutes@@
+    env:
+      T3CODE_DESKTOP_VERSION: '__VERSION__'
+    steps:
+      - name: Enable Git long paths
+        shell: pwsh
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@@@checkout_sha@@
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@@@setup_node_sha@@
+        with:
+          node-version: '@@windows_node@@'
+      - name: Install pinned dependencies
+        shell: pwsh
+        run: |
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          corepack pnpm@@@pnpm_version@@ install --frozen-lockfile
+          exit $LASTEXITCODE
+      - name: Build manual Windows @@windows_arch@@ installer
+        shell: pwsh
+        run: |
+          $env:GITHUB_REPOSITORY = $null
+          $env:T3CODE_DESKTOP_UPDATE_REPOSITORY = $null
+          $env:T3CODE_DESKTOP_SIGNED = 'false'
+          $env:T3CODE_DESKTOP_MOCK_UPDATES = 'false'
+          corepack pnpm@@@pnpm_version@@ run dist:desktop:win:@@windows_arch@@
+          exit $LASTEXITCODE
+      - name: Verify installer metadata
+        id: installer
+        shell: pwsh
+        run: |
+          $path = "release/T3-Code-$env:T3CODE_DESKTOP_VERSION-@@windows_arch@@.exe"
+          $file = Get-Item -LiteralPath $path -ErrorAction Stop
+          if ($file.VersionInfo.ProductVersion -ne $env:T3CODE_DESKTOP_VERSION) {
+            throw 'Installer ProductVersion does not match the locked version.'
+          }
+          Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256
+          "path=$path" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@@@upload_artifact_sha@@
+        with:
+          name: l10nflow-windows-@@windows_arch@@
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error

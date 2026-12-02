@@ -10,10 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 from l10n_platform.storage.models import Artifact
-
-MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
-CHUNK = 1024 * 1024
 
 
 def _open_blob(path: Path):
@@ -24,18 +22,19 @@ def _open_blob(path: Path):
     return os.fdopen(descriptor, "rb")
 
 
-def _digest_file(path: Path) -> tuple[int, str]:
+def _digest_file(path: Path, chunk_bytes: int) -> tuple[int, str]:
     digest = hashlib.sha256()
     size = 0
     with _open_blob(path) as handle:
-        while chunk := handle.read(CHUNK):
+        while chunk := handle.read(chunk_bytes):
             size += len(chunk)
             digest.update(chunk)
     return size, digest.hexdigest()
 
 
 class ArtifactStore:
-    def __init__(self, root: Path, min_free_bytes: int = 0):
+    def __init__(self, root: Path, min_free_bytes: int = 0, *, settings: Settings | None = None):
+        self.settings = settings or Settings()
         self.root = root
         self.min_free_bytes = min_free_bytes
         try:
@@ -60,7 +59,7 @@ class ArtifactStore:
         stage="final",
         candidate_sha=None,
     ):
-        if not data or len(data) > MAX_ARTIFACT:
+        if not data or len(data) > self.settings.artifact_max_bytes:
             raise DomainError("ARTIFACT_INVALID", 422, "制品大小无效")
         return self.put_stream(
             db,
@@ -104,7 +103,7 @@ class ArtifactStore:
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if target.exists():
                 try:
-                    existing = _digest_file(target)
+                    existing = _digest_file(target, self.settings.artifact_chunk_bytes)
                 except OSError:
                     raise DomainError("ARTIFACT_MISMATCH", 409, "内容寻址缓存损坏") from None
                 if existing != (size, hexdigest):
@@ -128,14 +127,13 @@ class ArtifactStore:
             candidate_sha=candidate_sha,
         )
 
-    @staticmethod
-    def _stream_limit(expected):
+    def _stream_limit(self, expected):
         if expected is None:
-            return MAX_ARTIFACT
+            return self.settings.artifact_max_bytes
         size, sha256 = expected
         if (
             type(size) is not int
-            or not 0 < size <= MAX_ARTIFACT
+            or not 0 < size <= self.settings.artifact_max_bytes
             or not isinstance(sha256, str)
             or not re.fullmatch(r"[0-9a-f]{64}", sha256)
         ):
@@ -157,12 +155,11 @@ class ArtifactStore:
         if self.root.is_symlink():
             raise DomainError("STORAGE_INVALID", 409, "制品目录包含不允许的链接")
 
-    @staticmethod
-    def _copy_verified(source, handle, expected, maximum):
+    def _copy_verified(self, source, handle, expected, maximum):
         def chunks():
             remaining = maximum
             # Read at most one byte past the declared limit to detect overrun.
-            while chunk := source.read(min(CHUNK, remaining + 1)):
+            while chunk := source.read(min(self.settings.artifact_chunk_bytes, remaining + 1)):
                 yield chunk
                 remaining -= len(chunk)
 
@@ -202,7 +199,9 @@ class ArtifactStore:
         maximum = self._stream_limit(expected)
         self._check_space()
         with TemporaryFile(dir=self.root) as handle:
-            with r2.object_chunks(artifact.storage_key, CHUNK) as chunks:
+            with r2.object_chunks(
+                artifact.storage_key, self.settings.artifact_chunk_bytes
+            ) as chunks:
                 self._write_verified(chunks, handle, expected, maximum)
             handle.seek(0)
             yield handle
@@ -274,7 +273,7 @@ class ArtifactStore:
         try:
             digest = hashlib.sha256()
             size = 0
-            while chunk := handle.read(CHUNK):
+            while chunk := handle.read(self.settings.artifact_chunk_bytes):
                 size += len(chunk)
                 digest.update(chunk)
             if size != artifact.size or digest.hexdigest() != artifact.sha256:
@@ -312,7 +311,7 @@ class ArtifactStore:
         size = 0
         try:
             with _open_blob(path) as handle:
-                while chunk := handle.read(CHUNK):
+                while chunk := handle.read(self.settings.artifact_chunk_bytes):
                     size += len(chunk)
                     sha256.update(chunk)
                     sha512.update(chunk)

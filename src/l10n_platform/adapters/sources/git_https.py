@@ -5,18 +5,22 @@ import signal
 import subprocess
 import time
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$")
 
 
-def command_runner(arguments, *, cwd=None, env=None, timeout=300, guard=None):
+def command_runner(arguments, *, cwd=None, env=None, timeout=None, guard=None, settings=None):
+    settings = settings if settings is not None else Settings()
+    timeout = settings.git_timeout_seconds if timeout is None else timeout
     try:
         with subprocess.Popen(
             arguments,
@@ -35,7 +39,9 @@ def command_runner(arguments, *, cwd=None, env=None, timeout=300, guard=None):
                         raise subprocess.TimeoutExpired(arguments, timeout)
                     try:
                         stdout, _ = process.communicate(
-                            timeout=min(remaining, 2) if guard else remaining
+                            timeout=min(remaining, settings.git_guard_poll_seconds)
+                            if guard
+                            else remaining
                         )
                     except subprocess.TimeoutExpired:
                         if guard and time.monotonic() < deadline:
@@ -54,7 +60,7 @@ def command_runner(arguments, *, cwd=None, env=None, timeout=300, guard=None):
         raise DomainError(
             "GIT_OPERATION_FAILED", 503, "Git 操作失败，请核对网络与仓库权限", retryable=True
         )
-    if len(stdout) > 16777216:
+    if len(stdout) > settings.git_max_stdout_bytes:
         raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "Git 引用清单超过处理范围")
     # Raw tree paths are byte strings. Keep invalid UTF-8 reversible for
     # local path lookups; only allowlisted paths can enter the source lock.
@@ -71,12 +77,16 @@ class GitHttpsSource:
         root: Path,
         network,
         *,
-        timeout=300,
-        runner=command_runner,
+        timeout=None,
+        runner=None,
+        settings: Settings | None = None,
         guard=lambda: None,
         allowed_gitlinks=(),
     ):
-        self.root, self.network, self.timeout, self.runner = root, network, timeout, runner
+        self.settings = settings if settings is not None else Settings()
+        self.root, self.network = root, network
+        self.timeout = self.settings.git_timeout_seconds if timeout is None else timeout
+        self.runner = runner or partial(command_runner, settings=self.settings)
         self.guard = guard
         self.allowed_gitlinks = frozenset(allowed_gitlinks)
 
@@ -186,7 +196,7 @@ class GitHttpsSource:
                     blobs.append(fields[2])
             # Explicitly hydrate only the selected blobs. Subsequent archive and index
             # operations do not need network credentials or lazy fetches.
-            for start in range(0, len(blobs), 200):
+            for start in range(0, len(blobs), self.settings.git_fetch_blob_batch_size):
                 self.run(
                     [
                         "-c",
@@ -197,7 +207,7 @@ class GitHttpsSource:
                         "--no-recurse-submodules",
                         "--no-write-fetch-head",
                         "upstream",
-                        *blobs[start : start + 200],
+                        *blobs[start : start + self.settings.git_fetch_blob_batch_size],
                     ],
                     cwd=directory,
                 )
@@ -371,10 +381,10 @@ class GitHttpsSource:
                 cwd=repo,
                 env={
                     **self.environment(None),
-                    "GIT_AUTHOR_NAME": "L10nFlow",
-                    "GIT_AUTHOR_EMAIL": "l10nflow@example.invalid",
-                    "GIT_COMMITTER_NAME": "L10nFlow",
-                    "GIT_COMMITTER_EMAIL": "l10nflow@example.invalid",
+                    "GIT_AUTHOR_NAME": self.settings.git_commit_author_name,
+                    "GIT_AUTHOR_EMAIL": self.settings.git_commit_author_email,
+                    "GIT_COMMITTER_NAME": self.settings.git_commit_author_name,
+                    "GIT_COMMITTER_EMAIL": self.settings.git_commit_author_email,
                     "GIT_AUTHOR_DATE": f"@{timestamp} +0000",
                     "GIT_COMMITTER_DATE": f"@{timestamp} +0000",
                 },
@@ -443,11 +453,16 @@ class GitHttpsSource:
             raise DomainError("SOURCE_CONFLICT", 409, "目标仓库已有不同历史，禁止强推或覆盖")
         # A restricted installation token is held only by Git; no upstream scripts are executed.
         refspecs = [f"{sha}:{name}" for name, sha in sorted(expected.items())]
-        if len(refspecs) > 20000:
+        if len(refspecs) > self.settings.git_max_refspecs:
             raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "来源引用过多")
-        for start in range(0, len(refspecs), 100):
+        for start in range(0, len(refspecs), self.settings.git_push_batch_size):
             self.run(
-                ["push", "--porcelain", target, *refspecs[start : start + 100]],
+                [
+                    "push",
+                    "--porcelain",
+                    target,
+                    *refspecs[start : start + self.settings.git_push_batch_size],
+                ],
                 cwd=directory,
                 token=token,
                 target=target,

@@ -1,9 +1,10 @@
 import time
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Request, Response
 from sqlalchemy import case, func, select, text
 
 from l10n_platform.api.dependencies import DB, Actor, Expected
+from l10n_platform.api.pagination import OverviewPageLimit, StandardPageLimit
 from l10n_platform.api.responses import result
 from l10n_platform.application.idempotency import remember, replay
 from l10n_platform.application.onboarding import (
@@ -26,7 +27,7 @@ from l10n_platform.domain.views import (
     ProjectOverview,
     ProjectView,
 )
-from l10n_platform.security.auth import COOKIE_NAME, audit, identify
+from l10n_platform.security.auth import audit, identify
 from l10n_platform.storage.models import (
     Operation,
     Project,
@@ -88,7 +89,7 @@ def create(body: ProjectInput, request: Request, db: DB, actor: Actor):
 
 @router.get("/projects", response_model=Envelope[list[ProjectView]])
 def list_projects(
-    request: Request, db: DB, actor: Actor, limit: int = Query(50, ge=1, le=200), cursor: str = ""
+    request: Request, db: DB, actor: Actor, limit: StandardPageLimit, cursor: str = ""
 ):
     rows = list(
         db.scalars(select(Project).where(Project.id > cursor).order_by(Project.id).limit(limit + 1))
@@ -101,9 +102,7 @@ def list_projects(
 
 
 @router.get("/projects/overview", response_model=Envelope[list[ProjectOverview]])
-def overview(
-    request: Request, db: DB, actor: Actor, limit: int = Query(50, ge=1, le=100), cursor: str = ""
-):
+def overview(request: Request, db: DB, actor: Actor, limit: OverviewPageLimit, cursor: str = ""):
     projects = db.scalars(
         select(Project).where(Project.id > cursor).order_by(Project.id).limit(limit + 1)
     ).all()
@@ -168,6 +167,25 @@ def overview(
     )
 
 
+@router.get("/projects/onboard/options")
+def onboard_options(request: Request, actor: Actor):
+    from l10n_platform.policies import LOCALIZATION, T3, locale_name
+
+    default_locale = LOCALIZATION.default_locale
+    t3_locale = T3.locale or default_locale
+    codes = list(
+        dict.fromkeys([t3_locale, default_locale, *LOCALIZATION.locale_display_names.keys()])
+    )
+    return result(
+        request,
+        {
+            "default_locale": default_locale,
+            "t3_locale": t3_locale,
+            "locales": [{"code": code, "label": locale_name(code, native=True)} for code in codes],
+        },
+    )
+
+
 @router.get("/projects/inspect", response_model=Envelope[RepositoryInspection])
 def inspect(source: str, request: Request, db: DB, actor: Actor):
     github = request.app.state.github
@@ -192,7 +210,10 @@ def onboard(body: OnboardInput, request: Request, db: DB, actor: Actor):
     inspection = inspect_repository(github.client(snapshot), repository)
     db.execute(text("BEGIN IMMEDIATE"))
     current = identify(
-        db, request.cookies.get(COOKIE_NAME), request.headers.get("X-CSRF-Token"), True
+        db,
+        request.cookies.get(request.app.state.settings.session_cookie_name),
+        request.headers.get("X-CSRF-Token"),
+        True,
     )
     if current != actor:
         raise DomainError("UNAUTHENTICATED", 401, "管理员会话已变化")

@@ -1,24 +1,252 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://l10nflow.example.com/schemas/channel-manifest.v1.json",
-  "type": "object",
-  "required": ["schema_version", "signed", "signatures"],
-  "properties": {
-    "schema_version": {"const": 1},
-    "signed": {
-      "type": "object",
-      "required": ["project_id", "platform", "arch", "channel", "sequence", "expires_at", "release", "artifacts"],
+  "$defs": {
+    "ManifestArtifact": {
       "properties": {
-        "project_id": {"type": "string"},
-        "platform": {"enum": ["windows", "linux", "web", "android"]},
-        "arch": {"type": "string"},
-        "channel": {"type": "string"},
-        "sequence": {"type": "integer", "minimum": 1},
-        "expires_at": {"type": "integer", "minimum": 1},
-        "release": {"type": "object", "required": ["version"], "properties": {"version": {"type": "string"}}},
-        "artifacts": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "url", "size", "sha256"], "properties": {"kind": {"type": "string"}, "url": {"type": "string", "format": "uri"}, "size": {"type": "integer", "minimum": 1}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}}
-      }
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "title": "Url",
+          "type": "string"
+        },
+        "size": {
+          "minimum": 1,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "content_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Type"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "required": [
+        "kind",
+        "url",
+        "size",
+        "sha256"
+      ],
+      "title": "ManifestArtifact",
+      "type": "object"
     },
-    "signatures": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["key_id", "alg", "sig"], "properties": {"key_id": {"type": "string"}, "alg": {"const": "Ed25519"}, "sig": {"type": "string"}}}}
-  }
+    "ManifestRelease": {
+      "properties": {
+        "version": {
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "upstream_commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upstream Commit"
+        },
+        "build_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Build Id"
+        },
+        "source_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Digest"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "ManifestRelease",
+      "type": "object"
+    },
+    "ManifestSignature": {
+      "properties": {
+        "key_id": {
+          "title": "Key Id",
+          "type": "string"
+        },
+        "alg": {
+          "const": "Ed25519",
+          "title": "Alg",
+          "type": "string"
+        },
+        "sig": {
+          "title": "Sig",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id",
+        "alg",
+        "sig"
+      ],
+      "title": "ManifestSignature",
+      "type": "object"
+    },
+    "SignedChannel": {
+      "properties": {
+        "project_id": {
+          "title": "Project Id",
+          "type": "string"
+        },
+        "platform": {
+          "enum": [
+            "windows",
+            "linux",
+            "web",
+            "android"
+          ],
+          "title": "Platform",
+          "type": "string"
+        },
+        "arch": {
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "title": "Arch",
+          "type": "string"
+        },
+        "channel": {
+          "title": "Channel",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "issued_at": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Issued At"
+        },
+        "expires_at": {
+          "minimum": 1,
+          "title": "Expires At",
+          "type": "integer"
+        },
+        "release": {
+          "$ref": "#/$defs/ManifestRelease"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ManifestArtifact"
+          },
+          "minItems": 1,
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "compatibility": {
+          "additionalProperties": true,
+          "title": "Compatibility",
+          "type": "object"
+        }
+      },
+      "required": [
+        "project_id",
+        "platform",
+        "arch",
+        "channel",
+        "sequence",
+        "expires_at",
+        "release",
+        "artifacts"
+      ],
+      "title": "SignedChannel",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "signed": {
+      "$ref": "#/$defs/SignedChannel"
+    },
+    "signatures": {
+      "items": {
+        "$ref": "#/$defs/ManifestSignature"
+      },
+      "minItems": 1,
+      "title": "Signatures",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "signed",
+    "signatures"
+  ],
+  "title": "ChannelManifestEnvelope",
+  "type": "object"
 }

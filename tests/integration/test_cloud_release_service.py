@@ -6,8 +6,9 @@ import pytest
 from pydantic import SecretStr
 
 from l10n_platform.adapters.storage.r2 import R2Client
-from l10n_platform.application.cloud_release_service import ASSETS, CloudReleaseService
+from l10n_platform.application.cloud_release_service import CloudReleaseService
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import RELEASE
 from l10n_platform.storage.models import Artifact, Project, Release, Run, RunStep, new_id
 from l10n_platform.storage.transactions import write_transaction
 
@@ -122,9 +123,15 @@ def single_platform_candidate(app, m3):
 
 
 @pytest.mark.parametrize("payload", [DATA, b"X" + DATA[1:]], ids=["verified", "tampered"])
+@pytest.mark.parametrize("configured_name", [False, True])
 def test_single_platform_cloud_publish_reads_r2_only_artifact(
-    app, single_platform_candidate, payload
+    app, single_platform_candidate, payload, configured_name, monkeypatch
 ):
+    asset_name = RELEASE.platforms["windows"].cloud_asset
+    if configured_name:
+        asset_name = "desktop-installer.exe"
+        policy = RELEASE.platforms["windows"].model_copy(update={"cloud_asset": asset_name})
+        monkeypatch.setitem(RELEASE.platforms, "windows", policy)
     project_id, parent_id, tag = single_platform_candidate
     store, sessions = app.state.artifact_store, app.state.sessions
     with sessions() as db:
@@ -157,11 +164,11 @@ def test_single_platform_cloud_publish_reads_r2_only_artifact(
         return release.copy()
 
     def upload(method, url, **kwargs):
-        assert method == "POST" and url.endswith(f"?name={ASSETS['windows']}")
+        assert method == "POST" and url.endswith(f"?name={asset_name}")
         data = b"".join(kwargs["content"])
         uploads.append(data)
         row = {
-            "name": ASSETS["windows"],
+            "name": asset_name,
             "state": "uploaded",
             "size": len(data),
             "digest": f"sha256:{hashlib.sha256(data).hexdigest()}",

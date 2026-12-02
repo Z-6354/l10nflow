@@ -1,4 +1,7 @@
 import json
+import time
+from hashlib import sha256
+from threading import Barrier, Event, Lock
 
 import httpx
 import pytest
@@ -8,11 +11,14 @@ from sqlalchemy import func, select
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import (
     CallAttempt,
+    LeaseRecord,
     SourceUnit,
     TranslationHead,
+    TranslationJob,
     UsageEvent,
     VaultSecret,
 )
+from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.translation.writer import emit_json_catalog
 
 
@@ -251,6 +257,154 @@ def test_batches_really_run_concurrently(app, m2):
         admin.get(f"{PREFIX}/stats/usage/breakdown", params={"project_id": pid}).json()["data"]
         == rows
     )
+
+
+def single_account_pool(m2):
+    admin = m2["admin"]
+    response = admin.post(
+        f"{PREFIX}/resource-pools",
+        json={
+            "name": "one-account",
+            "routes": [
+                {
+                    "priority": 1,
+                    "model_ref": m2["model"]["id"],
+                    "account_refs": [m2["account_b"]["id"]],
+                }
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]["id"]
+
+
+def test_omitted_project_concurrency_runs_eight_batches_at_once(app, m2):
+    pid = m2["project_id"]
+    response = m2["admin"].post(
+        f"{PREFIX}/projects/{pid}/configs/translation/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"max_items": 1}},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["content"]["concurrency"] == 8
+    pool_id = single_account_pool(m2)
+    fake = m2["fake"]
+    fake.barrier = Barrier(8, timeout=8)
+    service = app.state.translation_service
+    service.prepare(
+        pid, [unit(f"Source {i}", "nav", f"item-{i}") for i in range(8)], "fixture-extractor-1"
+    )
+    outcome = service.translate(pid, pool_id)
+    assert outcome["state"] == "SUCCEEDED", outcome
+    assert outcome["translated"] == fake.concurrent_hits == 8
+
+
+@pytest.mark.parametrize("project_limit", [8, 0])
+def test_single_account_runs_eight_batches_and_queues_the_ninth(
+    app, m2, monkeypatch, project_limit
+):
+    settings = app.state.settings
+    settings.model_quota_group_concurrency = 8
+    settings.model_project_concurrency = project_limit
+    settings.model_slot_wait_timeout_seconds = 8
+    settings.model_slot_poll_interval_seconds = 0.05
+    admin = m2["admin"]
+    response = admin.post(
+        f"{PREFIX}/configs/translation/revisions",
+        headers={"If-Match": '"0"'},
+        json={"schema_version": 1, "content": {"max_items": 1, "concurrency": 9}},
+    )
+    assert response.status_code == 201, response.text
+    pool_id = single_account_pool(m2)
+    fake = m2["fake"]
+    original = fake.handle
+    queued, all_in_flight = Event(), Event()
+    lock = Lock()
+    active = peak = 0
+
+    def handle(request):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == 8:
+                all_in_flight.set()
+        try:
+            assert queued.wait(8), "the ninth batch did not encounter eight occupied slots"
+            return original(request)
+        finally:
+            with lock:
+                active -= 1
+
+    def guard(db):
+        if not all_in_flight.is_set():
+            return
+        leased = db.scalar(
+            select(func.count())
+            .select_from(LeaseRecord)
+            .where(LeaseRecord.resource_key.startswith("model-slot:"))
+        )
+        if leased == (16 if project_limit else 8):
+            # The guard holds the same writer lock as the reservation. Even if the model
+            # calls return immediately, their leases cannot be released until it exits.
+            queued.set()
+
+    monkeypatch.setattr(fake, "handle", handle)
+    service = app.state.translation_service
+    pid = m2["project_id"]
+    service.prepare(
+        pid, [unit(f"Source {i}", "nav", f"item-{i}") for i in range(9)], "fixture-extractor-1"
+    )
+    outcome = service.translate(pid, pool_id, guard=guard)
+    assert outcome["state"] == "SUCCEEDED", outcome
+    assert outcome["translated"] == 9
+    assert peak == 8
+    assert len(fake.calls) == 9
+    with app.state.sessions() as db:
+        assert db.get(TranslationJob, outcome["job_id"]).state == "SUCCEEDED"
+        assert db.scalar(select(func.count()).select_from(UsageEvent)) == 9
+
+
+@pytest.mark.parametrize("cancel_in_queue", [False, True])
+def test_held_model_slot_obeys_wait_budget_and_guard(app, m2, cancel_in_queue):
+    settings = app.state.settings
+    settings.model_quota_group_concurrency = 1
+    settings.model_slot_wait_timeout_seconds = 0.4
+    settings.model_slot_poll_interval_seconds = 0.05
+    settings.model_saturated_retry_after_seconds = 17
+    group_hash = sha256(m2["account_b"]["quota_group"].encode()).hexdigest()
+    with write_transaction(app.state.sessions) as db:
+        db.add(
+            LeaseRecord(
+                resource_key=f"model-slot:{group_hash}:0",
+                owner="another-worker",
+                token=1,
+                expires_at=int(time.time()) + 60,
+            )
+        )
+    pool_id = single_account_pool(m2)
+    service = app.state.translation_service
+    pid = m2["project_id"]
+    service.prepare(pid, [unit("Source", "nav", "item")], "fixture-extractor-1")
+
+    def guard(db):
+        # Only the guard inside the wait reads through a plain Session. The existing
+        # authorization checks are inside explicit write transactions.
+        if cancel_in_queue and not db.connection().connection.driver_connection.in_transaction:
+            raise DomainError("RUN_CANCELLED", 409, "Test run cancelled")
+
+    if cancel_in_queue:
+        with pytest.raises(DomainError) as error:
+            service.translate(pid, pool_id, guard=guard)
+        assert error.value.code == "RUN_CANCELLED"
+    else:
+        start = time.monotonic()
+        result = service.translate(pid, pool_id)
+        assert time.monotonic() - start >= settings.model_slot_wait_timeout_seconds
+        assert (result["state"], result["retry_after"]) == ("WAITING_RESOURCE", 17)
+    assert m2["fake"].calls == []
+    with app.state.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(UsageEvent)) == 0
 
 
 def test_configured_concurrency_translates_disjoint_batches(app, m2):

@@ -1,0 +1,253 @@
+# L10nFlow runtime defaults. Use L10NFLOW_RUNTIME_CONFIG to select a different YAML file.
+# Explicit Settings arguments and L10NFLOW_* environment variables override this file.
+# Relative data and executable paths keep their existing working-directory semantics.
+# Supply secrets through environment variables or an untracked deployment configuration.
+
+# Build defaults live in config/toolchains.yaml.
+toolchains: {}
+
+# Workers, discovery, and operation leases
+runner_concurrency: 4
+runner_project_concurrency: 1
+discovery_concurrency: 4
+discovery_webhook_cooldown_seconds: 60
+operation_lease_seconds: 900
+run_lease_seconds: 900
+git_timeout_seconds: 300
+
+# Model quota-group capacity and per-project capacity within each group (0 disables the latter)
+model_quota_group_concurrency: 8
+model_project_concurrency: 8
+# Wait budget starts when the batch first encounters a full slot pool.
+model_slot_wait_timeout_seconds: 180
+model_slot_poll_interval_seconds: 0.25
+model_saturated_retry_after_seconds: 30
+# Isolation, cooldown, and lease timings
+model_quota_isolation_seconds: 1800
+model_auth_isolation_seconds: 86400
+model_rate_limit_cooldown_seconds: 60
+model_error_cooldown_seconds: 30
+model_lease_grace_seconds: 60
+model_lease_heartbeat_divisor: 3
+model_lease_retry_delay_seconds: 1
+
+# Model request controls and translation token estimates
+llm_temperature: 0
+model_max_response_bytes: 1048576
+translation_prompts_dir: null
+translation_context_input_ratio: 0.6
+token_estimator_chars_per_token: 3
+token_estimator_item_input_overhead: 16
+token_estimator_item_output_overhead: 8
+
+# Database, UI, authentication, and proxy handling
+database_url: sqlite:///state/platform.sqlite
+web_dist: web/dist
+workspace_root: state/projects
+master_key_file: ~/.local/share/l10nflow/keys/master.key
+bootstrap_token: null
+bootstrap_ttl_seconds: 900
+session_ttl_seconds: 28800
+secure_cookies: true
+trust_proxy_headers: false
+trusted_proxies: '127.0.0.1,::1'
+
+# GitHub discovery and integration
+github_proxy_required: true
+github_api_base_url: https://api.github.com
+github_web_base_url: https://github.com
+github_incremental_mode: false
+github_app_id: null
+github_client_id: null
+github_client_secret: null
+github_webhook_secret: null
+github_private_key_file: null
+github_callback_url: null
+nightly_project_id: null
+nightly_tag: null
+
+# Build targets and Kaggle
+android_local_build_command: null
+windows_local_build_command: null
+shared_build_repository: null
+shared_build_repository_id: null
+shared_build_installation_id: null
+windows_build_repository: null
+windows_build_repository_id: null
+windows_build_installation_id: null
+windows_public_acceptance_repo_id: null
+windows_public_acceptance_project_id: null
+windows_public_acceptance_run_id: null
+kaggle_executable: kaggle
+kaggle_owner: null
+kaggle_token_file: null
+kaggle_download_proxy: null
+
+# Artifacts, releases, and deployments
+signing_key_file: ~/.local/share/l10nflow/keys/release-signing.pem
+signing_key_id: release-1
+artifact_root: state/artifacts
+artifact_min_free_bytes: 0
+artifact_cleanup_hours: 24
+deploy_root: state/deploy
+web_autodeploy_project_id: null
+public_base_url: null
+channel_ttl_seconds: 86400
+release_retention_count: 3
+
+# R2 object storage
+r2_endpoint: null
+r2_bucket: null
+r2_access_key_id: null
+r2_secret_access_key: null
+r2_public_base_url: null
+r2_prefix: l10nflow
+r2_upload_ticket_secret: null
+r2_upload_ticket_ttl_seconds: 900
+
+# Extraction bridge and MCP connection
+extractor_bridge: null
+extractor_revision: t3code-1.0.0
+extractor_timeout_seconds: 120
+extractor_source_paths: ''
+mcp_api_url: null
+mcp_login: null
+mcp_password: null
+
+# Public API limits and observability
+public_rate_limit_per_minute: 600
+download_rate_limit_per_minute: 240
+rate_limit_max_identities: 50000
+metrics_token: null
+log_level: INFO
+log_json: false
+
+# Network, GitHub, worker, timeout, transfer, auth, and pagination defaults
+github_uploads_base_url: https://uploads.github.com
+github_api_version: '2022-11-28'
+github_allowed_hosts:
+- api.github.com
+- github.com
+- raw.githubusercontent.com
+- codeload.github.com
+- objects.githubusercontent.com
+- release-assets.githubusercontent.com
+- uploads.github.com
+github_actions_artifact_host_pattern: productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net
+github_tree_max_response_bytes: 16777216
+github_tree_max_directory_requests: 100
+github_per_page: 100
+github_max_pages: 1000
+github_actions_max_pages: 10
+github_actions_dispatch_clock_skew_seconds: 60
+github_rate_limit_default_retry_seconds: 60
+github_rate_limit_max_retry_seconds: 2592000
+github_jwt_skew_seconds: 30
+github_jwt_ttl_seconds: 540
+github_ref_verify_attempts: 3
+github_ref_verify_backoff_seconds: 0.25
+github_release_upload_chunk_bytes: 1048576
+github_release_upload_timeout_seconds: 600
+github_oauth_state_ttl_seconds: 600
+github_token_refresh_leeway_seconds: 60
+github_refresh_lease_seconds: 300
+github_token_default_ttl_seconds: 28800
+github_refresh_retry_after_seconds: 5
+workflow_ref_prefix: l10nflow-workflow-
+network_max_response_bytes: 2097152
+http_user_agent: L10nFlow/0.1
+network_connect_timeout_seconds: 10
+model_lease_poll_interval_seconds: 0.1
+network_close_grace_seconds: 5
+download_chunk_bytes: 1048576
+direct_egress_timeout_seconds: 20
+controller_poll_interval_seconds: 3
+runner_maintenance_interval_seconds: 60
+worker_poll_interval_seconds: 3
+controller_batch_size: 10
+operation_retry_max_seconds: 120
+operation_retry_max_exponent: 6
+operation_config_blocked_retry_seconds: 60
+hosted_build_deadline_seconds: 7200
+preview_build_poll_seconds: 90
+hosted_build_poll_seconds: 60
+release_approval_poll_seconds: 60
+run_defer_min_seconds: 30
+run_defer_default_seconds: 300
+run_config_blocked_retry_seconds: 300
+run_network_retry_min_seconds: 60
+run_heartbeat_join_timeout_seconds: 2
+local_build_timeout_seconds: 3600
+preview_build_deadline_seconds: 7200
+git_probe_timeout_seconds: 30
+workspace_incomplete_ttl_seconds: 3600
+git_index_batch_size: 100
+git_guard_poll_seconds: 2
+git_max_stdout_bytes: 16777216
+git_fetch_blob_batch_size: 200
+git_commit_author_name: L10nFlow
+git_commit_author_email: l10nflow@example.invalid
+github_git_commit_author_email: l10nflow@users.noreply.github.com
+git_max_refspecs: 20000
+git_push_batch_size: 100
+r2_timeout_seconds: 60
+r2_region: auto
+r2_cache_control: public, max-age=31536000, immutable
+r2_presign_ttl_seconds: 1800
+artifact_max_bytes: 2147483648
+artifact_chunk_bytes: 1048576
+download_lease_seconds: 3600
+max_feed_bytes: 65536
+download_stream_chunk_bytes: 65536
+download_cache_max_age_seconds: 3600
+deploy_max_files: 10000
+deploy_max_uncompressed_bytes: 1073741824
+max_patch_bytes: 1048576
+max_patch_expanded_bytes: 33554432
+max_patch_files: 43
+source_max_files: 200000
+source_max_bytes: 2147483648
+source_archive_overhead_bytes: 67108864
+apk_directory_limit_bytes: 8388608
+apk_entry_limit: 20000
+kaggle_apk_max_bytes: 536870912
+kaggle_receipt_max_bytes: 4096
+kaggle_cli_timeout_seconds: 60
+kaggle_transfer_timeout_seconds: 120
+kaggle_download_chunk_bytes: 5242880
+kaggle_download_concurrency: 8
+kaggle_http_timeout_seconds: 20
+kaggle_output_page_size: 20
+kaggle_listing_max_bytes: 2097152
+kaggle_chunk_max_retries: 3
+kaggle_output_api_url: https://api.kaggle.com/v1/kernels.KernelsApiService/ListKernelSessionOutput
+kaggle_allowed_download_host: www.kaggleusercontent.com
+github_artifact_max_bytes: 536870912
+github_redirect_max_bytes: 65536
+pe_max_resource_bytes: 2097152
+pe_max_version_bytes: 65536
+zip_max_central_bytes: 4096
+archive_chunk_bytes: 1048576
+argon2_time_cost: 3
+argon2_memory_cost: 65536
+argon2_parallelism: 2
+session_cookie_name: l10nflow_session
+login_client_max_attempts: 10
+login_global_max_attempts: 100
+login_throttle_window_seconds: 300
+rate_limit_window_seconds: 60
+network_probe_cooldown_seconds: 10
+network_probe_download_url: https://raw.githubusercontent.com/github/gitignore/main/README.md
+network_probe_max_bytes: 1048576
+github_oauth_success_redirect: /admin?github=connected
+api_default_page_limit: 100
+api_max_page_limit: 500
+api_standard_page_default_limit: 50
+api_standard_page_max_limit: 200
+api_compact_page_default_limit: 20
+api_compact_page_max_limit: 100
+public_page_default_limit: 20
+public_page_max_limit: 100
+legacy_workflow_blobs: {}
+public_history_page_default_limit: 50
+public_history_page_max_limit: 200

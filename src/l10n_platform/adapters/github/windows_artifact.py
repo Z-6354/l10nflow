@@ -6,18 +6,17 @@ import stat
 import struct
 import zipfile
 
-from l10n_platform.adapters.github.actions import ARTIFACT_LIMIT
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 VERSION = re.compile(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})")
 
 
 EOCD = struct.Struct("<4s4H2IH")
 CENTRAL_HEADER = struct.Struct("<4s6H3I5H2I")
-MAX_CENTRAL_SIZE = 4096
 
 
-def _preflight_directory(source, archive_size, expected):
+def _preflight_directory(source, archive_size, expected, max_central_bytes):
     # Actions emits an ordinary, comment-free, single-disk ZIP. This format
     # needs no ZIP64 with our size cap. Bound reads before ZipFile constructs entries.
     invalid = DomainError("BUILD_INVALID", 409, "Actions 归档目录必须是单件标准 ZIP")
@@ -30,7 +29,7 @@ def _preflight_directory(source, archive_size, expected):
     if (
         signature != b"PK\x05\x06"
         or (disk, start_disk, disk_rows, rows, comment) != (0, 0, 1, 1, 0)
-        or not CENTRAL_HEADER.size <= size <= MAX_CENTRAL_SIZE
+        or not CENTRAL_HEADER.size <= size <= max_central_bytes
         or offset + size + EOCD.size != archive_size
     ):
         raise invalid
@@ -49,26 +48,40 @@ def _preflight_directory(source, archive_size, expected):
         raise invalid
 
 
-def verify_installer_archive(archive, destination, receipt, version, *, guard=lambda: None):
+def verify_installer_archive(
+    archive, destination, receipt, version, *, guard=lambda: None, settings: Settings | None = None
+):
     """Verify the ZIP identity and write only the sole installer to an exclusive path."""
     match = VERSION.fullmatch(version)
     if not match or any(int(v) > 65535 for v in match.groups()):
         raise DomainError("BUILD_INVALID", 409, "Windows 安装包版本无效")
     expected = f"T3-Code-{version}-x64.exe"
-    return verify_single_file_archive(archive, destination, receipt, expected, guard=guard)
+    return verify_single_file_archive(
+        archive, destination, receipt, expected, guard=guard, settings=settings
+    )
 
 
-def verify_single_file_archive(archive, destination, receipt, expected, *, guard):
-    if not 0 < archive.stat().st_size == receipt["archive_size"] <= ARTIFACT_LIMIT:
+def verify_single_file_archive(
+    archive, destination, receipt, expected, *, guard, settings: Settings | None = None
+):
+    settings = settings or Settings()
+    if (
+        not 0
+        < archive.stat().st_size
+        == receipt["archive_size"]
+        <= settings.github_artifact_max_bytes
+    ):
         raise DomainError("ARTIFACT_MISMATCH", 409, "Actions 归档大小不一致")
     archive_hash = hashlib.sha256()
     with archive.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        for chunk in iter(lambda: source.read(settings.archive_chunk_bytes), b""):
             guard()
             archive_hash.update(chunk)
         if f"sha256:{archive_hash.hexdigest()}" != receipt["archive_digest"]:
             raise DomainError("ARTIFACT_MISMATCH", 409, "Actions 归档摘要不一致")
-        _preflight_directory(source, receipt["archive_size"], expected)
+        _preflight_directory(
+            source, receipt["archive_size"], expected, settings.zip_max_central_bytes
+        )
         created = False
         try:
             with zipfile.ZipFile(source) as zipped:
@@ -79,13 +92,16 @@ def verify_single_file_archive(archive, destination, receipt, expected, *, guard
                 mode = stat.S_IFMT(info.external_attr >> 16)
                 if mode not in (0, stat.S_IFREG) or info.external_attr & (0x10 | 0x400):
                     raise DomainError("BUILD_INVALID", 409, "Actions 归档不包含普通安装包文件")
-                if not 0 < info.file_size <= ARTIFACT_LIMIT or info.flag_bits & 1:
+                if (
+                    not 0 < info.file_size <= settings.github_artifact_max_bytes
+                    or info.flag_bits & 1
+                ):
                     raise DomainError("BUILD_INVALID", 409, "安装包尺寸或归档编码无效")
                 digest = hashlib.sha256()
                 size = 0
                 with zipped.open(info) as installer, destination.open("xb") as output:
                     created = True
-                    for chunk in iter(lambda: installer.read(1024 * 1024), b""):
+                    for chunk in iter(lambda: installer.read(settings.archive_chunk_bytes), b""):
                         guard()
                         size += len(chunk)
                         if size > info.file_size:

@@ -177,10 +177,32 @@ export function OnboardForm({
   saved: (id: string) => Promise<void>;
 }) {
   const [repository, setRepository] = useState("");
+  const [locale, setLocale] = useState("");
+  const [localeOptions, setLocaleOptions] = useState<{
+    default_locale: string;
+    t3_locale: string;
+    locales: { code: string; label: string }[];
+  } | null>(null);
   const [publish, setPublish] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [key, setKey] = useState(() => crypto.randomUUID());
+  useEffect(() => {
+    let active = true;
+    api<{
+      default_locale: string;
+      t3_locale: string;
+      locales: { code: string; label: string }[];
+    }>("/projects/onboard/options")
+      .then((data) => {
+        if (!active) return;
+        setLocaleOptions(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -188,7 +210,7 @@ export function OnboardForm({
     try {
       const result = await api<{ project_id: string }>("/projects/onboard", {
         method: "POST",
-        body: { repository, locale: "zh-CN", public: publish },
+        body: { repository, ...(locale ? { locale } : {}), public: publish },
         idempotencyKey: key,
       });
       await saved(result.project_id);
@@ -238,8 +260,30 @@ export function OnboardForm({
             </label>
             <label>
               目标语言
-              <select aria-label="目标语言" defaultValue="zh-CN">
-                <option value="zh-CN">简体中文</option>
+              <select
+                aria-label="目标语言"
+                value={locale}
+                disabled={busy}
+                onChange={(event) => {
+                  setLocale(event.target.value);
+                  setKey(crypto.randomUUID());
+                }}
+              >
+                {!localeOptions ? (
+                  <option value="">自动（按仓库类型）</option>
+                ) : (
+                  <>
+                    <option value="">
+                      自动（T3: {localeOptions.t3_locale} / 通用:{" "}
+                      {localeOptions.default_locale}）
+                    </option>
+                    {localeOptions.locales.map((item) => (
+                      <option key={item.code} value={item.code}>
+                        {item.label}（{item.code}）
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </label>
           </div>

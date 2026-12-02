@@ -18,7 +18,8 @@ def create_revision(admin, project_id, content=None, revision=0, **headers):
     )
 
 
-def test_cas_preserves_history(admin, project):
+def test_cas_preserves_history(app, admin, project):
+    app.state.settings.api_max_page_limit = 10
     pid = project["project_id"]
     first = create_revision(admin, pid)
     assert first.status_code == 201
@@ -26,7 +27,9 @@ def test_cas_preserves_history(admin, project):
     assert create_revision(admin, pid, {"max_items": 20}).status_code == 412
     second = create_revision(admin, pid, {"max_items": 20}, revision=1)
     assert second.status_code == 201
-    history = admin.get(f"{PREFIX}/configs/translation/history?project_id={pid}").json()["data"]
+    response = admin.get(f"{PREFIX}/configs/translation/history", params={"project_id": pid})
+    assert response.status_code == 200, response.text
+    history = response.json()["data"]
     assert [r["revision"] for r in history] == [2, 1]
     assert history[1]["content"]["max_items"] == 40
     assert history[0]["content"]["max_items"] == 20
@@ -193,3 +196,41 @@ def test_network_and_schedule_validation(admin):
         ).status_code
         == 422
     )
+
+
+def test_config_defaults_honor_policies_and_project_onboarding_locale(app, admin):
+    from l10n_platform.policies import LOCALIZATION, RELEASE
+    from l10n_platform.storage.models import Project
+    from l10n_platform.storage.transactions import write_transaction
+
+    global_resp = admin.get(f"{PREFIX}/configs/defaults")
+    assert global_resp.status_code == 200
+    global_data = global_resp.json()["data"]
+    assert global_data["translation"]["locale"] == LOCALIZATION.default_locale
+    assert global_data["schedule"]["discover_interval_seconds"] == (
+        RELEASE.schedule.discover_interval_seconds
+    )
+    assert global_data["template"] == {
+        "id": LOCALIZATION.default_template.id,
+        "version": LOCALIZATION.default_template.version,
+    }
+
+    with write_transaction(app.state.sessions) as db:
+        project = Project(
+            slug="custom-locale-proj",
+            name="Custom Locale",
+            adapter_id="generic",
+            upstream_url="https://github.com/owner/repo",
+            owner="owner",
+            repo_name="repo",
+            platforms=["web"],
+            onboarding={"locale": "fr-CA"},
+            created_at=1,
+        )
+        db.add(project)
+        db.flush()
+        project_id = project.id
+
+    proj_resp = admin.get(f"{PREFIX}/configs/defaults?project_id={project_id}")
+    assert proj_resp.status_code == 200
+    assert proj_resp.json()["data"]["translation"]["locale"] == "fr-CA"

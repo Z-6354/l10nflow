@@ -1,12 +1,16 @@
 import hashlib
+import json
 import time
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from jsonschema import validate
 from sqlalchemy import func, select
 
 from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import RELEASE
 from l10n_platform.release import retention, versioning
 from l10n_platform.storage.models import (
     Artifact,
@@ -205,7 +209,10 @@ def test_admin_release_and_channel_endpoints(app, m3):
         },
     )
     assert published.status_code == 200, published.text
-    assert published.json()["data"]["signed"]["sequence"] == 1
+    envelope = published.json()["data"]
+    assert envelope["signed"]["sequence"] == 1
+    schema_path = Path(__file__).resolve().parents[2] / "schemas/channel-manifest.v1.json"
+    validate(envelope, json.loads(schema_path.read_text(encoding="utf-8")))
     listing = admin.get(f"{PREFIX}/projects/{m3['project_id']}/releases")
     assert [row["version"] for row in listing.json()["data"]] == [version]
     current = admin.get(f"{PREFIX}/projects/{m3['project_id']}/channels/web/x64/stable")
@@ -668,19 +675,33 @@ def test_promote_does_not_load_artifact_bytes(app, m3, monkeypatch):
 
 
 def test_public_release_lists_are_capped(app, m3, client):
-    for _ in range(3):
+    app.state.settings.public_page_default_limit = 1
+    app.state.settings.public_history_page_max_limit = 10
+    for _ in range(12):
         make_release(app, m3["project_id"])
     with write_transaction(app.state.sessions) as db:
         project = db.get(Project, m3["project_id"])
         project.enabled = True
         project.page_visibility = "public"
-    project_page = client.get("/api/public/v1/projects/t3code?limit=1")
-    assert project_page.status_code == 200
-    assert len(project_page.json()["data"]["current_releases"]) == 1
-    listing = client.get("/api/public/v1/projects/t3code/releases?limit=2")
-    assert listing.status_code == 200
-    assert len(listing.json()["data"]) == 2
-    assert client.get("/api/public/v1/projects/t3code/releases?limit=0").status_code == 422
+    url = "/api/public/v1/projects/t3code"
+    project_page = client.get(url)
+    assert project_page.status_code == 200, project_page.text
+    current = project_page.json()["data"]["current_releases"]
+    assert len(current) == 1
+    cursor = project_page.json()["meta"]["next_cursor"]
+    listing = client.get(f"{url}/releases", params={"cursor": cursor})
+    assert listing.status_code == 200, listing.text
+    assert len(listing.json()["data"]) == 10
+    tail = client.get(f"{url}/releases", params={"cursor": listing.json()["meta"]["next_cursor"]})
+    assert tail.status_code == 200, tail.text
+    assert len(tail.json()["data"]) == 1
+    assert tail.json()["meta"].get("next_cursor") is None
+    versions = {
+        release["version"] for release in current + listing.json()["data"] + tail.json()["data"]
+    }
+    assert len(versions) == 12
+    assert client.get(f"{url}/releases", params={"limit": 50, "cursor": cursor}).status_code == 422
+    assert client.get(f"{url}/releases?limit=0").status_code == 422
 
 
 def test_release_pagination_reaches_all_versions(app, m3, client):
@@ -1253,3 +1274,38 @@ def test_scheduled_windows_publication_delivers_website_download_only(app, m3, c
     assert response.status_code == 200, response.text
     assert client.get(download).status_code == 404
     assert client.get(download, headers={"If-None-Match": etag}).status_code == 404
+
+
+def test_release_serial_uses_configured_platform_series(app, m3, monkeypatch):
+    project_id = m3["project_id"]
+    web_rules = RELEASE.platforms["web"].model_copy(update={"version_series": "2.5"})
+    monkeypatch.setitem(RELEASE.platforms, "web", web_rules)
+    with write_transaction(app.state.sessions) as db:
+        assert versioning.reserve(db, project_id, "web").version == "2.5.1"
+        assert versioning.reserve(db, project_id, "web").version == "2.5.2"
+        assert versioning.reserve(db, project_id, "android").version == "1.0.1"
+
+
+def test_publish_channel_rejects_invalid_arch_before_signing(app, m3):
+    admin = m3["admin"]
+    project_id = m3["project_id"]
+    first = admin.post(f"{PREFIX}/projects/{project_id}/releases")
+    assert first.status_code == 201
+    version = first.json()["data"]["version"]
+    with write_transaction(app.state.sessions) as db:
+        release = db.scalar(select(Release).where(Release.project_id == project_id))
+        release.state = "PUBLISHED"
+        artifact_id = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"bundle",
+            "web_bundle",
+            visibility="public",
+            release_id=release.id,
+        ).id
+    response = admin.post(
+        f"{PREFIX}/projects/{project_id}/channels/web/x64.extra/stable",
+        json={"release_version": version, "artifact_ids": [artifact_id]},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "CONFIG_INVALID"

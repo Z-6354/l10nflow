@@ -19,13 +19,11 @@ import uuid
 from pathlib import Path
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 MIRROR_NAME = re.compile(r"^[0-9a-f-]{36}-\d+-\d+\.git$")
 IDENTITY = re.compile(r"^[0-9a-f-]{36}$")
-MAX_FILES = 200_000
-MAX_BYTES = 2 * 1024 * 1024 * 1024
-MAX_ARCHIVE = MAX_BYTES + 64 * 1024 * 1024
 
 
 def _environment():
@@ -40,7 +38,9 @@ def _environment():
     }
 
 
-def _archive(mirror: Path, head: str, target: Path, *, timeout: int, paths=()):
+def _archive(
+    mirror: Path, head: str, target: Path, *, timeout: int, max_archive_bytes: int, paths=()
+):
     """Stream git archive to disk with a hard write cap; never buffer it in memory."""
     try:
         process = subprocess.Popen(
@@ -62,7 +62,7 @@ def _archive(mirror: Path, head: str, target: Path, *, timeout: int, paths=()):
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > MAX_ARCHIVE:
+                if total > max_archive_bytes:
                     process.kill()
                     raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码归档超过提取范围")
                 handle.write(chunk)
@@ -79,12 +79,12 @@ def _archive(mirror: Path, head: str, target: Path, *, timeout: int, paths=()):
             process.stdout.close()
 
 
-def _contains(mirror: Path, sha: str) -> bool:
+def _contains(mirror: Path, sha: str, *, timeout: int) -> bool:
     try:
         result = subprocess.run(
             ["git", "--git-dir", str(mirror), "cat-file", "-e", f"{sha}^{{commit}}"],
             capture_output=True,
-            timeout=30,
+            timeout=timeout,
             env=_environment(),
             check=False,
         )
@@ -93,7 +93,10 @@ def _contains(mirror: Path, sha: str) -> bool:
     return result.returncode == 0
 
 
-def find_mirror(root: Path, project_id: str, head: str) -> Path:
+def find_mirror(
+    root: Path, project_id: str, head: str, *, settings: Settings | None = None
+) -> Path:
+    settings = settings if settings is not None else Settings()
     """Return the newest mirror that actually contains the locked commit."""
     if not IDENTITY.fullmatch(project_id) or not SHA.fullmatch(head):
         raise DomainError("SOURCE_INVALID", 409, "来源锁缺少有效的默认分支提交")
@@ -111,18 +114,18 @@ def find_mirror(root: Path, project_id: str, head: str) -> Path:
     ]
     candidates.sort(key=lambda row: row.stat().st_mtime, reverse=True)
     for mirror in candidates:
-        if _contains(mirror, head):
+        if _contains(mirror, head, timeout=settings.git_probe_timeout_seconds):
             return mirror
     raise DomainError("CAPABILITY_MISSING", 409, "本地源码镜像不可用")
 
 
-def _filter():
+def _filter(settings):
     total, count = 0, 0
 
     def apply(member, path):
         nonlocal total, count
         count += 1
-        if count > MAX_FILES:
+        if count > settings.source_max_files:
             raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码文件数量超过提取范围")
         name = member.name
         parts = Path(name).parts
@@ -139,7 +142,7 @@ def _filter():
             raise DomainError("SOURCE_INVALID", 409, "源码归档包含不允许的路径或链接")
         if member.isfile():
             total += member.size
-            if total > MAX_BYTES:
+            if total > settings.source_max_bytes:
                 raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码解包大小超过提取范围")
         return tarfile.data_filter(member, path)
 
@@ -193,17 +196,17 @@ def _marker_ok(target: Path, marker: Path, head: str, paths=()) -> bool:
     return recorded.get("head") == head and recorded_paths == tuple(paths)
 
 
-def _cleanup_stale(sources: Path):
+def _cleanup_stale(sources: Path, *, ttl_seconds: int):
     now = time.time()
     for row in sources.glob(".incomplete-*"):
         try:
-            if row.is_dir() and not row.is_symlink() and now - row.stat().st_mtime > 3600:
+            if row.is_dir() and not row.is_symlink() and now - row.stat().st_mtime > ttl_seconds:
                 shutil.rmtree(row, ignore_errors=True)
         except OSError:
             continue
 
 
-def _archive_scoped(mirror, head, target, temporary, *, timeout, paths):
+def _archive_scoped(mirror, head, target, temporary, *, timeout, paths, max_archive_bytes):
     # Git archive on a promisor repository can hydrate the entire commit, even
     # with pathspecs. Archive an index-built tree containing only the selected blobs.
     env = {**_environment(), "GIT_INDEX_FILE": str(temporary / "index")}
@@ -228,17 +231,27 @@ def _archive_scoped(mirror, head, target, temporary, *, timeout, paths):
     git("update-index", "-z", "--index-info", data=entries)
     tree = git("write-tree", "--missing-ok").decode().strip()
     (temporary / "index").unlink()
-    _archive(mirror, tree, target, timeout=timeout)
+    _archive(mirror, tree, target, timeout=timeout, max_archive_bytes=max_archive_bytes)
 
 
 def materialize(
-    mirror: Path, head: str, sources: Path, *, timeout: int = 120, paths=(), scoped=False
+    mirror: Path,
+    head: str,
+    sources: Path,
+    *,
+    settings: Settings | None = None,
+    timeout: int | None = None,
+    paths=(),
+    scoped=False,
 ) -> Path:
     """Extract the locked commit into an immutable, content-addressed directory."""
+    settings = settings if settings is not None else Settings()
+    max_archive_bytes = settings.source_max_bytes + settings.source_archive_overhead_bytes
     if not SHA.fullmatch(head):
         raise DomainError("SOURCE_INVALID", 409, "来源 HEAD 无效")
     sources.mkdir(parents=True, exist_ok=True, mode=0o700)
-    _cleanup_stale(sources)
+    timeout = timeout if timeout is not None else settings.git_timeout_seconds
+    _cleanup_stale(sources, ttl_seconds=settings.workspace_incomplete_ttl_seconds)
     scope = tuple(sorted(set(paths)))
     if any(not isinstance(path, str) or not path for path in scope):
         raise DomainError("SOURCE_INVALID", 409, "提取范围路径无效")
@@ -252,17 +265,32 @@ def materialize(
     temporary.mkdir(mode=0o700)
     try:
         if scoped and scope:
-            _archive_scoped(mirror, head, archive_path, temporary, timeout=timeout, paths=scope)
+            _archive_scoped(
+                mirror,
+                head,
+                archive_path,
+                temporary,
+                timeout=timeout,
+                paths=scope,
+                max_archive_bytes=max_archive_bytes,
+            )
         else:
             existing = _existing_paths(mirror, head, scope, timeout=timeout) if scope else ()
             if scope and not existing:
                 raise DomainError("SOURCE_INVALID", 409, "配置的提取路径在来源中不存在")
-            _archive(mirror, head, archive_path, timeout=timeout, paths=existing)
+            _archive(
+                mirror,
+                head,
+                archive_path,
+                timeout=timeout,
+                paths=existing,
+                max_archive_bytes=max_archive_bytes,
+            )
         try:
-            if archive_path.stat().st_size > MAX_ARCHIVE:
+            if archive_path.stat().st_size > max_archive_bytes:
                 raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "源码归档超过提取范围")
             with tarfile.open(archive_path, mode="r:") as archive:
-                archive.extractall(temporary, filter=_filter())
+                archive.extractall(temporary, filter=_filter(settings))
         except (tarfile.TarError, OSError):
             raise DomainError("SOURCE_INVALID", 409, "源码归档无法解包") from None
         if target.is_symlink():

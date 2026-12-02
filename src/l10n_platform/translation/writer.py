@@ -1,16 +1,20 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import LOCALE_PATTERN, LOCALIZATION, RELEASE
 
 
 def emit_json_catalog(root: Path, platform: str, locale: str, pairs) -> dict:
     """Deterministic JSON resource writer used until the platform adapter is connected."""
-    if platform not in ("web", "windows", "android", "linux"):
+    if platform not in RELEASE.platforms:
         raise DomainError("CAPABILITY_MISSING", 409, "未支持的平台")
+    if len(locale) > 63 or not re.fullmatch(LOCALE_PATTERN, locale):
+        raise DomainError("SOURCE_INVALID", 409, "目标语言无效")
     entries = {}
     for runtime_key, text in pairs:
         if not runtime_key or any(ord(c) < 32 for c in runtime_key):
@@ -20,7 +24,7 @@ def emit_json_catalog(root: Path, platform: str, locale: str, pairs) -> dict:
         entries[runtime_key] = text
     if not entries:
         raise DomainError("SOURCE_INVALID", 409, "没有可写回的译文")
-    relative = Path("locales") / f"{locale}.json"
+    relative = Path(LOCALIZATION.writeback_directory) / f"{locale}.json"
     target = (root / relative).resolve()
     if not target.is_relative_to(root.resolve()):
         raise DomainError("SOURCE_CONFLICT", 409, "写回路径越界")

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errorText } from "../../api/client";
+import { api, apiPage, errorText } from "../../api/client";
 import type { components } from "../../api/generated";
 import { Message } from "../../components/Message";
 import { statusLabel, summarizeUsage } from "../../stats";
@@ -23,7 +23,6 @@ const phases = {
   total: "派发至入库",
 } as const;
 const number = (value: number) => value.toLocaleString("zh-CN");
-const pageSize = 20;
 
 export function RunStatistics({
   projectId,
@@ -35,7 +34,9 @@ export function RunStatistics({
   refresh?: readonly unknown[];
 }) {
   const [group, setGroup] = useState<UsageDimension>("model");
-  const [page, setPage] = useState(0);
+  const [offsets, setOffsets] = useState([0]);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const offset = offsets[offsets.length - 1];
   const [usage, setUsage] = useState<UsageRow[] | null>(null);
   const [reuse, setReuse] = useState<ReuseRow[]>([]);
   const [kaggle, setKaggle] = useState<KaggleStats | null>(null);
@@ -46,21 +47,21 @@ export function RunStatistics({
     const query = new URLSearchParams();
     if (projectId) query.set("project_id", projectId);
     if (runId) query.set("run_id", runId);
+    const statsQuery = new URLSearchParams(query);
+    statsQuery.set("offset", String(offset));
+    const usageQuery = new URLSearchParams(statsQuery);
+    usageQuery.set("group_by", group);
     Promise.all([
-      api<UsageRow[]>(
-        `/stats/usage/breakdown?${query}&group_by=${group}&limit=${pageSize + 1}&offset=${page * pageSize}`,
-        options,
-      ),
-      api<ReuseRow[]>(
-        `/stats/reuse?${query}&limit=${pageSize + 1}&offset=${page * pageSize}`,
-        options,
-      ),
+      apiPage<UsageRow[]>(`/stats/usage/breakdown?${usageQuery}`, options),
+      apiPage<ReuseRow[]>(`/stats/reuse?${statsQuery}`, options),
       api<KaggleStats>(`/stats/kaggle?${query}`, options),
     ])
       .then(([rows, saved, times]) => {
         if (controller.signal.aborted) return;
-        setUsage(rows);
-        setReuse(saved);
+        setUsage(rows.data);
+        setReuse(saved.data);
+        const next = rows.meta.next_cursor ?? saved.meta.next_cursor;
+        setNextOffset(typeof next === "number" && next > offset ? next : null);
         setKaggle(times);
         setError("");
       })
@@ -68,8 +69,8 @@ export function RunStatistics({
         if (!controller.signal.aborted) setError(errorText(failure));
       });
     return () => controller.abort();
-  }, [projectId, runId, refresh, group, page]);
-  const rows = usage?.slice(0, pageSize) ?? [];
+  }, [projectId, runId, refresh, group, offset]);
+  const rows = usage ?? [];
   const summary = summarizeUsage(rows);
   return (
     <section className="project-section" aria-label="翻译与构建统计">
@@ -82,7 +83,7 @@ export function RunStatistics({
             onChange={(event) => {
               setUsage(null);
               setGroup(event.target.value as UsageDimension);
-              setPage(0);
+              setOffsets([0]);
             }}
           >
             {Object.entries(dimensions).map(([key, [label]]) => (
@@ -163,7 +164,7 @@ export function RunStatistics({
                   </tr>
                 </thead>
                 <tbody>
-                  {reuse.slice(0, pageSize).map((row) => (
+                  {reuse.map((row) => (
                     <tr key={row.run_id}>
                       <th scope="row" title={row.run_id}>
                         {row.run_id.slice(0, 8)}
@@ -178,20 +179,27 @@ export function RunStatistics({
               </table>
             </div>
           )}
-          {(page > 0 || usage.length > pageSize || reuse.length > pageSize) && (
+          {(offsets.length > 1 || nextOffset !== null) && (
             <div className="section-toolbar">
               <button
                 type="button"
-                disabled={page === 0}
-                onClick={() => setPage(page - 1)}
+                disabled={offsets.length === 1}
+                onClick={() => {
+                  setUsage(null);
+                  setOffsets(offsets.slice(0, -1));
+                }}
               >
                 上一页
               </button>
-              <span>第 {page + 1} 页</span>
+              <span>第 {offsets.length} 页</span>
               <button
                 type="button"
-                disabled={usage.length <= pageSize && reuse.length <= pageSize}
-                onClick={() => setPage(page + 1)}
+                disabled={nextOffset === null}
+                onClick={() => {
+                  if (nextOffset === null) return;
+                  setUsage(null);
+                  setOffsets([...offsets, nextOffset]);
+                }}
               >
                 下一页
               </button>

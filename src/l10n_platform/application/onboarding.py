@@ -14,6 +14,7 @@ from l10n_platform.application.config_service import append_revision, effective_
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.domain.projects import RepositoryInspection
 from l10n_platform.orchestration.github_discovery import branch_release
+from l10n_platform.policies import LOCALIZATION, T3
 from l10n_platform.security.auth import audit
 from l10n_platform.storage.models import (
     GithubConnection,
@@ -37,8 +38,9 @@ def canonical_repository(value):
 def inspect_repository(client, repo):
     repo = canonical_repository(repo)
 
-    def read(path, *, optional=False):
-        value = client.json("GET", f"/repos/{repo}{path}", None, missing_ok=optional)
+    def read(path, *, optional=False, maximum_bytes=None):
+        options = {"maximum_bytes": maximum_bytes} if maximum_bytes is not None else {}
+        value = client.json("GET", f"/repos/{repo}{path}", None, missing_ok=optional, **options)
         if value is not None and not isinstance(value, dict):
             raise DomainError("SOURCE_INVALID", 409, "GitHub 仓库响应无效")
         return value
@@ -72,10 +74,10 @@ def inspect_repository(client, repo):
     sha = commit.get("sha")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise DomainError("SOURCE_INVALID", 409, "GitHub 返回了无效提交")
-    tree = read(f"/git/trees/{sha}?recursive=1")
-    entries = tree.get("tree")
-    if tree.get("truncated") is not False or not isinstance(entries, list):
-        raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 文件树不完整")
+    adapter = "t3code" if repo == "pingdotgg/t3code" else "generic"
+    entries = _repository_tree(
+        read, sha, CATALOGS if adapter == "t3code" else None, client.settings
+    )
     files = {
         entry["path"]
         for entry in entries
@@ -86,16 +88,13 @@ def inspect_repository(client, repo):
         and type(entry.get("size")) is int
         and 0 < entry["size"] <= MAX_CATALOG_BYTES
     }
-    adapter = "t3code" if repo == "pingdotgg/t3code" else "generic"
     if adapter == "t3code":
         paths = sorted(files.intersection(CATALOGS))
-        platforms = []
-        if any(path.startswith("apps/web/") for path in paths):
-            platforms.append("web")
-            if any(path.startswith("apps/desktop/") for path in paths):
-                platforms.extend(("windows", "linux"))
-        if any(path.startswith("apps/mobile/") for path in paths):
-            platforms.append("android")
+        platforms = [
+            platform
+            for platform, required in T3.platform_catalogs.items()
+            if required and set(required) <= files
+        ]
     else:
         paths = sorted(path for path in files if target_path(path))
         platforms = []
@@ -115,7 +114,72 @@ def inspect_repository(client, repo):
     )
 
 
+def _repository_tree(read, root_sha, catalogs, settings):
+    def read_tree(sha, *, recursive=False):
+        query = "?recursive=1" if recursive else ""
+        try:
+            response = read(
+                f"/git/trees/{sha}{query}", maximum_bytes=settings.github_tree_max_response_bytes
+            )
+        except DomainError as exc:
+            if exc.code != "RESPONSE_TOO_LARGE":
+                raise
+            return None
+        entries = response.get("tree")
+        return entries if response.get("truncated") is False and isinstance(entries, list) else None
+
+    entries = read_tree(root_sha, recursive=True)
+    if entries is not None:
+        return entries
+
+    # GitHub can truncate a recursive tree even when the body fits our byte budget.
+    # For a known adapter only descend into ancestors of its expected catalogs.
+    directories = None
+    if catalogs is not None:
+        directories = set()
+        for path in catalogs:
+            parts = path.split("/")
+            directories.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    pending = [(root_sha, "")]
+    files = []
+    for _ in range(settings.github_tree_max_directory_requests):
+        sha, prefix = pending.pop()
+        entries = read_tree(sha)
+        if entries is None:
+            break
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("path")
+            if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
+                continue
+            path = prefix + name
+            if entry.get("type") == "tree" and (directories is None or path in directories):
+                child = entry.get("sha")
+                if not isinstance(child, str) or not SHA.fullmatch(child):
+                    raise DomainError("SOURCE_INVALID", 409, "GitHub 返回了无效目录")
+                pending.append((child, path + "/"))
+                if len(pending) > settings.github_tree_max_directory_requests:
+                    raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 文件树不完整")
+            elif entry.get("type") == "blob" and (
+                path in catalogs if catalogs is not None else target_path(path)
+            ):
+                files.append({**entry, "path": path})
+        if not pending:
+            return files
+    raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 文件树不完整")
+
+
 def queue_onboarding(db, actor, inspection, body, service):
+    locale = body.locale or (
+        T3.locale if inspection.adapter_id == "t3code" else LOCALIZATION.default_locale
+    )
+    if inspection.adapter_id == "t3code" and locale != T3.locale:
+        raise DomainError("CAPABILITY_MISSING", 409, "T3 适配器不支持此目标语言")
+    if inspection.adapter_id == "generic" and any(
+        target_path(path, locale) is None for path in inspection.catalogs
+    ):
+        raise DomainError("CONFIG_INVALID", 422, "目标语言与通用源目录冲突")
     connections = db.scalars(
         select(GithubConnection)
         .where(
@@ -168,7 +232,7 @@ def queue_onboarding(db, actor, inspection, body, service):
         page_visibility="public" if body.public else "private",
         created_at=int(time.time()),
         onboarding={
-            "locale": body.locale,
+            "locale": locale,
             "public_builds": bool(build_platforms),
             **({"shared_build": True} if body.public else {}),
             "catalogs": inspection.catalogs,

@@ -22,15 +22,14 @@ class GithubReleaseDiscoverer:
                 raise DomainError("SOURCE_INVALID", 409, "缺少有效的 GitHub 上游仓库")
             snapshot = self.github.network_snapshot(db, project_id)
             onboarding = bool(project.onboarding)
-        network = self.github.client(snapshot).network
+        client = self.github.client(snapshot)
+        network, api_base_url = client.network, client.base_url
         pinned = self.nightly_tag if project_id == self.nightly_project_id else None
         selector = f"tags/{quote(pinned, safe='')}" if pinned else "latest"
-        response = network.request(
-            "GET", f"https://api.github.com/repos/{upstream}/releases/{selector}"
-        )
+        response = network.request("GET", f"{api_base_url}/repos/{upstream}/releases/{selector}")
         if response.status_code == 404 and pinned is None:
             if onboarding:
-                return self._default_branch(network, upstream)
+                return self._default_branch(network, upstream, api_base_url)
             return {"state": "NO_CHANGE"}
         if response.status_code != 200:
             raise DomainError("GITHUB_DISCOVERY_FAILED", 503, "GitHub 发行查询失败", retryable=True)
@@ -49,7 +48,7 @@ class GithubReleaseDiscoverer:
             raise DomainError("SOURCE_INVALID", 409, "GitHub 发行标识无效")
         # Resolve the tag rather than target_commitish, which can be a mutable branch name.
         ref = quote(f"refs/tags/{tag}", safe="")
-        response = network.request("GET", f"https://api.github.com/repos/{upstream}/commits/{ref}")
+        response = network.request("GET", f"{api_base_url}/repos/{upstream}/commits/{ref}")
         if response.status_code != 200:
             raise DomainError(
                 "GITHUB_DISCOVERY_FAILED", 503, "GitHub 发行提交查询失败", retryable=True
@@ -68,8 +67,8 @@ class GithubReleaseDiscoverer:
             },
         }
 
-    def _default_branch(self, network, upstream):
-        base = f"https://api.github.com/repos/{upstream}"
+    def _default_branch(self, network, upstream, api_base_url):
+        base = f"{api_base_url}/repos/{upstream}"
         response = network.request("GET", base)
         if response.status_code != 200:
             raise DomainError(

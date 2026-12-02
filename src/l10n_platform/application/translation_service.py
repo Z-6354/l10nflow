@@ -1,14 +1,17 @@
 import json
+import re
 import time
-from pathlib import Path
+from functools import partial
 
 from sqlalchemy import select, text
 
-from l10n_platform.application.config_service import effective_config
-from l10n_platform.domain.config import digest
+from l10n_platform.application.config_service import effective_config, translation_locale
+from l10n_platform.builtin_resources import resource_path
+from l10n_platform.domain.config import TranslationConfig, digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.network.client import NetworkClient
 from l10n_platform.network.resolver import freeze_route, profile_revision
+from l10n_platform.policies import LOCALE_PATTERN, LOCALIZATION, T3
 from l10n_platform.storage.models import (
     CatalogSnapshot,
     GlossaryRevision,
@@ -28,25 +31,21 @@ from l10n_platform.translation.executor import (
     QualityBlocked,
     ResourceExhausted,
 )
-from l10n_platform.translation.prompts import PROMPT_VERSION
+from l10n_platform.translation.prompts import load_prompt
 from l10n_platform.translation.token_estimator import estimate_tokens
 from l10n_platform.translation.validator import VALIDATION_REVISION
 from l10n_platform.translation.writer import emit_json_catalog
 
-DEFAULTS = {
-    "max_items": 40,
-    "max_input_tokens": 8192,
-    "max_output_tokens": 8192,
-    "quality_attempts": 3,
-    "concurrency": 2,
-    "locale": "zh-CN",
-}
-
 
 class TranslationService:
-    def __init__(self, sessions, vault, settings, *, network_factory=NetworkClient):
+    def __init__(self, sessions, vault, settings, *, network_factory=None):
         self.sessions, self.vault, self.settings = sessions, vault, settings
-        self.executor = Executor(sessions, vault, network_factory)
+        self.executor = Executor(
+            sessions,
+            vault,
+            network_factory or partial(NetworkClient, settings=settings),
+            settings=settings,
+        )
 
     def prepare(self, project_id, units, extractor_revision, source_lock_id=None, *, guard=None):
         with write_transaction(self.sessions) as db:
@@ -56,7 +55,7 @@ class TranslationService:
                 raise DomainError("NOT_FOUND", 404, "项目不存在")
             return catalog_builder.build(db, project_id, units, extractor_revision, source_lock_id)
 
-    def glossary(self, project_id=None):
+    def glossary(self, project_id=None, locale=LOCALIZATION.default_locale):
         if project_id:
             with self.sessions() as db:
                 row = db.scalar(
@@ -66,11 +65,12 @@ class TranslationService:
                 )
                 if row:
                     return f"glossary:{row.id}", row.entries
-        path = Path("builtin/glossaries/zh-CN.v1.json")
+        revision = f"{locale}.v1"
+        path = resource_path(f"builtin/glossaries/{revision}.json")
         if path.is_file():
             entries = json.loads(path.read_text(encoding="utf-8"))
-            return "zh-CN.v1", entries
-        return "zh-CN.v1", []
+            return revision, entries
+        return revision, []
 
     def snapshot_for_provider(self, project_id, provider):
         with self.sessions() as db:
@@ -104,13 +104,15 @@ class TranslationService:
     def _config(self, project_id):
         with self.sessions() as db:
             content = effective_config(db, project_id)["translation"]["content"]
-        return {**DEFAULTS, **(content or {})}
+            project = db.get(Project, project_id)
+            locale = translation_locale(project, content)
+        return {**TranslationConfig().model_dump(), **(content or {}), "locale": locale}
 
     def translate(
         self,
         project_id,
         pool_id,
-        locale="zh-CN",
+        locale=None,
         unit_ids=None,
         glossary_revision=None,
         glossary_entries=None,
@@ -120,9 +122,11 @@ class TranslationService:
         capture_accepted=False,
     ):
         config = self._config(project_id)
+        locale = _validated_locale(locale if locale is not None else config["locale"])
+        prompt = load_prompt(locale, directory=self.settings.translation_prompts_dir)
         terms = [entry.get("term") for entry in (glossary_entries or []) if entry.get("term")]
         if glossary_revision is None:
-            glossary_revision, builtin = self.glossary(project_id)
+            glossary_revision, builtin = self.glossary(project_id, locale)
             if glossary_entries is None:
                 glossary_entries = builtin
                 terms = [entry.get("term") for entry in builtin if entry.get("term")]
@@ -179,8 +183,12 @@ class TranslationService:
                 )
                 reuse_stats = {
                     "reuse_units": len(saved),
-                    "estimated_saved_input_tokens": sum(map(estimate_tokens, sources)),
-                    "estimated_saved_output_tokens": sum(estimate_tokens(reused[k]) for k in saved),
+                    "estimated_saved_input_tokens": sum(
+                        estimate_tokens(source, settings=self.settings) for source in sources
+                    ),
+                    "estimated_saved_output_tokens": sum(
+                        estimate_tokens(reused[k], settings=self.settings) for k in saved
+                    ),
                 }
             pool, revision = selector.pool_revision(db, pool_id)
             if pool.project_id not in (None, project_id):
@@ -198,7 +206,7 @@ class TranslationService:
                     "policy": {
                         "glossary": glossary_revision,
                         "validator": VALIDATION_REVISION,
-                        "prompt": PROMPT_VERSION,
+                        "prompt": prompt.version,
                         "pool": pool_id,
                         "pool_revision": revision_number,
                     },
@@ -227,7 +235,7 @@ class TranslationService:
                 "revision": revision_number,
                 "glossary": glossary_revision,
                 "units": sorted(missing),
-                "prompt": PROMPT_VERSION,
+                "prompt": prompt.version,
                 "validator": VALIDATION_REVISION,
             }
         )
@@ -268,6 +276,7 @@ class TranslationService:
             glossary_revision=glossary_revision,
             glossary_entries=glossary_entries or [],
             job_id=job_id,
+            prompt=prompt,
             max_items=config["max_items"],
             max_input_tokens=config["max_input_tokens"],
             max_output_tokens=config["max_output_tokens"],
@@ -353,7 +362,7 @@ class TranslationService:
         from l10n_platform.application.candidate_commit import CATALOGS
 
         snapshot = self._snapshot(db, project_id, snapshot_id)
-        if snapshot.source_lock_id != source_sha or locale != "zh-CN":
+        if snapshot.source_lock_id != source_sha or (allowed_paths is None and locale != T3.locale):
             raise DomainError("SOURCE_CONFLICT", 409, "译文快照与本轮发行锁不匹配")
         if (
             not accepted
@@ -383,7 +392,10 @@ class TranslationService:
             raise DomainError("QUALITY_BLOCKED", 409, "已验收译文集合与发行快照不一致")
         return catalogs
 
-    def write_files(self, project_id, platform, locale="zh-CN", snapshot_id=None, *, guard=None):
+    def write_files(self, project_id, platform, locale=None, snapshot_id=None, *, guard=None):
+        locale = _validated_locale(
+            locale if locale is not None else self._config(project_id)["locale"]
+        )
         with self.sessions() as db:
             snapshot_id = self._snapshot(db, project_id, snapshot_id).id
             rows = db.execute(
@@ -416,3 +428,9 @@ class TranslationService:
             if guard is not None:
                 guard(db)
             return emit_json_catalog(root, platform, locale, rows)
+
+
+def _validated_locale(locale):
+    if len(locale) > 63 or not re.fullmatch(LOCALE_PATTERN, locale):
+        raise DomainError("CONFIG_INVALID", 422, "目标语言无效")
+    return locale

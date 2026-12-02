@@ -29,6 +29,6 @@ def controller(settings, *, once=False, stop=None):
                 logger.error("Controller iteration failed class=%s", type(exc).__name__)
                 if once:
                     raise RuntimeError("Controller failed; inspect database health") from None
-            stop.wait(3)
+            stop.wait(settings.controller_poll_interval_seconds)
     finally:
         engine.dispose()

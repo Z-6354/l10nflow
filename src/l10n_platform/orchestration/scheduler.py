@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.application.config_service import effective_config
 from l10n_platform.application.onboarding import pending_initial_release
+from l10n_platform.domain.config import ScheduleConfig
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import (
     Project,
@@ -18,8 +19,6 @@ from l10n_platform.storage.models import (
 )
 from l10n_platform.storage.transactions import write_transaction
 
-DEFAULTS = {"enabled": False, "discover_interval_seconds": 900}
-WEBHOOK_INTERVAL_SECONDS = 60
 BLOCKING = {"CAPABILITY_MISSING", "CONFIG_BLOCKED", "CONFIG_INVALID", "CREDENTIAL_REVOKED"}
 
 
@@ -52,6 +51,7 @@ class Scheduler:
     def claim(self, maximum, now=None, *, use_wall_clock=True):
         now = int(time.time()) if now is None else now
         claimed = []
+        defaults = ScheduleConfig().model_dump()
         with write_transaction(self.sessions) as db:
             projects = db.scalars(
                 select(Project)
@@ -67,7 +67,7 @@ class Scheduler:
             )
             for project in projects:
                 content = effective_config(db, project.id)["schedule"]["content"] or {}
-                config = {**DEFAULTS, **content}
+                config = {**defaults, **content}
                 if not config["enabled"]:
                     continue
                 row = db.get(ProjectSchedule, project.id)
@@ -158,7 +158,9 @@ class Scheduler:
                     reason = error.code
             row.state, row.last_discovery_at, row.reason = state, completed_at, reason
             if row.wake_pending:
-                row.next_discovery_at = completed_at + WEBHOOK_INTERVAL_SECONDS
+                row.next_discovery_at = (
+                    completed_at + self.settings.discovery_webhook_cooldown_seconds
+                )
                 row.wake_pending = False
 
     def _queue_localization(self, db, project_id):

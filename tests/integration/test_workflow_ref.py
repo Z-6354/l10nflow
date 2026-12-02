@@ -4,13 +4,11 @@ import pytest
 
 from l10n_platform.adapters.github.workflow_ref import (
     BRANCH_RULESET,
-    BRANCH_SCOPE,
-    PREFIX,
     RULESET,
-    TAG_SCOPE,
     trusted_workflow_tag,
 )
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 
 @pytest.mark.parametrize(
@@ -28,7 +26,9 @@ from l10n_platform.domain.errors import DomainError
 def test_managed_workflow_ref_requires_an_active_non_bypass_ruleset(scenario):
     client = Mock()
     repo, head = "owner/builds", "a" * 40
-    name = PREFIX + head
+    settings = Settings(workflow_ref_prefix="custom-build-")
+    prefix = settings.workflow_ref_prefix
+    name = prefix + head
     full = f"refs/tags/{name}"
     rule = {
         "id": 8,
@@ -36,7 +36,7 @@ def test_managed_workflow_ref_requires_an_active_non_bypass_ruleset(scenario):
         "target": "tag",
         "enforcement": "active",
         "bypass_actors": [],
-        "conditions": {"ref_name": TAG_SCOPE},
+        "conditions": {"ref_name": {"include": [f"refs/tags/{prefix}*"], "exclude": []}},
         "rules": [{"type": "update"}, {"type": "deletion"}],
     }
     branch_rule = {
@@ -44,7 +44,7 @@ def test_managed_workflow_ref_requires_an_active_non_bypass_ruleset(scenario):
         "id": 9,
         "name": BRANCH_RULESET,
         "target": "branch",
-        "conditions": {"ref_name": BRANCH_SCOPE},
+        "conditions": {"ref_name": {"include": [f"refs/heads/{prefix}*"], "exclude": []}},
         "rules": [{"type": rule} for rule in ("creation", "update", "deletion")],
     }
     ref = {"ref": full, "object": {"type": "commit", "sha": head}}
@@ -75,7 +75,13 @@ def test_managed_workflow_ref_requires_an_active_non_bypass_ruleset(scenario):
     if scenario in {"existing", "create"}:
         assert (
             trusted_workflow_tag(
-                client, repo, "test", head, create=scenario == "create", guard=Mock()
+                client,
+                repo,
+                "test",
+                head,
+                create=scenario == "create",
+                guard=Mock(),
+                settings=settings,
             )
             == name
         )
@@ -86,7 +92,9 @@ def test_managed_workflow_ref_requires_an_active_non_bypass_ruleset(scenario):
             assert {item["type"] for item in created_branch_rule["rules"]} >= {"creation"}
     else:
         with pytest.raises(DomainError) as caught:
-            trusted_workflow_tag(client, repo, "test", head, create=False, guard=Mock())
+            trusted_workflow_tag(
+                client, repo, "test", head, create=False, guard=Mock(), settings=settings
+            )
         assert caught.value.code == (
             "SOURCE_CONFLICT" if scenario in {"moved", "same_name"} else "CONFIG_BLOCKED"
         )

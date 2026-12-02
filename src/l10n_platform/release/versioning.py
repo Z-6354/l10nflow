@@ -4,15 +4,16 @@ import time
 from sqlalchemy import select
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.policies import RELEASE
 from l10n_platform.storage.models import Release
-
-STABLE = re.compile(r"^1\.0\.(\d+)$")
-PLATFORMS = {"windows", "linux", "web", "android", "legacy"}
 
 
 def reserve(db, project_id, platform="legacy"):
-    if platform not in PLATFORMS:
+    rules = RELEASE.platforms.get(platform)
+    if rules is None and platform != "legacy":
         raise DomainError("CONFIG_INVALID", 422, "发行平台无效")
+    series = (rules.version_series if rules else None) or RELEASE.version_series
+    stable = re.compile(rf"^{re.escape(series)}\.(\d+)$")
     versions = db.scalars(
         select(Release.version).where(
             Release.project_id == project_id, Release.platform == platform
@@ -20,10 +21,10 @@ def reserve(db, project_id, platform="legacy"):
     )
     highest = 0
     for version in versions:
-        match = STABLE.fullmatch(version)
+        match = stable.fullmatch(version)
         if match:
             highest = max(highest, int(match.group(1)))
-    version = f"1.0.{highest + 1}"
+    version = f"{series}.{highest + 1}"
     row = Release(
         project_id=project_id,
         platform=platform,

@@ -1,0 +1,32 @@
+default_locale: zh-CN
+locale_names:
+  zh-CN: Simplified Chinese
+locale_display_names:
+  zh-CN: 简体中文
+default_template:
+  id: localization-readme
+  version: 1.0.0
+generic_catalog:
+  source_locales:
+  - en
+  - en-US
+  - en_US
+  directories:
+  - locales
+  - locale
+  - translations
+  - messages
+  - i18n
+  - l10n
+  - lang
+  max_bytes: 524288
+  max_catalogs: 32
+  max_units: 20000
+  max_depth: 24
+writeback_directory: locales
+icu:
+  max_depth: 32
+  literal_percent_suffixes:
+  - used
+  - downloaded
+  - in

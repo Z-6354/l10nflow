@@ -9,7 +9,6 @@ from starlette.concurrency import run_in_threadpool
 from l10n_platform.adapters.github.repository import repository_name
 from l10n_platform.application.config_service import effective_config
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.orchestration.scheduler import WEBHOOK_INTERVAL_SECONDS
 from l10n_platform.storage.models import Project, ProjectSchedule
 from l10n_platform.storage.transactions import write_transaction
 
@@ -17,7 +16,7 @@ PATH = "/api/webhooks/github"
 router = APIRouter()
 
 
-def wake_projects(sessions, repository):
+def wake_projects(sessions, repository, cooldown_seconds):
     with write_transaction(sessions) as db:
         projects = db.scalars(select(Project).where(Project.enabled.is_(True)))
         for project in projects:
@@ -32,14 +31,15 @@ def wake_projects(sessions, repository):
             elif row.state == "RUNNING":
                 row.wake_pending = True
             else:
-                # Repeated deliveries can accelerate a check at most once per minute.
-                due = max(int(time.time()), row.last_discovery_at + WEBHOOK_INTERVAL_SECONDS)
+                # Repeated deliveries can accelerate a check at most once per cooldown.
+                due = max(int(time.time()), row.last_discovery_at + cooldown_seconds)
                 row.next_discovery_at = min(row.next_discovery_at, due)
 
 
 @router.post(PATH, status_code=204, include_in_schema=False)
 async def github_webhook(request: Request):
-    secret = request.app.state.settings.github_webhook_secret
+    settings = request.app.state.settings
+    secret = settings.github_webhook_secret
     if not secret or not secret.get_secret_value():
         raise DomainError("NOT_FOUND", 404, "Webhook 尚未启用")
     body = await request.body()
@@ -63,5 +63,6 @@ async def github_webhook(request: Request):
                 wake_projects,
                 request.app.state.sessions,
                 repository.lower(),
+                settings.discovery_webhook_cooldown_seconds,
             )
     return Response(status_code=204)
