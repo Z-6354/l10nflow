@@ -322,6 +322,25 @@
         }
       }
     },
+    "/api/admin/v1/projects/onboard/options": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Onboard Options",
+        "operationId": "onboard_options_api_admin_v1_projects_onboard_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/projects/inspect": {
       "get": {
         "tags": [

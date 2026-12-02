@@ -261,6 +261,10 @@ class ReleaseService:
         current = head.sequence if head else 0
         if expected_sequence != current:
             raise DomainError("PRECONDITION_FAILED", 412, "渠道已推进，请重新加载")
+        from pydantic import ValidationError
+
+        from l10n_platform.domain.release import SignedChannel
+
         now = int(time.time())
         signed = {
             "project_id": project_id,
@@ -281,6 +285,10 @@ class ReleaseService:
             "artifacts": entries,
             "compatibility": compatibility,
         }
+        try:
+            SignedChannel.model_validate(signed)
+        except ValidationError:
+            raise DomainError("CONFIG_INVALID", 422, "渠道清单参数无效") from None
         envelope = {
             "schema_version": CHANNEL_SCHEMA_VERSION,
             "signed": signed,

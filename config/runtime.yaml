@@ -248,5 +248,6 @@ api_compact_page_default_limit: 20
 api_compact_page_max_limit: 100
 public_page_default_limit: 20
 public_page_max_limit: 100
+legacy_workflow_blobs: {}
 public_history_page_default_limit: 50
 public_history_page_max_limit: 200

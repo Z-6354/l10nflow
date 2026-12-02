@@ -147,7 +147,6 @@ def test_wheel_from_sdist_can_render_from_installed_resources(tmp_path):
         "config/runtime.yaml": "_runtime.yaml",
         "config/toolchains.yaml": "_toolchains.yaml",
         "config/legacy-workflow-blobs.yaml": "_legacy-workflow-blobs.yaml",
-        "config/windows-packager-blobs.yaml": "_windows-packager-blobs.yaml",
         **{
             path.relative_to(repo).as_posix(): f"_{path.relative_to(repo).as_posix()}"
             for path in templates

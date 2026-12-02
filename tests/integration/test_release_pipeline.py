@@ -1284,3 +1284,28 @@ def test_release_serial_uses_configured_platform_series(app, m3, monkeypatch):
         assert versioning.reserve(db, project_id, "web").version == "2.5.1"
         assert versioning.reserve(db, project_id, "web").version == "2.5.2"
         assert versioning.reserve(db, project_id, "android").version == "1.0.1"
+
+
+def test_publish_channel_rejects_invalid_arch_before_signing(app, m3):
+    admin = m3["admin"]
+    project_id = m3["project_id"]
+    first = admin.post(f"{PREFIX}/projects/{project_id}/releases")
+    assert first.status_code == 201
+    version = first.json()["data"]["version"]
+    with write_transaction(app.state.sessions) as db:
+        release = db.scalar(select(Release).where(Release.project_id == project_id))
+        release.state = "PUBLISHED"
+        artifact_id = app.state.artifact_store.put(
+            db,
+            project_id,
+            b"bundle",
+            "web_bundle",
+            visibility="public",
+            release_id=release.id,
+        ).id
+    response = admin.post(
+        f"{PREFIX}/projects/{project_id}/channels/web/x64.extra/stable",
+        json={"release_version": version, "artifact_ids": [artifact_id]},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "CONFIG_INVALID"

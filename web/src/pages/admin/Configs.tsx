@@ -318,7 +318,7 @@ export function ConfigEditor({ project }: { project: Project | null }) {
                 )}
                 <label>
                   目标语言
-                  <input value="简体中文（zh-CN）" readOnly />
+                  <input value={String(values.locale || defaultTranslation.locale)} readOnly />
                 </label>
               </div>
               <div className="notice">

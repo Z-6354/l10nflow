@@ -167,6 +167,21 @@ def overview(request: Request, db: DB, actor: Actor, limit: OverviewPageLimit, c
     )
 
 
+@router.get("/projects/onboard/options")
+def onboard_options(request: Request, actor: Actor):
+    from l10n_platform.policies import LOCALIZATION, T3, locale_name
+
+    default_locale = T3.locale or LOCALIZATION.default_locale
+    codes = list(dict.fromkeys([default_locale, *LOCALIZATION.locale_display_names.keys()]))
+    return result(
+        request,
+        {
+            "default_locale": default_locale,
+            "locales": [{"code": code, "label": locale_name(code, native=True)} for code in codes],
+        },
+    )
+
+
 @router.get("/projects/inspect", response_model=Envelope[RepositoryInspection])
 def inspect(source: str, request: Request, db: DB, actor: Actor):
     github = request.app.state.github

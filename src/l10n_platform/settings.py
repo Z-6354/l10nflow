@@ -149,6 +149,7 @@ class Settings(BaseSettings):
     windows_public_acceptance_run_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     windows_build_repository_id: int | None = Field(default=None, gt=0)
     windows_build_installation_id: int | None = Field(default=None, gt=0)
+    legacy_workflow_blobs: dict[str, list[str]] = Field(default_factory=dict)
 
     controller_poll_interval_seconds: float = Field(default=3, gt=0, allow_inf_nan=False)
     runner_maintenance_interval_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)

@@ -52,15 +52,18 @@ def _load_legacy_blobs():
     return {key: frozenset(blobs) for key, blobs in entries.items()}
 
 
-_legacy_blobs = _load_legacy_blobs()
-PREVIOUS_DISPATCH_BLOBS = _legacy_blobs["previous_dispatch"]
-PREVIOUS_WORKFLOWS = {path: _legacy_blobs[platform] for platform, path in WORKFLOW_PATHS.items()}
-PREVIOUS_WORKFLOWS[WORKFLOW_PATH] |= PREVIOUS_DISPATCH_BLOBS
-
-
 def _blob_sha(workflow):
     content = workflow.encode()
     return hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
+
+
+_legacy_blobs = _load_legacy_blobs()
+PREVIOUS_DISPATCH_BLOBS = _legacy_blobs["previous_dispatch"]
+PREVIOUS_WORKFLOWS = {
+    path: _legacy_blobs[platform] | {_blob_sha(TRUSTED_WORKFLOWS[path])}
+    for platform, path in WORKFLOW_PATHS.items()
+}
+PREVIOUS_WORKFLOWS[WORKFLOW_PATH] |= PREVIOUS_DISPATCH_BLOBS
 
 
 def check_build_repository(
@@ -129,9 +132,16 @@ def check_build_repository(
         workflow = render_hosted_workflow("windows", settings.toolchains)
     curated = {**(trusted_workflows or {}), workflow_path: workflow}
     expected = {path: _blob_sha(template) for path, template in curated.items()}
-    history = PREVIOUS_WORKFLOWS
+    history = {path: set(blobs) for path, blobs in PREVIOUS_WORKFLOWS.items()}
     if previous_blobs is not None:
-        history = {**history, workflow_path: previous_blobs}
+        history[workflow_path] = set(previous_blobs)
+    for key, blobs in (getattr(settings, "legacy_workflow_blobs", None) or {}).items():
+        target_path = WORKFLOW_PATHS.get(key, key)
+        if target_path in expected:
+            for blob in blobs:
+                if not isinstance(blob, str) or not SHA.fullmatch(blob):
+                    raise DomainError("CONFIG_INVALID", 422, "legacy_workflow_blobs 含无效 SHA")
+                history.setdefault(target_path, set()).add(blob)
     pinned_paths = {}
     if paths is not None and paths != []:
         if not allow_dispatch or not isinstance(paths, list):

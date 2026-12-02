@@ -194,3 +194,11 @@ def test_onboard_runs_controller_scheduler_and_catalog_publication(
 
     assert scheduler.tick(now=1900) == 1
     assert len(discovery_reads) == 2
+
+
+def test_onboard_options_reflect_configured_locale(admin):
+    response = admin.get("/api/admin/v1/projects/onboard/options")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["default_locale"]
+    assert any(item["code"] == data["default_locale"] for item in data["locales"])
