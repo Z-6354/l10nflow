@@ -1,4 +1,5 @@
 import ipaddress
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -28,6 +29,50 @@ class Settings(BaseSettings):
     github_proxy_required: bool = True
     github_api_base_url: str = "https://api.github.com"
     github_web_base_url: str = "https://github.com"
+    github_uploads_base_url: str = "https://uploads.github.com"
+    github_api_version: str = Field(default="2022-11-28", pattern=r"^\d{4}-\d{2}-\d{2}$")
+    github_allowed_hosts: tuple[str, ...] = (
+        "api.github.com",
+        "github.com",
+        "raw.githubusercontent.com",
+        "codeload.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "uploads.github.com",
+    )
+    github_actions_artifact_host_pattern: str = (
+        r"productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net"
+    )
+    github_tree_max_response_bytes: int = Field(default=16 * 1024**2, gt=0)
+    github_tree_max_directory_requests: int = Field(default=100, gt=0)
+    github_per_page: int = Field(default=100, ge=1, le=100)
+    github_max_pages: int = Field(default=1000, gt=0)
+    github_actions_max_pages: int = Field(default=10, gt=0)
+    github_actions_dispatch_clock_skew_seconds: int = Field(default=60, ge=0)
+    github_actions_redirect_max_bytes: int = Field(default=65536, gt=0)
+    github_rate_limit_default_retry_seconds: int = Field(default=60, gt=0)
+    github_rate_limit_max_retry_seconds: int = Field(default=2592000, gt=0)
+    github_jwt_skew_seconds: int = Field(default=30, ge=0)
+    github_jwt_ttl_seconds: int = Field(default=540, gt=0, le=600)
+    github_ref_verify_attempts: int = Field(default=3, gt=0)
+    github_ref_verify_backoff_seconds: float = Field(default=0.25, ge=0, allow_inf_nan=False)
+    github_release_upload_chunk_bytes: int = Field(default=1024**2, gt=0)
+    github_release_upload_timeout_seconds: int = Field(default=600, gt=0)
+    github_oauth_state_ttl_seconds: int = Field(default=600, gt=0)
+    github_token_refresh_leeway_seconds: int = Field(default=60, ge=0)
+    github_refresh_lease_seconds: int = Field(default=300, gt=0)
+    github_token_default_ttl_seconds: int = Field(default=28800, gt=0)
+    github_refresh_retry_after_seconds: int = Field(default=5, gt=0)
+    workflow_ref_prefix: str = Field(
+        default="l10nflow-workflow-", pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$", max_length=100
+    )
+    network_max_response_bytes: int = Field(default=2 * 1024**2, gt=0)
+    http_user_agent: str = Field(default="L10nFlow/0.1", pattern=r"^[!-~][ -~]*$")
+    network_connect_timeout_seconds: float = Field(default=10, gt=0, allow_inf_nan=False)
+    model_lease_poll_interval_seconds: float = Field(default=0.1, gt=0, allow_inf_nan=False)
+    network_close_grace_seconds: float = Field(default=5, gt=0, allow_inf_nan=False)
+    download_chunk_bytes: int = Field(default=1024**2, gt=0)
+    direct_egress_timeout_seconds: int = Field(default=20, gt=0)
     github_incremental_mode: bool = False
     github_app_id: int | None = None
     github_client_id: str | None = None
@@ -63,6 +108,37 @@ class Settings(BaseSettings):
     windows_build_repository_id: int | None = Field(default=None, gt=0)
     windows_build_installation_id: int | None = Field(default=None, gt=0)
 
+    controller_poll_interval_seconds: float = Field(default=3, gt=0, allow_inf_nan=False)
+    runner_maintenance_interval_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
+    worker_poll_interval_seconds: float = Field(default=3, gt=0, allow_inf_nan=False)
+    controller_batch_size: int = Field(default=10, gt=0)
+    operation_retry_max_seconds: int = Field(default=120, gt=0)
+    operation_retry_max_exponent: int = Field(default=6, ge=0, le=30)
+    operation_config_blocked_retry_seconds: int = Field(default=60, gt=0)
+    hosted_build_deadline_seconds: int = Field(default=7200, gt=0)
+    preview_build_poll_seconds: int = Field(default=90, gt=0)
+    hosted_build_poll_seconds: int = Field(default=60, gt=0)
+    release_approval_poll_seconds: int = Field(default=60, gt=0)
+    run_defer_min_seconds: int = Field(default=30, gt=0)
+    run_defer_default_seconds: int = Field(default=300, gt=0)
+    run_config_blocked_retry_seconds: int = Field(default=300, gt=0)
+    run_network_retry_min_seconds: int = Field(default=60, gt=0)
+    run_heartbeat_join_timeout_seconds: float = Field(default=2, gt=0, allow_inf_nan=False)
+    local_build_timeout_seconds: int = Field(default=3600, gt=0)
+    preview_build_deadline_seconds: int = Field(default=7200, gt=0)
+    git_probe_timeout_seconds: int = Field(default=30, gt=0)
+    workspace_incomplete_ttl_seconds: int = Field(default=3600, gt=0)
+    git_index_batch_size: int = Field(default=100, gt=0)
+    git_guard_poll_seconds: float = Field(default=2, gt=0, allow_inf_nan=False)
+    git_max_stdout_bytes: int = Field(default=16 * 1024**2, gt=0)
+    git_fetch_blob_batch_size: int = Field(default=200, gt=0)
+    git_commit_author_name: str = Field(default="L10nFlow", min_length=1)
+    git_commit_author_email: str = Field(default="l10nflow@example.invalid", min_length=1)
+    github_git_commit_author_email: str = Field(
+        default="l10nflow@users.noreply.github.com", min_length=1
+    )
+    git_max_refspecs: int = Field(default=20000, gt=0)
+    git_push_batch_size: int = Field(default=100, gt=0)
     operation_lease_seconds: int = Field(default=900, ge=120, le=3600)
     git_timeout_seconds: int = Field(default=300, ge=10, le=1800)
     signing_key_file: Path = Path.home() / ".local/share/l10nflow/keys/release-signing.pem"
@@ -73,6 +149,10 @@ class Settings(BaseSettings):
     deploy_root: Path = Path("state/deploy")
     web_autodeploy_project_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     public_base_url: str | None = None
+    r2_timeout_seconds: int = Field(default=60, gt=0)
+    r2_region: str = Field(default="auto", pattern=r"^[a-z0-9-]+$")
+    r2_cache_control: str = "public, max-age=31536000, immutable"
+    r2_presign_ttl_seconds: int = Field(default=1800, gt=0, le=604800)
     r2_endpoint: str | None = None
     r2_bucket: str | None = None
     r2_access_key_id: str | None = None
@@ -138,6 +218,29 @@ class Settings(BaseSettings):
             or any(ord(c) < 32 or c.isspace() for c in value)
         ):
             raise ValueError("public base URL must be absolute HTTPS without credentials")
+        return value
+
+    @field_validator("github_api_base_url", "github_uploads_base_url", "github_web_base_url")
+    @classmethod
+    def validate_github_base_url(cls, value):
+        value = cls.validate_public_base_url(value)
+        parsed = urlsplit(value)
+        if (
+            "?" in value
+            or "#" in value
+            or not re.fullmatch(r"(?:/[A-Za-z0-9_.~-]+)*", parsed.path)
+            or any(segment in (".", "..") for segment in parsed.path.split("/"))
+        ):
+            raise ValueError("GitHub base URL must use a fixed HTTPS path")
+        return value
+
+    @field_validator("github_actions_artifact_host_pattern")
+    @classmethod
+    def validate_artifact_host_pattern(cls, value):
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError("invalid Actions artifact host pattern") from exc
         return value
 
     @model_validator(mode="after")

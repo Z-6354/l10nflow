@@ -37,8 +37,9 @@ def canonical_repository(value):
 def inspect_repository(client, repo):
     repo = canonical_repository(repo)
 
-    def read(path, *, optional=False):
-        value = client.json("GET", f"/repos/{repo}{path}", None, missing_ok=optional)
+    def read(path, *, optional=False, maximum_bytes=None):
+        options = {"maximum_bytes": maximum_bytes} if maximum_bytes is not None else {}
+        value = client.json("GET", f"/repos/{repo}{path}", None, missing_ok=optional, **options)
         if value is not None and not isinstance(value, dict):
             raise DomainError("SOURCE_INVALID", 409, "GitHub 仓库响应无效")
         return value
@@ -72,10 +73,10 @@ def inspect_repository(client, repo):
     sha = commit.get("sha")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise DomainError("SOURCE_INVALID", 409, "GitHub 返回了无效提交")
-    tree = read(f"/git/trees/{sha}?recursive=1")
-    entries = tree.get("tree")
-    if tree.get("truncated") is not False or not isinstance(entries, list):
-        raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 文件树不完整")
+    adapter = "t3code" if repo == "pingdotgg/t3code" else "generic"
+    entries = _repository_tree(
+        read, sha, CATALOGS if adapter == "t3code" else None, client.settings
+    )
     files = {
         entry["path"]
         for entry in entries
@@ -86,7 +87,6 @@ def inspect_repository(client, repo):
         and type(entry.get("size")) is int
         and 0 < entry["size"] <= MAX_CATALOG_BYTES
     }
-    adapter = "t3code" if repo == "pingdotgg/t3code" else "generic"
     if adapter == "t3code":
         paths = sorted(files.intersection(CATALOGS))
         platforms = []
@@ -113,6 +113,62 @@ def inspect_repository(client, repo):
         catalogs=paths,
         platforms=platforms,
     )
+
+
+def _repository_tree(read, root_sha, catalogs, settings):
+    def read_tree(sha, *, recursive=False):
+        query = "?recursive=1" if recursive else ""
+        try:
+            response = read(
+                f"/git/trees/{sha}{query}", maximum_bytes=settings.github_tree_max_response_bytes
+            )
+        except DomainError as exc:
+            if exc.code != "RESPONSE_TOO_LARGE":
+                raise
+            return None
+        entries = response.get("tree")
+        return entries if response.get("truncated") is False and isinstance(entries, list) else None
+
+    entries = read_tree(root_sha, recursive=True)
+    if entries is not None:
+        return entries
+
+    # GitHub can truncate a recursive tree even when the body fits our byte budget.
+    # For a known adapter only descend into ancestors of its expected catalogs.
+    directories = None
+    if catalogs is not None:
+        directories = set()
+        for path in catalogs:
+            parts = path.split("/")
+            directories.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    pending = [(root_sha, "")]
+    files = []
+    for _ in range(settings.github_tree_max_directory_requests):
+        sha, prefix = pending.pop()
+        entries = read_tree(sha)
+        if entries is None:
+            break
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("path")
+            if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
+                continue
+            path = prefix + name
+            if entry.get("type") == "tree" and (directories is None or path in directories):
+                child = entry.get("sha")
+                if not isinstance(child, str) or not SHA.fullmatch(child):
+                    raise DomainError("SOURCE_INVALID", 409, "GitHub 返回了无效目录")
+                pending.append((child, path + "/"))
+                if len(pending) > settings.github_tree_max_directory_requests:
+                    raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 文件树不完整")
+            elif entry.get("type") == "blob" and (
+                path in catalogs if catalogs is not None else target_path(path)
+            ):
+                files.append({**entry, "path": path})
+        if not pending:
+            return files
+    raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "GitHub 文件树不完整")
 
 
 def queue_onboarding(db, actor, inspection, body, service):

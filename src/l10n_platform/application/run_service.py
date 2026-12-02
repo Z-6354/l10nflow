@@ -358,7 +358,8 @@ class RunService:
         head = refs.get(head_ref) if head_ref else None
         return head if head in verified else None
 
-    def claim(self, maximum=4, now=None):
+    def claim(self, maximum=None, now=None):
+        maximum = self.settings.runner_concurrency if maximum is None else maximum
         now = int(now if now is not None else time.time())
         claimed = []
         with write_transaction(self.sessions) as db:
@@ -413,7 +414,8 @@ class RunService:
                 db.flush()
         return claimed
 
-    def tick(self, maximum=4):
+    def tick(self, maximum=None):
+        maximum = self.settings.runner_concurrency if maximum is None else maximum
         processed = 0
         for _ in range(maximum):
             claimed = self.claim(1)
@@ -543,7 +545,7 @@ class RunService:
                 mirror,
                 head,
                 self.settings.workspace_root / project.id / "sources",
-                timeout=self.settings.git_timeout_seconds,
+                settings=self.settings,
                 paths=paths,
                 scoped=scoped,
             )
@@ -581,7 +583,9 @@ class RunService:
                     root = materialize(mirror, scoped=bool(options))
         else:
             root = materialize(
-                source_workspace.find_mirror(self.settings.workspace_root, project.id, head)
+                source_workspace.find_mirror(
+                    self.settings.workspace_root, project.id, head, settings=self.settings
+                )
             )
         available_platforms = list(platforms)
         skipped_platforms = {}
@@ -807,6 +811,7 @@ class RunService:
                     orphan=True,
                     windows_packager_policy=windows_policy,
                     **update_options,
+                    settings=self.settings,
                 )
             if rendered is not None:
                 with self.sessions() as db:
@@ -885,6 +890,7 @@ class RunService:
                     strip_workflows="build_execution" in spec
                     or "WINDOWS_BUILD" in spec.get("steps", ()),
                     **update_options,
+                    settings=self.settings,
                 )
                 delivery = (
                     self.candidate_delivery.push(project_id, run_id, repo, candidate, guard)
@@ -913,6 +919,7 @@ class RunService:
                         else None
                     ),
                     **update_options,
+                    settings=self.settings,
                 )
                 delivery = (
                     delivery_service.push(project_id, run_id, repo, candidate, guard)
@@ -1014,7 +1021,7 @@ class RunService:
         source = delivery.source_factory(
             self.settings.workspace_root,
             client.network,
-            timeout=self.settings.git_timeout_seconds,
+            settings=self.settings,
             guard=guard,
         )
         with TemporaryDirectory(
@@ -1084,7 +1091,9 @@ class RunService:
             frozen_digest=frozen_digest,
         )
         if result["state"] == "WAITING":
-            raise RunDeferred("WAITING_RESOURCE", "KAGGLE_BUILD_PENDING", 90)
+            raise RunDeferred(
+                "WAITING_RESOURCE", "KAGGLE_BUILD_PENDING", self.settings.preview_build_poll_seconds
+            )
         if result["state"] != "VERIFIED":
             raise DomainError("BUILD_INVALID", 409, "构建失败")
         return result
@@ -1110,7 +1119,11 @@ class RunService:
             frozen_digest=frozen_digest,
         )
         if result["state"] == "WAITING":
-            raise RunDeferred("WAITING_RESOURCE", f"{platform.upper()}_BUILD_PENDING", 60)
+            raise RunDeferred(
+                "WAITING_RESOURCE",
+                f"{platform.upper()}_BUILD_PENDING",
+                self.settings.hosted_build_poll_seconds,
+            )
         if result["state"] != "VERIFIED":
             raise DomainError("BUILD_INVALID", 409, f"{platform} 构建未成功")
         return result
@@ -1165,7 +1178,7 @@ class RunService:
                 checkpoint = {
                     "target": asdict(selected),
                     "version": release.version,
-                    "expires_at": int(time.time()) + 7200,
+                    "expires_at": int(time.time()) + self.settings.hosted_build_deadline_seconds,
                 }
                 run.spec = {**run.spec, key: checkpoint}
             snapshot = service.github.network_snapshot(db, project_id)
@@ -1220,7 +1233,7 @@ class RunService:
             transport = GitHttpsSource(
                 self.settings.workspace_root,
                 builder.client.network,
-                timeout=self.settings.git_timeout_seconds,
+                settings=self.settings,
                 guard=guard,
             )
             ref = transport.push_candidate(
@@ -1451,7 +1464,11 @@ class RunService:
             else:
                 raise DomainError("PRECONDITION_FAILED", 409, "Android 发行状态无效")
         if manual:
-            raise RunDeferred("WAITING_RESOURCE", "ANDROID_APPROVAL_PENDING", 60)
+            raise RunDeferred(
+                "WAITING_RESOURCE",
+                "ANDROID_APPROVAL_PENDING",
+                self.settings.release_approval_poll_seconds,
+            )
         return return_result
 
     def _deploy_web(self, run_id, token):
@@ -1473,7 +1490,11 @@ class RunService:
             authorize(db)
             release = versioning.require(db, project_id, published["version"], "web")
             if release.state == "RESERVED":
-                raise RunDeferred("WAITING_RESOURCE", "WEB_APPROVAL_PENDING", 60)
+                raise RunDeferred(
+                    "WAITING_RESOURCE",
+                    "WEB_APPROVAL_PENDING",
+                    self.settings.release_approval_poll_seconds,
+                )
         row = self.deploy_service.deploy(
             project_id,
             published["version"],
@@ -1549,7 +1570,7 @@ class RunService:
             yield
         finally:
             stop.set()
-            thread.join(timeout=2)
+            thread.join(timeout=self.settings.run_heartbeat_join_timeout_seconds)
 
     def _begin_step(self, run_id, token, step_id, name):
         now = int(time.time())
@@ -1748,7 +1769,10 @@ class RunService:
                 step.updated_at = now
             run.state, run.error_code, run.phase = deferred.state, deferred.code, "WAITING"
             run.lease_expires_at = 0
-            run.next_retry_at = now + max(30, int(deferred.retry_after or 300))
+            run.next_retry_at = now + max(
+                self.settings.run_defer_min_seconds,
+                int(deferred.retry_after or self.settings.run_defer_default_seconds),
+            )
             run.updated_at = now
 
     def _fail(self, run_id, token, code, retryable, retry_after, *, diagnostic=None):
@@ -1760,11 +1784,14 @@ class RunService:
                 step.state, step.error_code = "FAILED", code
                 step.finished_at, step.updated_at = now, now
             if code in BLOCKING:
-                state, delay = "CONFIG_BLOCKED", 300
+                state, delay = "CONFIG_BLOCKED", self.settings.run_config_blocked_retry_seconds
             elif code in TERMINAL_CODES:
                 state, delay = "FAILED", 0
             elif retryable:
-                state, delay = "WAITING_NETWORK", max(60, int(retry_after or 60))
+                state, delay = (
+                    "WAITING_NETWORK",
+                    max(self.settings.run_network_retry_min_seconds, int(retry_after or 0)),
+                )
             else:
                 state, delay = "FAILED", 0
             run.state, run.error_code, run.phase = (

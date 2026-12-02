@@ -6,6 +6,7 @@ import httpx
 from sqlalchemy import select
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 from l10n_platform.storage.models import NetworkProfile, NetworkProfileRevision
 
 
@@ -46,9 +47,9 @@ def freeze_route(db, content: dict, purpose="github") -> dict:
     return {"mode": route["mode"], "profiles": profiles}
 
 
-def resolve_egresses(db, vault, snapshot: dict) -> list[Egress]:
+def resolve_egresses(db, vault, snapshot: dict, *, settings: Settings) -> list[Egress]:
     if snapshot["mode"] == "direct":
-        return [Egress(None, 20, None)]
+        return [Egress(None, settings.direct_egress_timeout_seconds, None)]
     results = []
     for item in snapshot["profiles"]:
         ref = f"{item['id']}@{item['revision']}"
@@ -73,7 +74,7 @@ def resolve_egresses(db, vault, snapshot: dict) -> list[Egress]:
     return results
 
 
-def actions_artifact_url(url: str) -> httpx.URL:
+def actions_artifact_url(url: str, *, settings: Settings) -> httpx.URL:
     denied = DomainError("DESTINATION_DENIED", 422, "Actions 制品地址不在批准范围内")
     if not isinstance(url, str) or any(ord(c) < 32 or c.isspace() for c in url):
         raise denied
@@ -87,7 +88,7 @@ def actions_artifact_url(url: str) -> httpx.URL:
         parsed.scheme != "https"
         or parsed.userinfo
         or port not in (None, 443)
-        or not re.fullmatch(r"productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net", parsed.host)
+        or not re.fullmatch(settings.github_actions_artifact_host_pattern, parsed.host)
         or not parsed.query
         or "#" in url
     ):
@@ -107,10 +108,11 @@ def actions_artifact_url(url: str) -> httpx.URL:
 
 
 def validate_destination(
-    url: str, purpose: str = "github", allowed_hosts=None, github_api_base_url=None
+    url: str, purpose: str = "github", allowed_hosts=None, *, settings: Settings | None = None
 ):
+    settings = settings if settings is not None else Settings()
     if purpose == "github_actions_artifact":
-        return actions_artifact_url(url)
+        return actions_artifact_url(url, settings=settings)
     try:
         parsed = urlsplit(url)
         port = parsed.port
@@ -124,22 +126,20 @@ def validate_destination(
         if parsed.fragment or any(ord(c) < 32 or c.isspace() for c in url):
             raise DomainError("DESTINATION_DENIED", 422, "目的地址无效")
         return
-    github_hosts = {
-        "api.github.com",
-        "github.com",
-        "raw.githubusercontent.com",
-        "codeload.github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-        "uploads.github.com",
-    }
-    if github_api_base_url:
-        custom_host = urlsplit(github_api_base_url).hostname
-        if custom_host:
-            github_hosts.add(custom_host)
-    if purpose != "github" or parsed.hostname not in github_hosts:
+    github_hosts = set(settings.github_allowed_hosts)
+    web_host = urlsplit(settings.github_web_base_url).hostname
+    github_hosts.update(
+        urlsplit(base_url).hostname
+        for base_url in (settings.github_api_base_url, settings.github_uploads_base_url)
+    )
+    oauth = url.startswith(settings.github_web_base_url + "/login/oauth/")
+    if purpose != "github" or (parsed.hostname not in github_hosts and not oauth):
         raise DomainError("DESTINATION_DENIED", 422, "目的地址不在批准范围内")
     if parsed.fragment or any(ord(c) < 32 or c.isspace() for c in url):
         raise DomainError("DESTINATION_DENIED", 422, "目的地址无效")
-    if parsed.hostname == "github.com" and not parsed.path.startswith("/login/oauth/"):
+    if parsed.hostname in {"github.com", web_host} and not (
+        oauth
+        or url.startswith(settings.github_api_base_url + "/")
+        or url.startswith(settings.github_uploads_base_url + "/repos/")
+    ):
         raise DomainError("DESTINATION_DENIED", 422, "此 HTTP 客户端不访问任意 GitHub 页面")

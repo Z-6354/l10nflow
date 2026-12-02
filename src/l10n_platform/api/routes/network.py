@@ -166,7 +166,7 @@ def probe_profile(identity: str, request: Request, db: DB, actor: Actor):
     network = factory(request.app.state.sessions, request.app.state.vault, snapshot)
     checks, code = {"github_api": False, "download": False, "range": False}, None
     try:
-        response = network.request("GET", "https://api.github.com/meta")
+        response = network.request("GET", request.app.state.settings.github_api_base_url + "/meta")
         checks["github_api"] = response.status_code == 200
         response = network.request(
             "GET",

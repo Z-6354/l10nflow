@@ -1,7 +1,6 @@
 import json
 import subprocess
 import time
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +11,7 @@ from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_POLICY_V
 from l10n_platform.application.candidate_delivery import GithubCandidateDelivery
 from l10n_platform.application.windows_build import WindowsBuild, WindowsBuildRepository
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 from l10n_platform.storage.models import Project, Run, RunStep, new_id
 
 EN = "apps/desktop/src/i18n/translations/en.json"
@@ -285,7 +285,7 @@ def test_dedicated_windows_handoff_pins_candidate_ref_version_and_repository(
             git("push", str(target), f"{candidate}:{ref}", cwd=directory)
             return ref
 
-    settings = SimpleNamespace(workspace_root=tmp_path, git_timeout_seconds=10)
+    settings = Settings(workspace_root=tmp_path, git_timeout_seconds=10)
     service = WindowsBuild(
         client,
         settings,
@@ -360,14 +360,19 @@ def test_dedicated_windows_handoff_pins_candidate_ref_version_and_repository(
 
 
 @pytest.mark.parametrize(
-    "scope", [None, ("other-project", "accepted-run"), ("approved-project", "other-run")]
+    "scope",
+    [
+        None,
+        ("other-project", "22222222-2222-2222-2222-222222222222"),
+        ("11111111-1111-1111-1111-111111111111", "other-run"),
+    ],
 )
 def test_public_windows_target_rejects_unapproved_scope_before_external_calls(tmp_path, scope):
     client, source = Mock(), Mock()
-    settings = SimpleNamespace(
+    settings = Settings(
         windows_public_acceptance_repo_id=23,
-        windows_public_acceptance_project_id="approved-project",
-        windows_public_acceptance_run_id="accepted-run",
+        windows_public_acceptance_project_id="11111111-1111-1111-1111-111111111111",
+        windows_public_acceptance_run_id="22222222-2222-2222-2222-222222222222",
     )
     service = WindowsBuild(
         client,
@@ -394,15 +399,18 @@ def test_public_windows_target_rejects_unapproved_scope_before_external_calls(tm
 
 def test_public_windows_target_accepts_only_its_exact_pinned_scope():
     client = Mock()
-    settings = SimpleNamespace(
+    settings = Settings(
         windows_public_acceptance_repo_id=23,
-        windows_public_acceptance_project_id="approved-project",
-        windows_public_acceptance_run_id="accepted-run",
+        windows_public_acceptance_project_id="11111111-1111-1111-1111-111111111111",
+        windows_public_acceptance_run_id="22222222-2222-2222-2222-222222222222",
     )
     service = WindowsBuild(
         client, settings, WindowsBuildRepository("owner", "builds", 23, 1), Mock()
     )
-    service.public_scope = ("approved-project", "accepted-run")
+    service.public_scope = (
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    )
     client.json.side_effect = [
         {
             "id": 23,
@@ -521,7 +529,7 @@ def test_upgraded_worker_recovers_old_candidate_already_pushed(candidate_repo, m
     monkeypatch.setattr(source, "run", local_git)
     service = WindowsBuild(
         Mock(),
-        SimpleNamespace(workspace_root=mirror.parent, git_timeout_seconds=10),
+        Settings(workspace_root=mirror.parent, git_timeout_seconds=10),
         WindowsBuildRepository("owner", "builds", 23, 1),
         Mock(),
         source_factory=lambda *args, **kwargs: source,

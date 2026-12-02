@@ -161,7 +161,7 @@ class GithubCandidateDelivery:
 
         delivery_guard()
         git = GithubGitData(
-            client.network, self.settings.github_api_base_url, token, delivery_guard
+            client.network, token=token, guard=delivery_guard, settings=self.settings
         )
         delivery_guard()
         parent = subprocess.check_output(
@@ -269,7 +269,7 @@ class GithubCandidateDelivery:
         source = self.source_factory(
             self.settings.workspace_root,
             client.network,
-            timeout=self.settings.git_timeout_seconds,
+            settings=self.settings,
             guard=delivery_guard,
         )
         ref = source.push_candidate(directory, target, token, run_id, sha)

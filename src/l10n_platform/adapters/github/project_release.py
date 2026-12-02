@@ -4,10 +4,12 @@ import re
 from urllib.parse import quote, urlencode
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 
 class ProjectRelease:
-    def __init__(self, client, repository, token, slug):
+    def __init__(self, client, repository, token, slug, *, settings: Settings | None = None):
+        self.settings = settings if settings is not None else Settings()
         self.client, self.token = client, token
         self.slug = slug
         self.path = f"/repos/{repository}"
@@ -21,7 +23,7 @@ class ProjectRelease:
             "DELETE", self.client.base_url + self.path + endpoint, token=self.token
         )
         if response.status_code != 404:
-            self.client.check(response)
+            self.client.check(response, settings=self.settings)
 
     def _releases(self):
         return self.client.pages(self.path + "/releases", self.token)
@@ -106,7 +108,7 @@ class ProjectRelease:
                     self._delete(f"/releases/assets/{previous['id']}")
                 response = self.client.network.request(
                     "POST",
-                    f"https://uploads.github.com{self.path}/releases/{release_id}/assets?"
+                    f"{self.settings.github_uploads_base_url}{self.path}/releases/{release_id}/assets?"
                     + urlencode({"name": name}),
                     token=self.token,
                     purpose="github_release_upload",
@@ -114,10 +116,15 @@ class ProjectRelease:
                         "Content-Type": "application/octet-stream",
                         "Content-Length": str(size),
                     },
-                    content=iter(lambda stream=stream: stream.read(1024 * 1024), b""),
-                    timeout=600,
+                    content=iter(
+                        lambda stream=stream: stream.read(
+                            self.settings.github_release_upload_chunk_bytes
+                        ),
+                        b"",
+                    ),
+                    timeout=self.settings.github_release_upload_timeout_seconds,
                 )
-                self.client.check(response)
+                self.client.check(response, settings=self.settings)
                 if (response.json() or {}).get("digest") != f"sha256:{sha256}":
                     raise DomainError("ARTIFACT_MISMATCH", 409, "GitHub Release 制品摘要不一致")
             self._verify_release(release_id, tag, assets, draft=True)

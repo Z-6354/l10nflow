@@ -330,9 +330,7 @@ def test_windows_collection_joins_reconciliation_download_verification_and_priva
         archive.writestr(FILENAME, payload)
     raw = fixture.getvalue()
     artifact.update(size_in_bytes=len(raw), digest=f"sha256:{hashlib.sha256(raw).hexdigest()}")
-    client.network.request.return_value = httpx.Response(
-        302, headers={"Location": "https://fixture"}
-    )
+    client.request.return_value = httpx.Response(302, headers={"Location": "https://fixture"})
     client.network.download_actions_blob.side_effect = lambda url, path, **kwargs: path.write_bytes(
         raw
     )

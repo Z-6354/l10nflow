@@ -10,6 +10,7 @@ from l10n_platform.network.resolver import (
     resolve_egresses,
     validate_destination,
 )
+from l10n_platform.settings import Settings
 
 
 class NetworkClient:
@@ -23,18 +24,18 @@ class NetworkClient:
         *,
         client_factory=httpx.Client,
         async_client_factory=httpx.AsyncClient,
-        github_api_base_url="https://api.github.com",
+        settings: Settings | None = None,
     ):
         self.sessions = sessions
         self.vault = vault
         self.snapshot = snapshot
         self.client_factory = client_factory
         self.async_client_factory = async_client_factory
-        self.github_api_base_url = github_api_base_url.rstrip("/")
+        self.settings = settings if settings is not None else Settings()
 
     def egresses(self):
         with self.sessions() as db:
-            return resolve_egresses(db, self.vault, self.snapshot)
+            return resolve_egresses(db, self.vault, self.snapshot, settings=self.settings)
 
     def request(
         self,
@@ -46,29 +47,34 @@ class NetworkClient:
         data=None,
         content=None,
         headers=None,
-        maximum_bytes=2097152,
+        maximum_bytes=None,
         timeout=None,
         purpose="github",
         allowed_hosts=None,
     ):
+        if maximum_bytes is None:
+            maximum_bytes = self.settings.network_max_response_bytes
         is_release_upload = purpose == "github_release_upload"
         if is_release_upload and (
-            method != "POST" or not url.startswith("https://uploads.github.com/repos/")
+            method != "POST"
+            or not url.startswith(self.settings.github_uploads_base_url + "/repos/")
         ):
             raise DomainError("DESTINATION_DENIED", 422, "GitHub Release 上传地址无效")
         validate_destination(
-            url, "github" if is_release_upload else purpose, allowed_hosts, self.github_api_base_url
+            url, "github" if is_release_upload else purpose, allowed_hosts, settings=self.settings
         )
         accept = "application/vnd.github+json" if purpose == "github" else "application/json"
         request_headers = {
             "Accept": accept,
             "Accept-Encoding": "identity",
-            "User-Agent": "L10nFlow/0.1",
+            "User-Agent": self.settings.http_user_agent,
         }
+        if is_release_upload or url.startswith(self.settings.github_api_base_url + "/"):
+            request_headers["X-GitHub-Api-Version"] = self.settings.github_api_version
         if headers:
             request_headers.update(headers)
         if token:
-            if not (is_release_upload or url.startswith(self.github_api_base_url + "/")):
+            if not (is_release_upload or url.startswith(self.settings.github_api_base_url + "/")):
                 raise DomainError("DESTINATION_DENIED", 422, "凭据不能发送到其他来源")
             request_headers["Authorization"] = f"Bearer {token}"
         stream_options = {"content": content} if content is not None else {}
@@ -80,7 +86,10 @@ class NetworkClient:
                         trust_env=False,
                         follow_redirects=False,
                         verify=True,
-                        timeout=httpx.Timeout(timeout or egress.timeout, connect=10),
+                        timeout=httpx.Timeout(
+                            timeout or egress.timeout,
+                            connect=self.settings.network_connect_timeout_seconds,
+                        ),
                     ) as client,
                     client.stream(
                         method, url, headers=request_headers, json=json, data=data, **stream_options
@@ -142,7 +151,7 @@ class NetworkClient:
         self, url, *, headers, json, allowed_hosts, maximum_bytes, timeout, deadline, lease_lost
     ):
         """Bound the entire model POST, including slow headers and body chunks."""
-        validate_destination(url, "models", allowed_hosts)
+        validate_destination(url, "models", allowed_hosts, settings=self.settings)
         egress = next(iter(self.egresses()), None)
         if egress is None:
             raise DomainError("NETWORK_UNAVAILABLE", 503, "无可用模型出口", retryable=True)
@@ -152,7 +161,7 @@ class NetworkClient:
 
                 async def watch_lease():
                     while not lease_lost.is_set():
-                        await anyio.sleep(0.1)
+                        await anyio.sleep(self.settings.model_lease_poll_interval_seconds)
                     tasks.cancel_scope.cancel()
 
                 tasks.start_soon(watch_lease)
@@ -180,7 +189,9 @@ class NetworkClient:
                         trust_env=False,
                         follow_redirects=False,
                         verify=True,
-                        timeout=httpx.Timeout(timeout, connect=10),
+                        timeout=httpx.Timeout(
+                            timeout, connect=self.settings.network_connect_timeout_seconds
+                        ),
                     )
                 )
                 response = await stack.enter_async_context(
@@ -191,7 +202,7 @@ class NetworkClient:
                         headers={
                             "Accept": "application/json",
                             "Accept-Encoding": "identity",
-                            "User-Agent": "L10nFlow/0.1",
+                            "User-Agent": self.settings.http_user_agent,
                             **headers,
                         },
                     )
@@ -219,7 +230,7 @@ class NetworkClient:
                 raise DomainError("UPSTREAM_ENCODING", 502, "上游响应压缩格式无效") from None
             finally:
                 # Close the stream on cancellation before the quota lease can be released.
-                with anyio.move_on_after(5, shield=True):
+                with anyio.move_on_after(self.settings.network_close_grace_seconds, shield=True):
                     await stack.aclose()
 
         async def bounded():
@@ -240,7 +251,7 @@ class NetworkClient:
 
     def download_actions_blob(self, url, destination, *, size, maximum_bytes, guard):
         """Stream a signed Actions blob without sending any GitHub credential."""
-        target = actions_artifact_url(url)
+        target = actions_artifact_url(url, settings=self.settings)
         if type(size) is not int or not 0 < size <= maximum_bytes:
             raise DomainError("ARTIFACT_MISMATCH", 409, "Actions 归档声明大小无效")
         for egress in self.egresses():
@@ -253,7 +264,9 @@ class NetworkClient:
                         trust_env=False,
                         follow_redirects=False,
                         verify=True,
-                        timeout=httpx.Timeout(egress.timeout, connect=10),
+                        timeout=httpx.Timeout(
+                            egress.timeout, connect=self.settings.network_connect_timeout_seconds
+                        ),
                     ) as client,
                     client.stream(
                         "GET", target, headers={"Accept-Encoding": "identity"}
@@ -276,7 +289,7 @@ class NetworkClient:
                     written = 0
                     with destination.open("xb") as output:
                         created = True
-                        for chunk in response.iter_raw(1024 * 1024):
+                        for chunk in response.iter_raw(self.settings.download_chunk_bytes):
                             guard()
                             written += len(chunk)
                             if written > size:

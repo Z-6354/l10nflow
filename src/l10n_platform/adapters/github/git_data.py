@@ -4,13 +4,23 @@ import time
 from urllib.parse import quote
 
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 
 
 class GithubGitData:
-    def __init__(self, network, base_url=None, token=None, guard=lambda: None):
+    def __init__(
+        self,
+        network,
+        base_url=None,
+        token=None,
+        guard=lambda: None,
+        *,
+        settings: Settings | None = None,
+    ):
+        self.settings = settings if settings is not None else Settings()
         self.network, self.base_url, self.token, self.guard = (
             network,
-            (base_url or "https://api.github.com").rstrip("/"),
+            (base_url or self.settings.github_api_base_url).rstrip("/"),
             token,
             guard,
         )
@@ -60,13 +70,13 @@ class GithubGitData:
                 "tree": tree,
                 "parents": [parent],
                 "author": {
-                    "name": "L10nFlow",
-                    "email": "l10nflow@users.noreply.github.com",
+                    "name": self.settings.git_commit_author_name,
+                    "email": self.settings.github_git_commit_author_email,
                     "date": "1970-01-01T00:00:00Z",
                 },
                 "committer": {
-                    "name": "L10nFlow",
-                    "email": "l10nflow@users.noreply.github.com",
+                    "name": self.settings.git_commit_author_name,
+                    "email": self.settings.github_git_commit_author_email,
                     "date": "1970-01-01T00:00:00Z",
                 },
             },
@@ -83,15 +93,15 @@ class GithubGitData:
                 "POST", f"/repos/{repository}/git/refs", {"ref": f"refs/{ref}", "sha": sha}
             )
             current = None
-            for attempt in range(3):
+            for attempt in range(self.settings.github_ref_verify_attempts):
                 try:
                     current = self._json("GET", path)
                     break
                 except DomainError as error:
                     if error.code != "GITHUB_NOT_FOUND":
                         raise
-                    if attempt < 2:
-                        time.sleep(0.25 * (attempt + 1))
+                    if attempt + 1 < self.settings.github_ref_verify_attempts:
+                        time.sleep(self.settings.github_ref_verify_backoff_seconds * (attempt + 1))
             if current is None:
                 raise DomainError(
                     "GITHUB_DELIVERY_FAILED",

@@ -10,6 +10,7 @@ from l10n_platform.adapters.sources.git_https import SHA, command_runner
 from l10n_platform.adapters.updates import source_rules
 from l10n_platform.application.source_workspace import _environment
 from l10n_platform.domain.errors import DomainError
+from l10n_platform.settings import Settings
 from l10n_platform.translation import generic_catalog
 
 CATALOGS = {
@@ -75,7 +76,9 @@ def write_candidate(
     detected_update_sources=(),
     electron_update_url=None,
     disable_expo_ota=False,
+    settings: Settings | None = None,
 ):
+    settings = settings if settings is not None else Settings()
     targets = (
         {path: generic_catalog.target_path(path) for path in catalogs} if generic else CATALOGS
     )
@@ -88,10 +91,10 @@ def write_candidate(
         raise DomainError("SOURCE_INVALID", 409, "汉化候选的 Git 提交或目录无效")
     env = {
         **_environment(),
-        "GIT_AUTHOR_NAME": "L10nFlow",
-        "GIT_AUTHOR_EMAIL": "l10nflow@example.invalid",
-        "GIT_COMMITTER_NAME": "L10nFlow",
-        "GIT_COMMITTER_EMAIL": "l10nflow@example.invalid",
+        "GIT_AUTHOR_NAME": settings.git_commit_author_name,
+        "GIT_AUTHOR_EMAIL": settings.git_commit_author_email,
+        "GIT_COMMITTER_NAME": settings.git_commit_author_name,
+        "GIT_COMMITTER_EMAIL": settings.git_commit_author_email,
         "GIT_AUTHOR_DATE": f"@{timestamp} +0000",
         "GIT_COMMITTER_DATE": f"@{timestamp} +0000",
         # No checkout, filters, signing or hooks from the upstream tree.
@@ -107,7 +110,7 @@ def write_candidate(
     def run_git(*args):
         if guard is not None:
             guard()
-        return command_runner(["git", *args], cwd=mirror, env=env, guard=guard)
+        return command_runner(["git", *args], cwd=mirror, env=env, guard=guard, settings=settings)
 
     def git(*args):
         return run_git(*args).strip()
@@ -224,14 +227,14 @@ def write_candidate(
                     to_remove.append(path)
             # update-index --force-remove requires a work-tree path even though it only
             # removes entries from the index. Point it at our empty scratch directory.
-            for start in range(0, len(to_remove), 100):
+            for start in range(0, len(to_remove), settings.git_index_batch_size):
                 git(
                     f"--work-tree={temp}",
                     "--literal-pathspecs",
                     "update-index",
                     "--force-remove",
                     "--",
-                    *to_remove[start : start + 100],
+                    *to_remove[start : start + settings.git_index_batch_size],
                 )
         if windows_packager_policy is not None:
             _apply_windows_compatibility(

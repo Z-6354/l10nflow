@@ -133,7 +133,7 @@ class ScheduledWindows:
                 checkpoint = {
                     "target": target,
                     "version": release.version,
-                    "expires_at": now + 7200,
+                    "expires_at": now + self.settings.hosted_build_deadline_seconds,
                     "candidate_policy": WINDOWS_PACKAGER_POLICY_V2
                     if self.platform == "windows"
                     else None,

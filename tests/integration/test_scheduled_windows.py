@@ -150,11 +150,14 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
     monkeypatch.setattr(scheduled_windows, "WindowsBuild", lambda *args: build)
     github, delivery, source = Mock(), Mock(), Mock()
     source.open.return_value = nullcontext("fixture")
-    settings = SimpleNamespace(
-        windows_build_repository="owner/builds",
-        windows_build_repository_id=101,
-        windows_build_installation_id=4,
-        public_base_url="https://downloads.example.test",
+    settings = app.state.settings.model_copy(
+        update={
+            "windows_build_repository": "owner/builds",
+            "windows_build_repository_id": 101,
+            "windows_build_installation_id": 4,
+            "public_base_url": "https://downloads.example.test",
+            "hosted_build_deadline_seconds": 3600,
+        }
     )
 
     def tick():
@@ -189,7 +192,7 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
                         scheduled_windows.WindowsBuildRepository("owner", "builds", 101, 4)
                     ),
                     "version": release.version,
-                    "expires_at": now + 7200,
+                    "expires_at": now + 3600,
                 },
             }
         assert tick() == {"state": "WAITING"}

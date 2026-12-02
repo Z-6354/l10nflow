@@ -22,6 +22,7 @@ from l10n_platform.artifacts.maintenance import prune
 from l10n_platform.artifacts.store import ArtifactStore
 from l10n_platform.release.service import ReleaseService
 from l10n_platform.security.secrets import SecretVault
+from l10n_platform.settings import Settings
 from l10n_platform.storage.db import check_schema, make_engine, session_factory
 from l10n_platform.translation.extractor import ExtractorBridge, MissingExtractor
 
@@ -123,17 +124,23 @@ def runner(settings, *, once=False, stop=None):
             settings.runner_concurrency,
             stop,
             maintenance=maintenance,
+            settings=settings,
         )
     finally:
         engine.dispose()
 
 
-def run_workers(service, concurrency, stop, *, logger=logger, maintenance=None):
+def run_workers(service, concurrency, stop, *, logger=logger, maintenance=None, settings=None):
+    settings = settings if settings is not None else Settings()
     last_maintenance = 0.0
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         pending = set()
         while not stop.is_set():
-            if maintenance is not None and time.monotonic() - last_maintenance >= 60:
+            if (
+                maintenance is not None
+                and time.monotonic() - last_maintenance
+                >= settings.runner_maintenance_interval_seconds
+            ):
                 try:
                     maintenance()
                 except Exception as error:
@@ -148,9 +155,11 @@ def run_workers(service, concurrency, stop, *, logger=logger, maintenance=None):
                 except Exception as error:
                     logger.error("Worker claim failed class=%s", type(error).__name__)
             if not pending:
-                stop.wait(3)
+                stop.wait(settings.worker_poll_interval_seconds)
                 continue
-            done, pending = wait(pending, timeout=3, return_when=FIRST_COMPLETED)
+            done, pending = wait(
+                pending, timeout=settings.worker_poll_interval_seconds, return_when=FIRST_COMPLETED
+            )
             for future in done:
                 try:
                     future.result()

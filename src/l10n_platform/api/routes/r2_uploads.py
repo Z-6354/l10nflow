@@ -48,7 +48,11 @@ def issue(run_id: str, request: Request, db: DB, actor: Actor):
             "storage_key": key,
             "expires_at": row.expires_at,
             "put": request.app.state.r2.presign_put(
-                key, expires_in=request.app.state.settings.r2_upload_ticket_ttl_seconds
+                key,
+                expires_in=min(
+                    request.app.state.settings.r2_upload_ticket_ttl_seconds,
+                    request.app.state.settings.r2_presign_ttl_seconds,
+                ),
             )[0],
         },
     )
@@ -79,7 +83,11 @@ def presign(ticket: str, request: Request):
     return {
         "data": {
             "put": request.app.state.r2.presign_put(
-                row.storage_key, expires_in=max(1, row.expires_at - int(time.time()))
+                row.storage_key,
+                expires_in=min(
+                    request.app.state.settings.r2_presign_ttl_seconds,
+                    max(1, row.expires_at - int(time.time())),
+                ),
             )[0],
             "storage_key": row.storage_key,
         }

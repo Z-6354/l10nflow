@@ -328,7 +328,9 @@ def test_scheduler_queues_the_locked_release_for_translation(
     )
     github = SimpleNamespace(
         network_snapshot=lambda db, identity: {},
-        client=lambda snapshot: SimpleNamespace(network=egress),
+        client=lambda snapshot: SimpleNamespace(
+            network=egress, base_url=app.state.settings.github_api_base_url
+        ),
     )
 
     def local_runner(args, **kwargs):

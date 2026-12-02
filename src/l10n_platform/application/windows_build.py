@@ -122,6 +122,7 @@ class WindowsBuild:
             self.client,
             repo,
             token,
+            settings=self.settings,
             repository_id=target.repository_id,
             source_repository_ids=source_repository_ids,
             allow_dispatch=dispatch or multiple,
@@ -159,7 +160,9 @@ class WindowsBuild:
         if not preflight.get("workflow_id"):
             return None
         head = preflight["default_branch_sha"]
-        tag = trusted_workflow_tag(self.client, repo, token, head, create=True, guard=guard)
+        tag = trusted_workflow_tag(
+            self.client, repo, token, head, create=True, guard=guard, settings=self.settings
+        )
         return {
             "ref": tag,
             "workflow_sha": head,
@@ -175,7 +178,13 @@ class WindowsBuild:
         ):
             raise DomainError("SOURCE_CONFLICT", 409, "受信 Windows 工作流已变化")
         tag = trusted_workflow_tag(
-            self.client, repo, token, plan["workflow_sha"], create=False, guard=guard
+            self.client,
+            repo,
+            token,
+            plan["workflow_sha"],
+            create=False,
+            guard=guard,
+            settings=self.settings,
         )
         if tag != plan["ref"]:
             raise DomainError("SOURCE_CONFLICT", 409, "受信 Windows 工作流标签已变化")
@@ -183,7 +192,7 @@ class WindowsBuild:
         authorize_send()
         response = self.client.network.request(
             "POST",
-            f"https://api.github.com/repos/{repo}/actions/workflows/{plan['workflow_id']}/dispatches",
+            f"{self.settings.github_api_base_url}/repos/{repo}/actions/workflows/{plan['workflow_id']}/dispatches",
             token=token,
             json={
                 "ref": plan["ref"],
@@ -201,7 +210,7 @@ class WindowsBuild:
             },
         )
         try:
-            self.client.check(response)
+            self.client.check(response, settings=self.settings)
         except DomainError as error:
             if error.code == "RATE_LIMITED":
                 rejected()
@@ -226,7 +235,7 @@ class WindowsBuild:
         transport = self.source_factory(
             self.settings.workspace_root,
             self.client.network,
-            timeout=self.settings.git_timeout_seconds,
+            settings=self.settings,
             guard=guard,
         )
         patch_commit, ref = transport.push_patch(
@@ -273,11 +282,12 @@ class WindowsBuild:
             windows_version=None if explicit_dispatch else version,
             strip_workflows=explicit_dispatch,
             windows_packager_policy=candidate_policy if explicit_dispatch else None,
+            settings=self.settings,
         )
         source = self.source_factory(
             self.settings.workspace_root,
             self.client.network,
-            timeout=self.settings.git_timeout_seconds,
+            settings=self.settings,
             guard=guard,
         )
         if self.public_scope is not None and self.public_scope[1] != run_id:
@@ -321,6 +331,7 @@ class WindowsBuild:
             target.repository_id,
             pinned,
             token,
+            settings=self.settings,
             dispatch={**plan, "version": submitted["installer_version"]} if plan else None,
             **(
                 {"artifact_name": ARTIFACT_NAMES[self.platform]}
