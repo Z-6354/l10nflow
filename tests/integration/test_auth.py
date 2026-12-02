@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from l10n_platform.security.auth import COOKIE_NAME, hash_token
+from l10n_platform.security.auth import hash_token
 from l10n_platform.storage.models import Admin, SessionRecord
 
 PROOF = "test-bootstrap-proof-for-isolated-tests-only"
@@ -61,7 +61,7 @@ def test_concurrent_setup_exactly_one_winner(app):
 
 
 def test_session_cookie_csrf_and_logout(admin, app):
-    cookie = admin.cookies.get(COOKIE_NAME)
+    cookie = admin.cookies.get(app.state.settings.session_cookie_name)
     with app.state.sessions() as db:
         session = db.get(SessionRecord, hash_token(cookie))
         assert session.id_hash != cookie
@@ -102,7 +102,9 @@ def test_secure_cookie_and_unauthenticated_access(client):
 
 def test_expired_session(admin, app):
     with app.state.sessions.begin() as db:
-        db.get(SessionRecord, hash_token(admin.cookies.get(COOKIE_NAME))).expires_at = 1
+        db.get(
+            SessionRecord, hash_token(admin.cookies.get(app.state.settings.session_cookie_name))
+        ).expires_at = 1
     assert admin.get(f"{PREFIX}/session").status_code == 401
 
 

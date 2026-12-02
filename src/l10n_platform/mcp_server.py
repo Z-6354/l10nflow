@@ -12,24 +12,28 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from l10n_platform.domain.projects import OnboardInput, ProjectInput
-from l10n_platform.security.auth import COOKIE_NAME
+from l10n_platform.settings import Settings
 
 Limit = Annotated[int, Field(ge=1, le=100)]
 Offset = Annotated[int, Field(ge=0)]
+
+
 Platform = Literal["web", "windows", "linux", "android"]
 
 
 @dataclass(frozen=True, repr=False)
 class AdminSession:
+    cookie_name: str
     cookie: str
     csrf: str
 
     def headers(self):
-        return {"Cookie": f"{COOKIE_NAME}={self.cookie}", "X-CSRF-Token": self.csrf}
+        return {"Cookie": f"{self.cookie_name}={self.cookie}", "X-CSRF-Token": self.csrf}
 
 
 class AdminClient:
-    def __init__(self, client, login, password):
+    def __init__(self, client, login, password, *, cookie_name=None):
+        self.cookie_name = cookie_name or Settings().session_cookie_name
         self.client = client
         self.login = login
         self.password = password
@@ -59,11 +63,11 @@ class AdminClient:
                 )
                 if response.status_code != 201:
                     raise RuntimeError("L10nFlow authentication failed")
-                cookie = response.cookies.get(COOKIE_NAME)
+                cookie = response.cookies.get(self.cookie_name)
                 csrf = payload.get("data", {}).get("csrf_token")
                 if not cookie or not isinstance(csrf, str) or not csrf:
                     raise RuntimeError("L10nFlow authentication returned an incomplete session")
-                self.session = AdminSession(cookie, csrf)
+                self.session = AdminSession(self.cookie_name, cookie, csrf)
             # Each login creates a new generation, even if the values happen to match.
             session = self.session
         headers = {**kwargs.pop("headers", {}), **session.headers()}
@@ -264,7 +268,10 @@ def run_stdio(settings):
     async def serve():
         async with httpx.AsyncClient(base_url=url, timeout=30, trust_env=False) as client:
             admin = AdminClient(
-                client, settings.mcp_login, settings.mcp_password.get_secret_value()
+                client,
+                settings.mcp_login,
+                settings.mcp_password.get_secret_value(),
+                cookie_name=settings.session_cookie_name,
             )
             try:
                 await create_server(admin).run_stdio_async()

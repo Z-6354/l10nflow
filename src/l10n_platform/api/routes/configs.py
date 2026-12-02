@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Query, Request, Response
 
 from l10n_platform.api.dependencies import DB, Actor, Expected
+from l10n_platform.api.pagination import StandardPageLimit
 from l10n_platform.api.responses import result
 from l10n_platform.application import config_service as service
 from l10n_platform.application.idempotency import remember, replay
@@ -107,9 +108,9 @@ def config_history(
     request: Request,
     db: DB,
     actor: Actor,
+    limit: StandardPageLimit,
     project_id: str | None = None,
     before: int = Query(2147483647, ge=1),
-    limit: int = Query(50, ge=1, le=200),
 ):
     rows = service.history(db, project_id, kind, before, limit + 1)
     return result(

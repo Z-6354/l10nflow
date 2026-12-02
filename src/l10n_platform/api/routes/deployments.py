@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from l10n_platform.api.dependencies import DB, Actor
+from l10n_platform.api.pagination import ApiPageLimit, apply_release_cursor, release_page
 from l10n_platform.api.responses import result
 from l10n_platform.domain.release import DeploymentInput, DeploymentView
 from l10n_platform.domain.views import Envelope
@@ -46,15 +47,21 @@ def deploy(project_id: str, body: DeploymentInput, request: Request, db: DB, act
 
 
 @router.get("/projects/{project_id}/deployments", response_model=Envelope[list[DeploymentView]])
-def list_deployments(project_id: str, request: Request, db: DB, actor: Actor):
-    return result(
-        request,
-        [
-            deployment_data(row)
-            for row in db.scalars(
-                select(Deployment)
-                .where(Deployment.project_id == project_id)
-                .order_by(Deployment.created_at.desc())
-            )
-        ],
+def list_deployments(
+    project_id: str,
+    request: Request,
+    db: DB,
+    actor: Actor,
+    limit: ApiPageLimit,
+    cursor: str | None = Query(default=None, max_length=64),
+):
+    query = apply_release_cursor(
+        select(Deployment).where(Deployment.project_id == project_id), Deployment, cursor
     )
+    rows = list(
+        db.scalars(
+            query.order_by(Deployment.created_at.desc(), Deployment.id.desc()).limit(limit + 1)
+        )
+    )
+    page, next_cursor = release_page(rows, limit)
+    return result(request, [deployment_data(row) for row in page], next_cursor=next_cursor)

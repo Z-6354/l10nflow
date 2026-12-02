@@ -44,7 +44,9 @@ def runner(settings, *, once=False, stop=None):
         github = GithubService(sessions, vault, settings)
         release_source = UpstreamReleaseSource(sessions, github, settings)
         delivery = GithubCandidateDelivery(sessions, github, settings)
-        store = ArtifactStore(settings.artifact_root, settings.artifact_min_free_bytes)
+        store = ArtifactStore(
+            settings.artifact_root, settings.artifact_min_free_bytes, settings=settings
+        )
         deploy_service = DeployService(sessions, settings, store)
         deploy_service.recover_interrupted()
         builds = BuildService(sessions, store, settings)
@@ -91,6 +93,7 @@ def runner(settings, *, once=False, stop=None):
                     settings.kaggle_executable,
                     settings.kaggle_token_file,
                     settings.kaggle_owner,
+                    settings=settings,
                     download_proxy=(
                         settings.kaggle_download_proxy.get_secret_value()
                         if settings.kaggle_download_proxy
@@ -109,7 +112,6 @@ def runner(settings, *, once=False, stop=None):
             prune(
                 store,
                 sessions,
-                older_than_seconds=settings.artifact_cleanup_hours * 3600,
                 retention_count=settings.release_retention_count,
                 apply=True,
             )

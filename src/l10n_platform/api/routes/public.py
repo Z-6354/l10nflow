@@ -6,7 +6,12 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 
 from l10n_platform.api.dependencies import DB
-from l10n_platform.api.pagination import apply_release_cursor, release_page
+from l10n_platform.api.pagination import (
+    PublicHistoryPageLimit,
+    PublicPageLimit,
+    apply_release_cursor,
+    release_page,
+)
 from l10n_platform.api.responses import result
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release.windows_download import download_record
@@ -64,7 +69,7 @@ def project(
     slug: str,
     request: Request,
     db: DB,
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: PublicPageLimit,
     cursor: str | None = Query(default=None, max_length=64),
 ):
     row = public_project(db, slug)
@@ -104,7 +109,7 @@ def releases(
     slug: str,
     request: Request,
     db: DB,
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: PublicHistoryPageLimit,
     cursor: str | None = Query(default=None, max_length=64),
 ):
     row = public_project(db, slug)

@@ -8,7 +8,8 @@ import time
 
 
 class FixedWindowLimiter:
-    def __init__(self, max_entries: int = 50000):
+    def __init__(self, max_entries: int, *, window_seconds: int):
+        self.window_seconds = window_seconds
         self._lock = threading.Lock()
         self._state: dict[tuple[str, str], tuple[int, int]] = {}
         self._window: int | None = None
@@ -18,7 +19,7 @@ class FixedWindowLimiter:
         if limit <= 0:
             return True, 0
         now = int(now if now is not None else time.time())
-        window = now // 60
+        window = now // self.window_seconds
         key = (bucket, identity)
         with self._lock:
             if self._window != window:
@@ -35,4 +36,4 @@ class FixedWindowLimiter:
                 if oldest == key:
                     # Keep the current identity even if it was the oldest entry.
                     self._state[key] = (window, count)
-        return count <= limit, max(0, (window + 1) * 60 - now)
+        return count <= limit, max(0, (window + 1) * self.window_seconds - now)

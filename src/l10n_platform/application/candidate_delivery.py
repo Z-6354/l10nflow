@@ -16,9 +16,6 @@ from l10n_platform.storage.models import (
     RepositoryJob,
 )
 
-MAX_PATCH_BYTES = 1024 * 1024
-MAX_PATCH_EXPANDED = 32 * 1024 * 1024
-
 
 class GithubCandidateDelivery:
     """Create only the run's immutable branch in its verified private repository."""
@@ -124,7 +121,11 @@ class GithubCandidateDelivery:
             slug = project.slug
         raw = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         patch = gzip.compress(raw, mtime=0)
-        if not files or len(raw) > MAX_PATCH_EXPANDED or len(patch) > MAX_PATCH_BYTES:
+        if (
+            not files
+            or len(raw) > self.settings.max_patch_expanded_bytes
+            or len(patch) > self.settings.max_patch_bytes
+        ):
             raise DomainError("SOURCE_LIMIT_EXCEEDED", 409, "译文补丁超过处理范围")
         return {
             "candidate_sha": candidate,

@@ -182,9 +182,10 @@ def test_kaggle_discards_unfiltered_log_under_receipt_limit(tmp_path, monkeypatc
     runner = KaggleRunner(str(cli), token_file, "fixture")
     output = tmp_path / "output"
     output.mkdir()
-    monkeypatch.setattr("l10n_platform.adapters.kaggle.apk_url", lambda *args: "fixture")
+    monkeypatch.setattr("l10n_platform.adapters.kaggle.apk_url", lambda *args, settings: "fixture")
 
-    def transfer(url, destination, size, guard, *, proxy):
+    def transfer(url, destination, size, guard, *, proxy, settings):
+        assert settings is runner.settings
         assert (url, size, proxy) == ("fixture", 3, None)
         destination.write_bytes(b"apk")
 

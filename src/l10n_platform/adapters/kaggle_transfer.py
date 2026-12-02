@@ -9,10 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from l10n_platform.domain.errors import DomainError
-
-OUTPUT_API = "https://api.kaggle.com/v1/kernels.KernelsApiService/ListKernelSessionOutput"
-CHUNK_SIZE = 5 * 1024 * 1024
-CONCURRENCY = 8
+from l10n_platform.settings import Settings
 
 
 def unavailable():
@@ -29,20 +26,32 @@ def read_bounded(response, limit, guard):
     return data
 
 
-def apk_url(owner, slug, token, guard, *, client_factory=httpx.Client):
+def apk_url(
+    owner, slug, token, guard, *, settings: Settings | None = None, client_factory=httpx.Client
+):
+    settings = settings or Settings()
     guard()
     try:
         with (
-            client_factory(trust_env=False, timeout=20, follow_redirects=False) as client,
+            client_factory(
+                trust_env=False,
+                timeout=settings.kaggle_http_timeout_seconds,
+                follow_redirects=False,
+            ) as client,
             client.stream(
                 "POST",
-                OUTPUT_API,
+                settings.kaggle_output_api_url,
                 headers={"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"},
-                json={"userName": owner, "kernelSlug": slug, "versionLabel": "v1", "pageSize": 20},
+                json={
+                    "userName": owner,
+                    "kernelSlug": slug,
+                    "versionLabel": "v1",
+                    "pageSize": settings.kaggle_output_page_size,
+                },
             ) as response,
         ):
             response.raise_for_status()
-            listing = json.loads(read_bounded(response, 2 * 1024 * 1024, guard))
+            listing = json.loads(read_bounded(response, settings.kaggle_listing_max_bytes, guard))
         (address,) = [
             item["url"] for item in listing["files"] if item["fileName"] == "app-release.apk"
         ]
@@ -50,7 +59,7 @@ def apk_url(owner, slug, token, guard, *, client_factory=httpx.Client):
         url = httpx.URL(address)
         if (
             url.scheme != "https"
-            or url.host != "www.kaggleusercontent.com"
+            or url.host != settings.kaggle_allowed_download_host
             or parsed.port not in (None, 443)
             or url.userinfo
             or url.path == "/"
@@ -63,12 +72,27 @@ def apk_url(owner, slug, token, guard, *, client_factory=httpx.Client):
         raise unavailable() from None
 
 
-def download_apk(url, destination, size, guard, *, proxy=None, client_factory=httpx.Client):
+def download_apk(
+    url,
+    destination,
+    size,
+    guard,
+    *,
+    proxy=None,
+    settings: Settings | None = None,
+    client_factory=httpx.Client,
+):
     """Write each verified range at its own offset with bounded concurrency."""
+    settings = settings or Settings()
     with (
         destination.open("xb") as output,
-        client_factory(proxy=proxy, trust_env=False, timeout=20, follow_redirects=False) as client,
-        ThreadPoolExecutor(max_workers=CONCURRENCY) as workers,
+        client_factory(
+            proxy=proxy,
+            trust_env=False,
+            timeout=settings.kaggle_http_timeout_seconds,
+            follow_redirects=False,
+        ) as client,
+        ThreadPoolExecutor(max_workers=settings.kaggle_download_concurrency) as workers,
     ):
         fd = output.fileno()
         stop = Event()
@@ -79,9 +103,9 @@ def download_apk(url, destination, size, guard, *, proxy=None, client_factory=ht
             guard()
 
         def fetch(start):
-            end = min(start + CHUNK_SIZE, size) - 1
+            end = min(start + settings.kaggle_download_chunk_bytes, size) - 1
             length = end - start + 1
-            for _ in range(3):
+            for _ in range(settings.kaggle_chunk_max_retries):
                 check()
                 try:
                     with client.stream(
@@ -107,11 +131,11 @@ def download_apk(url, destination, size, guard, *, proxy=None, client_factory=ht
                 return
             raise unavailable()
 
-        offsets = iter(range(0, size, CHUNK_SIZE))
+        offsets = iter(range(0, size, settings.kaggle_download_chunk_bytes))
         pending = set()
         try:
             while True:
-                for _ in range(CONCURRENCY - len(pending)):
+                for _ in range(settings.kaggle_download_concurrency - len(pending)):
                     start = next(offsets, None)
                     if start is None:
                         break

@@ -152,8 +152,9 @@ def probe_profile(identity: str, request: Request, db: DB, actor: Actor):
     row = db.get(NetworkProfile, identity)
     if not row or not row.enabled:
         raise DomainError("NETWORK_UNAVAILABLE", 409, "网络出口不存在或已停用")
+    settings = request.app.state.settings
     now = int(time.time())
-    if row.last_probe_at and now - row.last_probe_at < 10:
+    if row.last_probe_at and now - row.last_probe_at < settings.network_probe_cooldown_seconds:
         raise DomainError("RATE_LIMITED", 429, "请稍后再次测试出口", retryable=True)
     snapshot = {
         "mode": "proxy_required",
@@ -170,9 +171,9 @@ def probe_profile(identity: str, request: Request, db: DB, actor: Actor):
         checks["github_api"] = response.status_code == 200
         response = network.request(
             "GET",
-            "https://raw.githubusercontent.com/github/gitignore/main/README.md",
+            settings.network_probe_download_url,
             headers={"Range": "bytes=0-31"},
-            maximum_bytes=1048576,
+            maximum_bytes=settings.network_probe_max_bytes,
         )
         checks["download"] = response.status_code in (200, 206)
         checks["range"] = response.status_code == 206 and response.headers.get(

@@ -97,7 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         translation_service=app.state.translation_service,
     )
     app.state.artifact_store = ArtifactStore(
-        settings.artifact_root, settings.artifact_min_free_bytes
+        settings.artifact_root, settings.artifact_min_free_bytes, settings=settings
     )
     app.state.r2 = R2Client(settings)
     app.state.releases = ReleaseService(app.state.sessions, settings, app.state.artifact_store)
@@ -114,7 +114,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         and len(settings.bootstrap_token.get_secret_value()) >= 24
         and time.monotonic() - started < settings.bootstrap_ttl_seconds
     )
-    app.state.limiter = FixedWindowLimiter(settings.rate_limit_max_identities)
+    app.state.limiter = FixedWindowLimiter(
+        settings.rate_limit_max_identities, window_seconds=settings.rate_limit_window_seconds
+    )
     app.state.trusted_proxies = settings.trusted_proxy_set()
 
     def problem(request, code, status, title, retryable=False):

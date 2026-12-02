@@ -19,7 +19,6 @@ CONTENT_TYPES = {
     "installer": "application/octet-stream",
 }
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
-BLOCK = 65536
 MAX_DIGITS = 18
 
 
@@ -110,14 +109,14 @@ def _finish_quietly(sessions, event_id, outcome, byte_count):
         _finish(sessions, event_id, outcome, byte_count)
 
 
-def stream(handle, start, length, done):
+def stream(handle, start, length, done, *, chunk_bytes):
     sent = 0
     complete = False
     try:
         handle.seek(start)
         remaining = length
         while remaining > 0:
-            data = handle.read(min(BLOCK, remaining))
+            data = handle.read(min(chunk_bytes, remaining))
             if not data:
                 break
             sent += len(data)
@@ -140,7 +139,12 @@ def download(artifact_id: str, filename: str, request: Request):
         request.headers.get("range"),
         request.headers.get("if-none-match"),
     )
-    cache_control = "no-store" if artifact.website_only else "public, max-age=3600"
+    settings = request.app.state.settings
+    cache_control = (
+        "no-store"
+        if artifact.website_only
+        else f"public, max-age={settings.download_cache_max_age_seconds}"
+    )
     if (
         artifact.storage_backend == "r2_public"
         and artifact.storage_key
@@ -202,7 +206,9 @@ def download(artifact_id: str, filename: str, request: Request):
         _finish_quietly(sessions, event_id, outcome if complete else "aborted", sent)
 
     return StreamingResponse(
-        stream(handle, start, end - start + 1, done),
+        stream(
+            handle, start, end - start + 1, done, chunk_bytes=settings.download_stream_chunk_bytes
+        ),
         status_code=status,
         headers=headers,
         media_type=media_type,

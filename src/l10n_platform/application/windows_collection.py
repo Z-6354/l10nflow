@@ -1,5 +1,6 @@
 """Collect the artifact for one explicitly authorized Windows build."""
 
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,8 +10,11 @@ from l10n_platform.domain.errors import DomainError
 
 
 class WindowsCollection:
-    def __init__(self, builds, workspace, *, verify_binary=verify_windows_installer):
-        self.builds, self.workspace, self.verify_binary = builds, workspace, verify_binary
+    def __init__(self, builds, workspace, *, verify_binary=None):
+        self.builds, self.workspace = builds, workspace
+        self.verify_binary = verify_binary or partial(
+            verify_windows_installer, settings=builds.settings
+        )
 
     def collect(self, actions, *, job_id, ref, candidate_sha, version, guard, authorize):
         """Reconcile once. A scheduler can retry WAITING without holding a worker or writer lock."""
@@ -26,7 +30,9 @@ class WindowsCollection:
             archive = Path(directory, "artifact.zip")
             installer = Path(directory, "installer.exe")
             actions.download(receipt, archive, guard=guard)
-            identity = verify_installer_archive(archive, installer, receipt, version, guard=guard)
+            identity = verify_installer_archive(
+                archive, installer, receipt, version, guard=guard, settings=self.builds.settings
+            )
             if self.verify_binary(installer, version, guard=guard) is not True:
                 raise DomainError("BUILD_INVALID", 409, "Windows 安装包未通过二进制验证")
             guard()

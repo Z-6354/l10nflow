@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import case, func, select
 
 from l10n_platform.api.dependencies import DB, Actor
+from l10n_platform.api.pagination import StatsPageLimit
 from l10n_platform.api.responses import result
 from l10n_platform.domain.release import (
     DownloadStatView,
@@ -66,12 +67,12 @@ def usage_breakdown(
     request: Request,
     db: DB,
     actor: Actor,
+    limit: StatsPageLimit,
     group_by: Literal["project", "run", "platform", "model"] = "model",
     project_id: str | None = None,
     run_id: str | None = None,
     platform: str | None = None,
     model_id: str | None = None,
-    limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
     dimensions = {
@@ -143,10 +144,10 @@ def reuse(
     request: Request,
     db: DB,
     actor: Actor,
+    limit: StatsPageLimit,
     project_id: str | None = None,
     run_id: str | None = None,
     platform: str | None = None,
-    limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
     query = (

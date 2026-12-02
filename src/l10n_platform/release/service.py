@@ -17,7 +17,6 @@ from l10n_platform.storage.models import Artifact, ChannelHead, ChannelManifest,
 
 ELECTRON_FEED_SUFFIXES = {"windows": ".yml", "linux": "-linux.yml"}
 CHANNEL_NAME = re.compile(r"[a-z0-9_-]{1,32}")
-MAX_FEED_BYTES = 64 * 1024
 
 CONTENT_TYPES = {
     "web_bundle": "application/zip",
@@ -283,6 +282,7 @@ class ReleaseService:
             project_id,
             retention.effective_count(db, project_id, self.settings.release_retention_count),
             protect={release.id},
+            download_lease_seconds=self.settings.download_lease_seconds,
         )
         return envelope
 
@@ -484,7 +484,7 @@ class ReleaseService:
         ]
         if len(feeds) == 1:
             feed = self._generic_artifact(db, feeds[0], release)
-            if feed.size <= MAX_FEED_BYTES:
+            if feed.size <= self.settings.max_feed_bytes:
                 return feed
         raise DomainError("NOT_FOUND", 404, "更新文件不存在")
 

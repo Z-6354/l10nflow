@@ -25,7 +25,6 @@ from l10n_platform.adapters.github.workflow_ref import trusted_workflow_tag
 from l10n_platform.adapters.sources.git_https import GitHttpsSource
 from l10n_platform.adapters.updates.android_source import AndroidUpdateConfig
 from l10n_platform.application.candidate_commit import WINDOWS_PACKAGER_LIMITS, write_candidate
-from l10n_platform.application.candidate_delivery import MAX_PATCH_BYTES
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.release.service import ReleaseService, public_base
 
@@ -224,7 +223,7 @@ class WindowsBuild:
         except (ValueError, binascii.Error):
             raise DomainError("SOURCE_CONFLICT", 409, "补丁编码与冻结回执不一致") from None
         if (
-            not 0 < len(patch) <= MAX_PATCH_BYTES
+            not 0 < len(patch) <= self.settings.max_patch_bytes
             or hashlib.sha256(patch).hexdigest() != lock["patch_sha256"]
             or lock["source_sha"] != commit["source_head"]
         ):

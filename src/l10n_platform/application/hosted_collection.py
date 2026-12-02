@@ -28,18 +28,23 @@ class HostedCollection:
             archive, output = root / "actions.zip", root / "output"
             actions.download(receipt, archive, guard=guard)
             identity = verify_single_file_archive(
-                archive, output, receipt, output_name(self.platform, version), guard=guard
+                archive,
+                output,
+                receipt,
+                output_name(self.platform, version),
+                guard=guard,
+                settings=self.builds.settings,
             )
             if self.platform == "web":
                 extracted = root / "web"
                 extracted.mkdir()
                 with output.open("rb") as source:
-                    extract_archive(source, extracted)
+                    extract_archive(source, extracted, settings=self.builds.settings)
                 entry = extracted / "index.html"
                 if not entry.is_file() or entry.stat().st_size == 0:
                     raise DomainError("BUILD_INVALID", 409, "Web 构建缺少入口")
             elif self.platform == "android":
-                validate_apk(output, output.stat().st_size)
+                validate_apk(output, output.stat().st_size, settings=self.builds.settings)
             else:
                 with output.open("rb") as source:
                     header = source.read(20)
