@@ -12,9 +12,11 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import func, select
 
+from l10n_platform.adapters.github.actions import ARTIFACT_NAME, GithubWindowsActions
 from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
 from l10n_platform.application import candidate_commit, scheduled_windows
 from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
+from l10n_platform.application.windows_collection import WindowsCollection
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
 from l10n_platform.storage.models import (
@@ -33,6 +35,8 @@ from l10n_platform.storage.models import (
     [
         "recovery",
         "expire_during_ingestion",
+        "ready_artifacts_missing",
+        "ready_network_error_crosses_deadline",
         "slow_collection",
         "expired_wait",
         "expired_wait_network_error",
@@ -50,7 +54,7 @@ from l10n_platform.storage.models import (
     ],
 )
 def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
-    app, project, monkeypatch, scenario
+    app, project, monkeypatch, tmp_path, scenario
 ):
     project_id = project["project_id"]
     run_id = new_id()
@@ -151,7 +155,7 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         class Input(io.BytesIO):
             def read(self, size=-1):
                 if scenario == "expire_during_ingestion" and build.collect.call_count == 2:
-                    clock[0] = now + 7200
+                    clock[0] = now + 3601
                 return super().read(size)
 
         return builds.ingest_windows_installer(
@@ -342,6 +346,91 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         with app.state.sessions() as db:
             job = db.scalar(select(BuildJob))
             assert (job.state, job.result_json) == ("CANCELLED", {"error": "CANCELLED"})
+        return
+    if scenario in {"ready_artifacts_missing", "ready_network_error_crosses_deadline"}:
+        client = Mock()
+        actions = GithubWindowsActions(client, "owner", "builds", 101, 30, "token")
+        actions.download = Mock(
+            side_effect=DomainError(
+                "NETWORK_UNAVAILABLE", 503, "download timed out", retryable=True
+            )
+        )
+        actions_run = {
+            "id": 11,
+            "workflow_id": 30,
+            "head_sha": sha,
+            "head_branch": ref.removeprefix("refs/heads/"),
+            "event": "push",
+            "repository": {"id": 101},
+            "head_repository": {"id": 101},
+            "status": "completed",
+            "conclusion": "success",
+        }
+        client.json.side_effect = [
+            {"total_count": 1, "workflow_runs": [actions_run]},
+            {
+                "total_count": 1,
+                "artifacts": [
+                    {
+                        "name": ARTIFACT_NAME,
+                        "id": 12,
+                        "size_in_bytes": 42,
+                        "digest": "sha256:" + "b" * 64,
+                        "expired": False,
+                    }
+                ],
+            },
+            {"total_count": 1, "workflow_runs": [actions_run]},
+            {"total_count": 0, "artifacts": []},
+        ]
+        collection = WindowsCollection(builds, tmp_path)
+        build.collect.side_effect = lambda submitted, **kwargs: collection.collect(
+            actions,
+            ref=submitted["candidate_ref"],
+            candidate_sha=submitted["candidate_sha"],
+            version="1.0.1",
+            **{key: value for key, value in kwargs.items() if key != "source_ids"},
+        )
+        clock[0] = ready_at = now + 3599
+        with pytest.raises(DomainError) as caught:
+            tick()
+        assert (caught.value.code, caught.value.retryable) == ("NETWORK_UNAVAILABLE", True)
+        with app.state.sessions() as db:
+            checkpoint = db.get(Run, run_id).spec["windows_build"]
+            assert checkpoint["ready_at"] == ready_at
+            assert db.get(BuildJob, checkpoint["job_id"]).state == "RUNNING"
+
+        deadline = ready_at + 7200
+        clock[0] = deadline - 1
+        assert tick() == {"state": "WAITING", "actions_run_id": 11}
+
+        if scenario == "ready_network_error_crosses_deadline":
+
+            def reconcile_offline(*args):
+                clock[0] = deadline
+                raise DomainError("GITHUB_UNAVAILABLE", 503, "offline", retryable=True)
+
+            client.json.side_effect = reconcile_offline
+        else:
+            client.json.side_effect = [
+                {"total_count": 1, "workflow_runs": [actions_run]},
+                {"total_count": 0, "artifacts": []},
+            ]
+            clock[0] = deadline + 1
+        with pytest.raises(DomainError) as terminal:
+            tick()
+        assert (terminal.value.code, terminal.value.retryable) == ("BUILD_INVALID", False)
+        assert client.json.call_count == (
+            5 if scenario == "ready_network_error_crosses_deadline" else 4
+        )
+        actions.download.assert_called_once()
+        build.submit.assert_called_once()
+        app.state.runs._fail(run_id, 1, terminal.value.code, terminal.value.retryable, None)
+        with app.state.sessions() as db:
+            run = db.get(Run, run_id)
+            assert (run.state, run.error_code) == ("FAILED", "BUILD_INVALID")
+            assert db.get(BuildJob, checkpoint["job_id"]).state == "FAILED"
+            assert db.scalar(select(Artifact)) is None
         return
     if scenario == "expire_during_ingestion":
         with pytest.raises(DomainError) as caught:
