@@ -317,7 +317,7 @@ class WindowsBuild:
             **({"trigger": "dispatch"} if explicit_dispatch else {}),
         }
 
-    def collect(self, submitted, *, job_id, source_ids, guard, authorize):
+    def collect(self, submitted, *, job_id, source_ids, guard, authorize, begin_collection=None):
         if submitted.get("repository_id") != self.target.repository_id:
             raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建仓库与提交回执不一致")
         plan = submitted.get("dispatch_plan")
@@ -359,4 +359,5 @@ class WindowsBuild:
             version=submitted["installer_version"],
             guard=guard,
             authorize=authorize,
+            begin_collection=begin_collection,
         )

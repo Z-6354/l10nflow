@@ -335,7 +335,8 @@ def test_actions_download_rejects_ambiguous_normalization_before_any_egress(tmp_
 
 
 @pytest.mark.parametrize(
-    "state", ["ready", "waiting", "invalid_binary", "false", "none", "truthy", "revoked"]
+    "state",
+    ["ready", "waiting", "invalid_binary", "false", "none", "truthy", "revoked", "read_timeout"],
 )
 def test_windows_collection_joins_reconciliation_download_verification_and_private_store(
     app, project, tmp_path, actions, state
@@ -369,6 +370,43 @@ def test_windows_collection_joins_reconciliation_download_verification_and_priva
     client.network.download_actions_blob.side_effect = lambda url, path, **kwargs: path.write_bytes(
         raw
     )
+    if state == "read_timeout":
+        client.json.side_effect = [
+            {"total_count": 1, "workflow_runs": [run]},
+            {"total_count": 1, "artifacts": [artifact]},
+        ] * 2
+        target = "https://productionresultssa16.blob.core.windows.net/actions-results/a?sig=test"
+        client.request.return_value = httpx.Response(302, headers={"Location": target})
+        attempts = []
+
+        class Interrupted(httpx.SyncByteStream):
+            def __iter__(self):
+                yield raw[:8]
+                raise httpx.ReadTimeout("fixture interrupted after a partial write")
+
+        def blob(request):
+            attempts.append(request)
+            assert "authorization" not in request.headers
+            return httpx.Response(
+                200,
+                headers={"Content-Length": str(len(raw))},
+                stream=Interrupted() if len(attempts) == 1 else httpx.ByteStream(raw),
+            )
+
+        def factory(**options):
+            options.pop("proxy")
+            return httpx.Client(transport=httpx.MockTransport(blob), **options)
+
+        network = NetworkClient(
+            None,
+            None,
+            {},
+            client_factory=factory,
+            settings=builds.settings.model_copy(update={"download_chunk_bytes": 8}),
+        )
+        network.egresses = lambda: [Egress(None, 5, "approved")]
+        client.network.download_actions_blob.side_effect = network.download_actions_blob
+
     read_checks = []
 
     def guard():
@@ -390,7 +428,16 @@ def test_windows_collection_joins_reconciliation_download_verification_and_priva
     kwargs = dict(
         job_id=job_id, ref=REF, candidate_sha=SHA, version="1.2.3", guard=guard, authorize=authorize
     )
-    if state in ("invalid_binary", "false", "none", "truthy", "revoked"):
+    if state == "read_timeout":
+        with pytest.raises(DomainError) as caught:
+            collector.collect(adapter, **kwargs)
+        assert (caught.value.code, caught.value.retryable) == ("NETWORK_UNAVAILABLE", True)
+        assert not list(tmp_path.glob("windows-collection-*"))
+        with app.state.sessions() as db:
+            assert db.get(BuildJob, job_id).state == "PENDING"
+        assert collector.collect(adapter, **kwargs)["state"] == "VERIFIED"
+        assert client.request.call_count == len(attempts) == 2
+    elif state in ("invalid_binary", "false", "none", "truthy", "revoked"):
         with pytest.raises(DomainError) as caught:
             collector.collect(adapter, **kwargs)
         assert caught.value.code == (
@@ -412,4 +459,6 @@ def test_windows_collection_joins_reconciliation_download_verification_and_priva
         client.network.download_actions_blob.assert_not_called()
     assert read_checks and not list(tmp_path.glob("windows-collection-*"))
     with app.state.sessions() as db:
-        assert db.get(BuildJob, job_id).state == ("VERIFIED" if state == "ready" else "PENDING")
+        assert db.get(BuildJob, job_id).state == (
+            "VERIFIED" if state in {"ready", "read_timeout"} else "PENDING"
+        )

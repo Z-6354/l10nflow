@@ -16,7 +16,18 @@ class WindowsCollection:
             verify_windows_installer, settings=builds.settings
         )
 
-    def collect(self, actions, *, job_id, ref, candidate_sha, version, guard, authorize):
+    def collect(
+        self,
+        actions,
+        *,
+        job_id,
+        ref,
+        candidate_sha,
+        version,
+        guard,
+        authorize,
+        begin_collection=None,
+    ):
         """Reconcile once. A scheduler can retry WAITING without holding a worker or writer lock."""
         guard()
         receipt = actions.reconcile(ref, candidate_sha)
@@ -25,6 +36,8 @@ class WindowsCollection:
             return receipt
         if receipt.get("candidate_sha") != candidate_sha:
             raise DomainError("SOURCE_CONFLICT", 409, "构建回执不属于本轮候选提交")
+        if begin_collection is not None:
+            begin_collection()
         self.workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
         with TemporaryDirectory(prefix="windows-collection-", dir=self.workspace) as directory:
             archive = Path(directory, "artifact.zip")
