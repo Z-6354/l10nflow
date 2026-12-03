@@ -1,17 +1,33 @@
+import base64
+import gzip
 import hashlib
 import io
+import json
+import subprocess
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import func, select
 
-from l10n_platform.application import scheduled_windows
+from l10n_platform.adapters.github.actions import ARTIFACT_NAME, GithubWindowsActions
+from l10n_platform.adapters.sources.git_https import GitHttpsSource, command_runner
+from l10n_platform.application import candidate_commit, scheduled_windows
+from l10n_platform.application.upstream_release_source import UpstreamReleaseSource
+from l10n_platform.application.windows_collection import WindowsCollection
 from l10n_platform.domain.config import digest
 from l10n_platform.domain.errors import DomainError
-from l10n_platform.storage.models import Artifact, BuildJob, Project, Release, Run, new_id
+from l10n_platform.storage.models import (
+    Artifact,
+    BuildJob,
+    Project,
+    Release,
+    Run,
+    UpstreamRelease,
+    new_id,
+)
 
 
 @pytest.mark.parametrize(
@@ -19,6 +35,15 @@ from l10n_platform.storage.models import Artifact, BuildJob, Project, Release, R
     [
         "recovery",
         "expire_during_ingestion",
+        "ready_artifacts_missing",
+        "ready_network_error_crosses_deadline",
+        "slow_collection",
+        "expired_wait",
+        "expired_wait_network_error",
+        "network_error_crosses_deadline",
+        "late_first_ready",
+        "ready_crosses_deadline",
+        "delayed_dispatch",
         "cancel",
         "remove_override",
         "lost_dispatch_receipt",
@@ -29,13 +54,17 @@ from l10n_platform.storage.models import Artifact, BuildJob, Project, Release, R
     ],
 )
 def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
-    app, project, admin, monkeypatch, scenario
+    app, project, monkeypatch, tmp_path, scenario
 ):
     project_id = project["project_id"]
     run_id = new_id()
     now = int(time.time())
     clock = [now]
-    monkeypatch.setattr(scheduled_windows, "time", SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(
+        scheduled_windows,
+        "time",
+        SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]),
+    )
     texts = {"apps/desktop/src/i18n/translations/en.json": {"aaaaaaaa": "保存"}}
     sha = "a" * 40
     ref = f"refs/heads/l10nflow/candidate/{run_id}"
@@ -63,6 +92,7 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
     runner_timeout = scenario in {"runner_timeout", "runner_timeout_twice"}
     dispatch_scenario = runner_timeout or scenario in {
         "lost_dispatch_receipt",
+        "delayed_dispatch",
         "preflight_retry",
         "rate_limited",
     }
@@ -94,7 +124,7 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
     builds = app.state.build_service
     install = b"verified fixture bytes"
 
-    def collect(submitted, *, job_id, source_ids, guard, authorize):
+    def collect(submitted, *, job_id, source_ids, guard, authorize, begin_collection):
         guard()
         if runner_timeout:
             attempt = build.dispatch.call_count
@@ -108,17 +138,24 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         elif dispatch_scenario:
             assert submitted["dispatch_plan"] == {
                 **build.prepare_dispatch.return_value,
-                "send_started_at": now,
+                "send_started_at": now + (3500 if scenario == "delayed_dispatch" else 0),
             }
         elif submitted["workflow_id"] is None:
             return {"state": "WAITING", "workflow_id": 30}
         else:
             assert submitted["workflow_id"] == 30
 
+        if scenario == "ready_crosses_deadline":
+            clock[0] = now + 3601
+        begin_collection()
+        if scenario == "slow_collection":
+            clock[0] += 60
+            guard()
+
         class Input(io.BytesIO):
             def read(self, size=-1):
-                if scenario == "expire_during_ingestion":
-                    clock[0] = now + 7200
+                if scenario == "expire_during_ingestion" and build.collect.call_count == 2:
+                    clock[0] = now + 3601
                 return super().read(size)
 
         return builds.ingest_windows_installer(
@@ -227,6 +264,14 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
                 )
         assert build.dispatch.call_count == 2
         return
+    if scenario == "delayed_dispatch":
+        clock[0] = now + 3500
+        assert tick() == {"state": "WAITING"}
+        with app.state.sessions() as db:
+            assert db.get(Run, run_id).spec["windows_build"]["expires_at"] == now + 7100
+        clock[0] = now + 3700
+        assert tick()["state"] == "VERIFIED"
+        return
     if dispatch_scenario:
         with pytest.raises(DomainError) as error:
             tick()
@@ -252,51 +297,158 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         assert caught.value.code == "SOURCE_CONFLICT"
         resolve.assert_not_called()
         return
+    if scenario == "expired_wait":
+        clock[0] = now + 3600
+        with pytest.raises(DomainError) as error:
+            tick()
+        assert error.value.code == "BUILD_INVALID" and not error.value.retryable
+        return
     assert tick() == {"state": "WAITING", "workflow_id": 30}
+    if scenario in {
+        "expired_wait_network_error",
+        "network_error_crosses_deadline",
+        "late_first_ready",
+        "ready_crosses_deadline",
+    }:
+        already_expired = scenario in {"expired_wait_network_error", "late_first_ready"}
+        clock[0] = now + (3601 if already_expired else 3599)
+        if scenario == "expired_wait_network_error":
+            build.collect.side_effect = DomainError(
+                "NETWORK_UNAVAILABLE", 503, "offline", retryable=True
+            )
+        elif scenario == "network_error_crosses_deadline":
+
+            def reconcile_offline(*args, **kwargs):
+                clock[0] = now + 3601
+                raise DomainError("GITHUB_UNAVAILABLE", 503, "offline", retryable=True)
+
+            build.collect.side_effect = reconcile_offline
+        with pytest.raises(DomainError) as caught:
+            tick()
+        assert (caught.value.code, caught.value.retryable) == ("BUILD_INVALID", False)
+        assert build.collect.call_count == (1 if already_expired else 2)
+        app.state.runs._fail(run_id, 1, caught.value.code, caught.value.retryable, None)
+        with app.state.sessions() as db:
+            run = db.get(Run, run_id)
+            checkpoint = run.spec["windows_build"]
+            assert "ready_at" not in checkpoint
+            assert (run.state, run.error_code) == ("FAILED", "BUILD_INVALID")
+            assert db.get(BuildJob, checkpoint["job_id"]).state == "FAILED"
+            assert db.scalar(select(Artifact)) is None
+        return
+    if scenario == "slow_collection":
+        clock[0] = now + 3599
+        assert tick()["state"] == "VERIFIED"
+        assert clock[0] > now + 3600
+        return
     if scenario == "cancel":
         app.state.runs.cancel(run_id)
         with app.state.sessions() as db:
             job = db.scalar(select(BuildJob))
             assert (job.state, job.result_json) == ("CANCELLED", {"error": "CANCELLED"})
         return
+    if scenario in {"ready_artifacts_missing", "ready_network_error_crosses_deadline"}:
+        client = Mock()
+        actions = GithubWindowsActions(client, "owner", "builds", 101, 30, "token")
+        actions.download = Mock(
+            side_effect=DomainError(
+                "NETWORK_UNAVAILABLE", 503, "download timed out", retryable=True
+            )
+        )
+        actions_run = {
+            "id": 11,
+            "workflow_id": 30,
+            "head_sha": sha,
+            "head_branch": ref.removeprefix("refs/heads/"),
+            "event": "push",
+            "repository": {"id": 101},
+            "head_repository": {"id": 101},
+            "status": "completed",
+            "conclusion": "success",
+        }
+        client.json.side_effect = [
+            {"total_count": 1, "workflow_runs": [actions_run]},
+            {
+                "total_count": 1,
+                "artifacts": [
+                    {
+                        "name": ARTIFACT_NAME,
+                        "id": 12,
+                        "size_in_bytes": 42,
+                        "digest": "sha256:" + "b" * 64,
+                        "expired": False,
+                    }
+                ],
+            },
+            {"total_count": 1, "workflow_runs": [actions_run]},
+            {"total_count": 0, "artifacts": []},
+        ]
+        collection = WindowsCollection(builds, tmp_path)
+        build.collect.side_effect = lambda submitted, **kwargs: collection.collect(
+            actions,
+            ref=submitted["candidate_ref"],
+            candidate_sha=submitted["candidate_sha"],
+            version="1.0.1",
+            **{key: value for key, value in kwargs.items() if key != "source_ids"},
+        )
+        clock[0] = ready_at = now + 3599
+        with pytest.raises(DomainError) as caught:
+            tick()
+        assert (caught.value.code, caught.value.retryable) == ("NETWORK_UNAVAILABLE", True)
+        with app.state.sessions() as db:
+            checkpoint = db.get(Run, run_id).spec["windows_build"]
+            assert checkpoint["ready_at"] == ready_at
+            assert db.get(BuildJob, checkpoint["job_id"]).state == "RUNNING"
+
+        deadline = ready_at + 7200
+        clock[0] = deadline - 1
+        assert tick() == {"state": "WAITING", "actions_run_id": 11}
+
+        if scenario == "ready_network_error_crosses_deadline":
+
+            def reconcile_offline(*args):
+                clock[0] = deadline
+                raise DomainError("GITHUB_UNAVAILABLE", 503, "offline", retryable=True)
+
+            client.json.side_effect = reconcile_offline
+        else:
+            client.json.side_effect = [
+                {"total_count": 1, "workflow_runs": [actions_run]},
+                {"total_count": 0, "artifacts": []},
+            ]
+            clock[0] = deadline + 1
+        with pytest.raises(DomainError) as terminal:
+            tick()
+        assert (terminal.value.code, terminal.value.retryable) == ("BUILD_INVALID", False)
+        assert client.json.call_count == (
+            5 if scenario == "ready_network_error_crosses_deadline" else 4
+        )
+        actions.download.assert_called_once()
+        build.submit.assert_called_once()
+        app.state.runs._fail(run_id, 1, terminal.value.code, terminal.value.retryable, None)
+        with app.state.sessions() as db:
+            run = db.get(Run, run_id)
+            assert (run.state, run.error_code) == ("FAILED", "BUILD_INVALID")
+            assert db.get(BuildJob, checkpoint["job_id"]).state == "FAILED"
+            assert db.scalar(select(Artifact)) is None
+        return
     if scenario == "expire_during_ingestion":
         with pytest.raises(DomainError) as caught:
             tick()
-        assert caught.value.code == "BUILD_INVALID"
-        app.state.runs._fail(run_id, 1, caught.value.code, False, None)
-        with app.state.sessions() as db:
-            job = db.scalar(select(BuildJob))
-            assert (job.state, job.result_json) == ("FAILED", {"error": "BUILD_INVALID"})
-            assert db.scalar(select(Artifact)) is None
-        failed_run_id = run_id
-        run_id = new_id()
-        clock[0] = now
+        assert (caught.value.code, caught.value.retryable) == ("NETWORK_UNAVAILABLE", True)
+        app.state.runs._fail(run_id, 1, caught.value.code, caught.value.retryable, None)
         with app.state.sessions.begin() as db:
-            failed = db.get(Run, failed_run_id)
-            db.add(
-                Run(
-                    id=run_id,
-                    project_id=project_id,
-                    state="RUNNING",
-                    lease_token=1,
-                    lease_expires_at=now + 3600,
-                    created_at=now,
-                    updated_at=now,
-                    spec={
-                        key: value for key, value in failed.spec.items() if key != "windows_build"
-                    },
-                )
-            )
-        assert tick() == {"state": "WAITING"}
-        assert build.submit.call_args.kwargs["version"] == "1.0.1"
-        with app.state.sessions() as db:
-            jobs = list(db.scalars(select(BuildJob)))
-            assert {item.release_id for item in jobs} == {job.release_id}
-            assert sorted(item.state for item in jobs) == ["FAILED", "RUNNING"]
-            assert db.scalar(select(func.count()).select_from(Release)) == 1
-        replay = admin.post(f"/api/admin/v1/builds/{job.id}/run")
-        assert replay.status_code == 409, replay.text
-        assert replay.json()["code"] == "PRECONDITION_FAILED"
+            run = db.get(Run, run_id)
+            checkpoint = run.spec["windows_build"]
+            job_id = checkpoint["job_id"]
+            assert checkpoint["ready_at"] == now < checkpoint["expires_at"]
+            assert run.state == "WAITING_NETWORK"
+            assert db.get(BuildJob, job_id).state == "RUNNING"
+            assert db.scalar(select(Artifact)) is None
+            run.state = "RUNNING"
+        assert clock[0] > now + 3600
+        assert tick()["job_id"] == job_id
+        build.submit.assert_called_once()
         return
     result = tick()
     assert result["state"] == "VERIFIED"
@@ -317,3 +469,160 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         assert artifact.visibility == "private"
         assert db.get(Release, artifact.release_id).state == "RESERVED"
         assert db.get(Run, run_id).spec["windows_build"]["submitted"]["workflow_id"] == 30
+
+
+@pytest.mark.parametrize("prep_seconds", [3599, 3601])
+def test_patch_upgrade_rebuilds_from_blobless_locked_commit(
+    app, project, tmp_path, monkeypatch, prep_seconds
+):
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+
+    def git(*args, cwd=upstream):
+        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "uploadpack.allowFilter", "true")
+    git("config", "uploadpack.allowAnySHA1InWant", "true")
+    path = candidate_commit.WINDOWS_PACKAGER
+    (upstream / path).parent.mkdir(parents=True)
+    (upstream / path).write_text("export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 100;\n")
+    (upstream / "unrelated.txt").write_text("unrelated blob")
+    git("add", ".")
+    git("commit", "-m", "Locked upstream")
+    head = git("rev-parse", "HEAD")
+    packager_blob = git("rev-parse", f"HEAD:{path}")
+    unrelated_blob = git("rev-parse", "HEAD:unrelated.txt")
+    monkeypatch.setattr(
+        candidate_commit,
+        "WINDOWS_PACKAGER_LIMITS",
+        {
+            "reviewed-packager-v2": {packager_blob: (100, 104)},
+            "reviewed-packager-v3": {packager_blob: (100, 105)},
+        },
+    )
+    raw = gzip.compress(
+        json.dumps({path: (upstream / path).read_text().replace("100", "104")}).encode()
+    )
+    patch = base64.b64encode(raw).decode()
+    now = int(time.time())
+    clock = [now]
+    monkeypatch.setattr(scheduled_windows, "time", SimpleNamespace(time=lambda: clock[0]))
+    project_id, run_id = project["project_id"], new_id()
+    with app.state.sessions.begin() as db:
+        db.get(Project, project_id).enabled = True
+        db.add(
+            UpstreamRelease(
+                project_id=project_id,
+                github_release_id=1,
+                repository="pingdotgg/t3code",
+                tag="v1",
+                commit_sha=head,
+                discovered_at=now,
+            )
+        )
+        db.add(
+            Run(
+                id=run_id,
+                project_id=project_id,
+                state="RUNNING",
+                created_at=now,
+                updated_at=now,
+                spec={
+                    "candidate_destination": ["binding", "owner", "mirror", 100],
+                    "source_head": head,
+                    "upstream_release_id": 1,
+                    "translation_patch": patch,
+                },
+            )
+        )
+
+    fetches = []
+    url = "https://github.com/pingdotgg/t3code.git"
+
+    def runner(args, *, env, **kwargs):
+        if "fetch" in args:
+            fetches.append(args)
+            clock[0] += prep_seconds
+        return command_runner(
+            [upstream.as_uri() if arg == url else arg for arg in args],
+            env={**env, "GIT_ALLOW_PROTOCOL": "file"},
+            **kwargs,
+        )
+
+    rebuild = scheduled_windows.upgrade_windows_patch
+    rebuilt = []
+
+    def upgrade(*args, **kwargs):
+        upgraded = rebuild(*args, **kwargs)
+        rebuilt.append(upgraded)
+        return upgraded
+
+    monkeypatch.setattr(scheduled_windows, "upgrade_windows_patch", upgrade)
+
+    class Source(UpstreamReleaseSource):
+        @contextmanager
+        def open(self, *args, **kwargs):
+            assert kwargs == {"by_sha": True, "paths": ()}
+            with super().open(*args, **kwargs) as repo:
+                yield repo
+                candidate_sha = rebuilt[0][2]
+                assert git("show", f"{candidate_sha}:{path}", cwd=repo).endswith("= 105;")
+                objects = git(
+                    "cat-file", "--batch-all-objects", "--batch-check=%(objectname)", cwd=repo
+                )
+                assert packager_blob not in objects and unrelated_blob not in objects
+
+    github, delivery, build = Mock(), Mock(), Mock()
+    github.client.return_value.network.egresses.return_value = [SimpleNamespace(proxy=None)]
+    settings = app.state.settings.model_copy(
+        update={
+            "windows_build_repository": "owner/builds",
+            "windows_build_repository_id": 101,
+            "windows_build_installation_id": 4,
+            "hosted_build_deadline_seconds": 3600,
+        }
+    )
+    source = Source(
+        app.state.sessions,
+        github,
+        settings,
+        source_factory=lambda *a, **kw: GitHttpsSource(*a, **kw, runner=runner),
+    )
+
+    def stage(commit, upgraded, *, guard, **kwargs):
+        guard()
+        assert commit["candidate_sha"] != "b" * 40
+        assert (
+            commit["patch_lock"]["patch_sha256"]
+            == hashlib.sha256(base64.b64decode(upgraded)).hexdigest()
+        )
+        return {"candidate_sha": commit["candidate_sha"], "trigger": "dispatch"}
+
+    build.stage_patch.side_effect = stage
+    monkeypatch.setattr(scheduled_windows, "WindowsBuild", lambda *args: build)
+    service = scheduled_windows.ScheduledWindows(
+        app.state.sessions, settings, github, delivery, source, app.state.build_service, Mock()
+    )
+    result = service.tick(
+        run_id,
+        fence=lambda db: db.get(Run, run_id),
+        frozen_digest=None,
+        commit={
+            "github_repo_id": 100,
+            "candidate_sha": "b" * 40,
+            "patch_lock": {
+                "source_sha": head,
+                "patch_sha256": hashlib.sha256(raw).hexdigest(),
+                "timestamp": now,
+            },
+        },
+    )
+    assert result == {"state": "WAITING"}
+    assert len(fetches) == 1 and "--filter=blob:none" in fetches[0] and fetches[0][-1] == head
+    with app.state.sessions() as db:
+        checkpoint = db.get(Run, run_id).spec["windows_build"]
+        assert checkpoint["expires_at"] == now + prep_seconds + 3600
+        assert db.get(BuildJob, checkpoint["job_id"]).state == "RUNNING"

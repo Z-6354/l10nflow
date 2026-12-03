@@ -1197,7 +1197,6 @@ class RunService:
                 checkpoint = {
                     "target": asdict(selected),
                     "version": release.version,
-                    "expires_at": int(time.time()) + self.settings.hosted_build_deadline_seconds,
                 }
                 run.spec = {**run.spec, key: checkpoint}
             snapshot = service.github.network_snapshot(db, project_id)
@@ -1227,7 +1226,6 @@ class RunService:
                     )
                 ):
                     raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓配置已变更")
-            service._check_deadline(checkpoint)
             return current
 
         def guard():
@@ -1276,6 +1274,7 @@ class RunService:
                 key: {
                     **checkpoint,
                     "job_id": job.id,
+                    "expires_at": service.submission_deadline(),
                     "submitted": {
                         "repository_id": selected.repository_id,
                         "candidate_sha": commit["candidate_sha"],

@@ -496,7 +496,7 @@ def test_scheduler_queues_the_locked_release_for_translation(
                 authorize_send()
                 guard()
 
-            def collect(self, submitted, *, job_id, source_ids, guard, authorize):
+            def collect(self, submitted, *, job_id, source_ids, guard, authorize, begin_collection):
                 plan = submitted.get("dispatch_plan")
                 if plan is None and submitted["workflow_id"] is None:
                     return {"state": "WAITING", "workflow_id": 8}

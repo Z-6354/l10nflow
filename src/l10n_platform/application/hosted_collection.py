@@ -14,7 +14,18 @@ class HostedCollection:
     def __init__(self, builds, workspace, platform):
         self.builds, self.workspace, self.platform = builds, workspace, platform
 
-    def collect(self, actions, *, job_id, ref, candidate_sha, version, guard, authorize):
+    def collect(
+        self,
+        actions,
+        *,
+        job_id,
+        ref,
+        candidate_sha,
+        version,
+        guard,
+        authorize,
+        begin_collection=None,
+    ):
         guard()
         receipt = actions.reconcile(ref, candidate_sha)
         guard()
@@ -22,6 +33,8 @@ class HostedCollection:
             return receipt
         if receipt.get("candidate_sha") != candidate_sha:
             raise DomainError("SOURCE_CONFLICT", 409, "构建回执与锁定候选不匹配")
+        if begin_collection is not None:
+            begin_collection()
         self.workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
         with TemporaryDirectory(prefix="hosted-collection-", dir=self.workspace) as directory:
             root = Path(directory)

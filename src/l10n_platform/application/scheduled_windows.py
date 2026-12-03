@@ -32,6 +32,8 @@ from l10n_platform.storage.models import Artifact, BuildJob, Project, Run
 from l10n_platform.storage.transactions import write_transaction
 from l10n_platform.toolchains import build_arches
 
+MAX_COLLECTION_WINDOW_SECONDS = 24 * 60 * 60
+
 
 class ScheduledWindows:
     def __init__(
@@ -98,7 +100,6 @@ class ScheduledWindows:
             ):
                 raise DomainError("SOURCE_CONFLICT", 409, "本轮构建仓安装已变更")
 
-        now = int(time.time())
         with write_transaction(self.sessions) as db:
             run = authorize_run(db)
             spec, project_id, timestamp = run.spec, run.project_id, run.created_at
@@ -138,7 +139,6 @@ class ScheduledWindows:
                 checkpoint = {
                     "target": target,
                     "version": release.version,
-                    "expires_at": now + self.settings.hosted_build_deadline_seconds,
                     "candidate_policy": CURRENT_WINDOWS_PACKAGER_POLICY
                     if self.platform == "windows"
                     else None,
@@ -150,9 +150,46 @@ class ScheduledWindows:
                 recovered = self._recover_verified(db, project_id, checkpoint)
                 if recovered is not None:
                     return recovered
-            self._check_deadline(checkpoint)
             snapshot = self.github.network_snapshot(db, project_id)
             project_slug = project.slug
+
+        attempt_seconds = self.settings.hosted_build_deadline_seconds
+        # Allow a full attempt plus retry time, measured from the first READY receipt.
+        collection_window = min(2 * attempt_seconds, MAX_COLLECTION_WINDOW_SECONDS)
+        attempt_deadline = None
+
+        def check_collection_window():
+            ready_at = checkpoint.get("ready_at")
+            if ready_at is not None and time.time() >= ready_at + collection_window:
+                raise DomainError("BUILD_INVALID", 409, "Actions 制品收取窗口已超时")
+
+        def check_wait_deadline():
+            if "ready_at" in checkpoint:
+                check_collection_window()
+            else:
+                self._check_deadline(checkpoint)
+
+        def begin_collection():
+            # Persist the first validated READY time before starting any download.
+            nonlocal checkpoint, attempt_deadline
+            if "ready_at" not in checkpoint:
+                with write_transaction(self.sessions) as db:
+                    current = authorize_run(db)
+                    self.delivery.authorize_receipt(db, project_id, destination)
+                    authorize_target(db.get(Project, project_id), selected, destination)
+                    if current.spec.get(self.checkpoint_key) != checkpoint:
+                        raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
+                    checkpoint = {**checkpoint, "ready_at": self._check_deadline(checkpoint)}
+                    current.spec = {**current.spec, self.checkpoint_key: checkpoint}
+            check_collection_window()
+            attempt_deadline = time.monotonic() + attempt_seconds
+
+        def check_collection_budget():
+            check_collection_window()
+            if attempt_deadline is not None and time.monotonic() >= attempt_deadline:
+                raise DomainError(
+                    "NETWORK_UNAVAILABLE", 503, "Actions 制品收取已超时", retryable=True
+                )
 
         def guard():
             with self.sessions() as db:
@@ -161,7 +198,7 @@ class ScheduledWindows:
                 authorize_target(db.get(Project, project_id), selected, destination)
                 if current.spec.get(self.checkpoint_key) != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
-                self._check_deadline(checkpoint)
+                check_collection_budget()
 
         def authorize(db, job):
             current = authorize_run(db)
@@ -173,7 +210,7 @@ class ScheduledWindows:
                 or job.project_id != project_id
             ):
                 raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
-            self._check_deadline(checkpoint)
+            check_collection_budget()
 
         service = WindowsBuild(
             self.github.client(snapshot),
@@ -219,6 +256,7 @@ class ScheduledWindows:
                                 head,
                                 guard,
                                 by_sha=True,
+                                paths=(),
                             ) as repo:
                                 upgraded = upgrade_windows_patch(
                                     patch,
@@ -285,7 +323,6 @@ class ScheduledWindows:
             with write_transaction(self.sessions) as db:
                 current = authorize_run(db)
                 self.delivery.authorize_receipt(db, project_id, destination)
-                self._check_deadline(checkpoint)
                 if current.spec[self.checkpoint_key] != checkpoint:
                     raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                 job = self.builds.create(
@@ -311,12 +348,14 @@ class ScheduledWindows:
                         **checkpoint,
                         "submitted": submitted,
                         "job_id": job.id,
+                        "expires_at": self.submission_deadline(),
                     },
                 }
             return {"state": "WAITING"}
 
         submitted = checkpoint["submitted"]
         if submitted.get("trigger") == "dispatch" and "dispatch_plan" not in submitted:
+            self._check_deadline(checkpoint)
             plan = service.prepare_dispatch(source_ids, guard)
             if plan is None:
                 return {"state": "WAITING"}
@@ -335,7 +374,12 @@ class ScheduledWindows:
                         raise DomainError("SOURCE_CONFLICT", 409, "Windows 构建任务锁已变化")
                     sent = {**plan, "send_started_at": int(time.time())}
                     submitted = {**submitted, "dispatch_plan": sent}
-                    checkpoint = {**original, "submitted": submitted}
+                    checkpoint = {
+                        **original,
+                        "submitted": submitted,
+                        "expires_at": sent["send_started_at"]
+                        + self.settings.hosted_build_deadline_seconds,
+                    }
                     current.spec = {**current.spec, self.checkpoint_key: checkpoint}
 
             def rejected():
@@ -350,15 +394,25 @@ class ScheduledWindows:
                 submitted, plan, source_ids, guard, authorize_send=authorize_send, rejected=rejected
             )
             return {"state": "WAITING"}
-        result = service.collect(
-            submitted,
-            job_id=checkpoint["job_id"],
-            source_ids=source_ids,
-            guard=guard,
-            authorize=authorize,
-        )
+        check_wait_deadline()
+        try:
+            result = service.collect(
+                submitted,
+                job_id=checkpoint["job_id"],
+                source_ids=source_ids,
+                guard=guard,
+                authorize=authorize,
+                begin_collection=begin_collection,
+            )
+        except DomainError as error:
+            if error.retryable:
+                check_wait_deadline()
+            raise
+        if result["state"] != "VERIFIED":
+            check_wait_deadline()
         if (
-            result["state"] == "FAILED"
+            "ready_at" not in checkpoint
+            and result["state"] == "FAILED"
             and result.get("conclusion") in {"startup_failure", "timed_out"}
             and (submitted.get("dispatch_plan") or {}).get("dispatch_id")
             and not checkpoint.get("retry_of")
@@ -386,7 +440,7 @@ class ScheduledWindows:
             with write_transaction(self.sessions) as db:
                 current = authorize_run(db)
                 self.delivery.authorize_receipt(db, project_id, destination)
-                self._check_deadline(checkpoint)
+                check_wait_deadline()
                 if (
                     current.spec[self.checkpoint_key] != checkpoint
                     or submitted.get("workflow_id") is not None
@@ -401,10 +455,15 @@ class ScheduledWindows:
                 }
         return result
 
+    def submission_deadline(self):
+        return int(time.time()) + self.settings.hosted_build_deadline_seconds
+
     @staticmethod
     def _check_deadline(checkpoint):
-        if checkpoint["expires_at"] <= int(time.time()):
+        now = int(time.time())
+        if checkpoint["expires_at"] <= now:
             raise DomainError("BUILD_INVALID", 409, "Windows 构建等待已超时")
+        return now
 
     def _recover_verified(self, db, project_id, checkpoint):
         job = db.get(BuildJob, checkpoint["job_id"])
