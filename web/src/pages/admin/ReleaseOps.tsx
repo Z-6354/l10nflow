@@ -231,17 +231,18 @@ export function ReleaseOps({ project }: { project: Project }) {
         api(
           `/projects/${project.id}/channels/${targetPlatform}/${arch}/${channel}`,
           {
-          method: "POST",
-          body: {
-            release_id: current.id,
-            release_version: current.version,
-            artifact_ids: selected.filter((id) =>
-              finalArtifacts.some((row) => row.id === id),
-            ),
-            compatibility: {},
-            expected_sequence: Number(sequence),
+            method: "POST",
+            body: {
+              release_id: current.id,
+              release_version: current.version,
+              artifact_ids: selected.filter((id) =>
+                finalArtifacts.some((row) => row.id === id),
+              ),
+              compatibility: {},
+              expected_sequence: Number(sequence),
+            },
           },
-        }),
+        ),
       "渠道清单已更新。",
     );
   }

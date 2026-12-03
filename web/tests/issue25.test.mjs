@@ -270,18 +270,31 @@ test("legacy release uses selected valid platform and channel publish uses relea
   assert.equal(requests[1][1].release_id, "r-legacy");
   assert.equal(requests[1][1].platform, "linux");
   const selects = elements(render(), (node) => node.type === "select");
-  assert.equal(selects.filter((node) => node.props.value === "linux").length, 2);
+  assert.equal(
+    selects.filter((node) => node.props.value === "linux").length,
+    2,
+  );
   assert.equal(selects.filter((node) => node.props.disabled).length, 0);
   select.props.onChange({ target: { value: releases[0].id } });
   await setImmediate();
   const lockedSelects = elements(render(), (node) => node.type === "select");
-  assert.equal(lockedSelects.filter((node) => node.props.value === "linux" && node.props.disabled).length, 2);
+  assert.equal(
+    lockedSelects.filter(
+      (node) => node.props.value === "linux" && node.props.disabled,
+    ).length,
+    2,
+  );
 });
 
 test("out-of-list release displays its real platform and switching to legacy publishes to project platform", async (t) => {
   const releases = [
     { id: "r-linux", version: "1.0.22", state: "PUBLISHED", platform: "linux" },
-    { id: "r-legacy", version: "1.0.23", state: "PUBLISHED", platform: "legacy" },
+    {
+      id: "r-legacy",
+      version: "1.0.23",
+      state: "PUBLISHED",
+      platform: "legacy",
+    },
   ];
   const channels = [
     { platform: "web", arch: "x64", channel: "stable", sequence: 2 },
@@ -327,7 +340,9 @@ test("out-of-list release displays its real platform and switching to legacy pub
   await setImmediate();
   const legacySelects = elements(render(), (node) => node.type === "select");
   assert.equal(
-    legacySelects.filter((node) => node.props.value === "web" && !node.props.disabled).length,
+    legacySelects.filter(
+      (node) => node.props.value === "web" && !node.props.disabled,
+    ).length,
     2,
   );
   button(render(), "发布渠道").onClick();
