@@ -35,6 +35,10 @@ from l10n_platform.storage.models import (
         "expire_during_ingestion",
         "slow_collection",
         "expired_wait",
+        "expired_wait_network_error",
+        "network_error_crosses_deadline",
+        "late_first_ready",
+        "ready_crosses_deadline",
         "delayed_dispatch",
         "cancel",
         "remove_override",
@@ -137,6 +141,8 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         else:
             assert submitted["workflow_id"] == 30
 
+        if scenario == "ready_crosses_deadline":
+            clock[0] = now + 3601
         begin_collection()
         if scenario == "slow_collection":
             clock[0] += 60
@@ -294,6 +300,38 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         assert error.value.code == "BUILD_INVALID" and not error.value.retryable
         return
     assert tick() == {"state": "WAITING", "workflow_id": 30}
+    if scenario in {
+        "expired_wait_network_error",
+        "network_error_crosses_deadline",
+        "late_first_ready",
+        "ready_crosses_deadline",
+    }:
+        already_expired = scenario in {"expired_wait_network_error", "late_first_ready"}
+        clock[0] = now + (3601 if already_expired else 3599)
+        if scenario == "expired_wait_network_error":
+            build.collect.side_effect = DomainError(
+                "NETWORK_UNAVAILABLE", 503, "offline", retryable=True
+            )
+        elif scenario == "network_error_crosses_deadline":
+
+            def reconcile_offline(*args, **kwargs):
+                clock[0] = now + 3601
+                raise DomainError("GITHUB_UNAVAILABLE", 503, "offline", retryable=True)
+
+            build.collect.side_effect = reconcile_offline
+        with pytest.raises(DomainError) as caught:
+            tick()
+        assert (caught.value.code, caught.value.retryable) == ("BUILD_INVALID", False)
+        assert build.collect.call_count == (1 if already_expired else 2)
+        app.state.runs._fail(run_id, 1, caught.value.code, caught.value.retryable, None)
+        with app.state.sessions() as db:
+            run = db.get(Run, run_id)
+            checkpoint = run.spec["windows_build"]
+            assert "ready_at" not in checkpoint
+            assert (run.state, run.error_code) == ("FAILED", "BUILD_INVALID")
+            assert db.get(BuildJob, checkpoint["job_id"]).state == "FAILED"
+            assert db.scalar(select(Artifact)) is None
+        return
     if scenario == "slow_collection":
         clock[0] = now + 3599
         assert tick()["state"] == "VERIFIED"
@@ -312,7 +350,9 @@ def test_windows_scheduled_checkpoint_survives_worker_reconstruction(
         app.state.runs._fail(run_id, 1, caught.value.code, caught.value.retryable, None)
         with app.state.sessions.begin() as db:
             run = db.get(Run, run_id)
-            job_id = run.spec["windows_build"]["job_id"]
+            checkpoint = run.spec["windows_build"]
+            job_id = checkpoint["job_id"]
+            assert checkpoint["ready_at"] == now < checkpoint["expires_at"]
             assert run.state == "WAITING_NETWORK"
             assert db.get(BuildJob, job_id).state == "RUNNING"
             assert db.scalar(select(Artifact)) is None
